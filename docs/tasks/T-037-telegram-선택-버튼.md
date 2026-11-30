@@ -3,7 +3,7 @@
 ```
 id: T-037
 담당: backend-dev (backend-dev)
-상태: 대기
+상태: 완료
 depends: [T-036]
 병렬: 불가
 충돌: [T-036]
@@ -89,9 +89,13 @@ QA 확인은 아니오다. Telegram 어댑터 안의 변환과 HTTP 호출이라
 ```
 
 ## 검증 증거
-개발 에이전트가 작성: 실행한 명령, 결과 요약(통과/실패 수), 일시.
+- 일시: 2026-11-30 16:20
+- 명령: `./gradlew test bootJar` (+ 8778 기동 확인: 임시 디렉터리·내장 DB·가짜 토큰·닫힌 loopback API 주소·`PLATFORM_MESSENGER=telegram`)
+- 결과: 전체 420건 통과·실패 0(T-037 신규 `TelegramChoicesTest` 21건), jar 빌드 성공. 기동 `/api/system/status` 200, `No default constructor` 0건, `/api/system/shutdown` 200 뒤 8778·54329 닫힘
+- 변경 설명서: [results/T-037-telegram-선택-버튼.md](./results/T-037-telegram-선택-버튼.md)
 
 ## 이력
 | 일자 | 상태 | 내용 |
 |---|---|---|
 | 2026-11-30 | 대기 | PM 작성. OI-50 결정·OI-52 결정(가정대로). 2.7.0(기능 추가). 리뷰는 security-reviewer 1회(새 외부 입력 `callback_query`, T-036+T-037 diff — BOARD 비고) |
+| 2026-11-30 | 완료 | PM 검수 통과. 지시서 PM 작성본 대비 변경은 상태·검증 증거뿐. `./gradlew test bootJar` PM 재실행 → 420건 실패 0(`TelegramChoicesTest` 21건), bootJar 성공. `git status` 변경 파일 = 설명서 파일 지도(코어 `messenger/*.java`·`command/`·`issue/`·`research/` diff 없음). 어댑터 637줄, `allowed_updates` 시험 2곳, 설명서 그림 3·「사용자가 확인할 것」 1~7. 기동 확인은 개발 에이전트 기록(8778 200). security-reviewer 승인(CRITICAL·HIGH·MEDIUM 0, LOW 6) — LOW-1·2(제어 문자)·4(코어 `command/MessengerChoiceRouter`, 이 작업 범위 밖)와 LOW-5(어댑터 `peek`+`unlink` → `take`)는 T-038로, LOW-2 후단·LOW-3은 OI-53, LOW-6 조치 없음. 남은 것: 서버 반영(T-038 뒤 2.7.1) 뒤 사용자 확인 1~7 |

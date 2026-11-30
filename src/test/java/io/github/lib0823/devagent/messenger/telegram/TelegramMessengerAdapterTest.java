@@ -113,7 +113,7 @@ class TelegramMessengerAdapterTest {
         Map<String, Object> p = api.of("getUpdates").get(0).params();
         assertEquals(10L, p.get("offset"));   // 커서의 offset 부분만 넘긴다
         assertEquals(25L, p.get("timeout"));
-        assertEquals(List.of("message"), p.get("allowed_updates"));
+        assertEquals(List.of("message", "callback_query"), p.get("allowed_updates"));
         assertEquals(Duration.ofSeconds(35), api.of("getUpdates").get(0).timeout());   // HTTP 제한은 timeout + 10초
     }
 

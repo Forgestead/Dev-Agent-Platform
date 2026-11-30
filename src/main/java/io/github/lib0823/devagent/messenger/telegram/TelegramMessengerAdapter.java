@@ -2,6 +2,7 @@ package io.github.lib0823.devagent.messenger.telegram;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.github.lib0823.devagent.config.TelegramProperties;
+import io.github.lib0823.devagent.messenger.Choice;
 import io.github.lib0823.devagent.messenger.IncomingMessage;
 import io.github.lib0823.devagent.messenger.MessengerPort;
 import io.github.lib0823.devagent.messenger.SelfInbox;
@@ -69,6 +70,7 @@ public class TelegramMessengerAdapter implements MessengerPort {
     static final long COMMANDS_RETRY_MS = 10 * 60 * 1000L;
     private static final String COMMANDS_REGISTERED = "registered";
     private static final String COMMANDS_FAILED = "failed";
+    private static final java.util.regex.Pattern DIGITS = java.util.regex.Pattern.compile("\\d{1,18}");
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private static final Logger log = LoggerFactory.getLogger(TelegramMessengerAdapter.class);
@@ -92,6 +94,8 @@ public class TelegramMessengerAdapter implements MessengerPort {
     private volatile long commandsFailedAt;
     private volatile OffsetDateTime lastReceiveAt;
     private volatile Candidate candidate;
+    /** 답장 입력 연결표(요청 글 id → 입력 id, 메모리에만). */
+    private final TelegramChoices choices = TelegramChoices.create();
 
     /** 페어링 코드를 보낸 1:1 대화(메모리에만 — 설치 점검 안내용). */
     private record Candidate(long chatId, String name, OffsetDateTime at) {
@@ -338,13 +342,16 @@ public class TelegramMessengerAdapter implements MessengerPort {
         }
         p.put("timeout", timeoutSeconds);
         p.put("limit", UPDATE_LIMIT);
-        p.put("allowed_updates", List.of("message"));
+        p.put("allowed_updates", List.of("message", "callback_query"));
         JsonNode result = api.call("getUpdates", p, Duration.ofSeconds(timeoutSeconds + HTTP_MARGIN_SECONDS));
         return result.isArray() ? result : com.fasterxml.jackson.databind.node.MissingNode.getInstance();
     }
 
     /** update 가 허용 대화의 사람이 직접 보낸 텍스트면 메시지로, 아니면 null(페어링 후보 확인은 항상). */
     private IncomingMessage accept(JsonNode update) {
+        if (update.path("callback_query").isObject()) {
+            return acceptCallback(update.path("callback_query"));
+        }
         JsonNode msg = remember(update);
         if (msg == null || allowedChatId == null || msg.path("chat").path("id").asLong(Long.MIN_VALUE) != allowedChatId
                 || isForwarded(msg)) {
@@ -357,6 +364,10 @@ public class TelegramMessengerAdapter implements MessengerPort {
         String name = senderName(msg.path("from"));
         OffsetDateTime at = Instant.ofEpochSecond(msg.path("date").asLong(0)).atZone(ZoneId.systemDefault()).toOffsetDateTime();
         String body = msg.path("text").asText();
+        IncomingMessage input = acceptInputReply(msg, from, name, body, at);
+        if (input != null) {
+            return input;
+        }
         TelegramCommands.Result cmd = TelegramCommands.translate(body, botUsername);
         if (cmd != null) {
             if (cmd.reply() != null) {
@@ -438,23 +449,153 @@ public class TelegramMessengerAdapter implements MessengerPort {
             return;
         }
         for (String chunk : split(text, MAX_CHUNK)) {
-            sendOne(chunk);
+            sendOne(chunk, null);
         }
     }
 
-    private void sendOne(String chunk) {
+    // ---------------------------------------------------------------- 선택지(버튼) — 02 §2.3
+
+    @Override
+    public boolean supportsChoices() {
+        return allowedChatId != null;
+    }
+
+    /** 나눠 보내되 {@code inline_keyboard} 는 마지막 조각에만 싣는다. 허용 대화가 없거나 쓸 수 있는 버튼이 없으면 글만. */
+    @Override
+    public void sendSelf(String text, List<List<Choice>> rows) {
+        List<List<Map<String, Object>>> keyboard = allowedChatId == null ? List.of() : TelegramChoices.keyboard(rows);
+        if (keyboard.isEmpty()) {
+            sendSelf(text);
+            return;
+        }
+        requireToken();
+        if (text == null || text.isBlank()) {
+            return;
+        }
+        List<String> chunks = split(text, MAX_CHUNK);
+        for (int i = 0; i < chunks.size(); i++) {
+            boolean last = i == chunks.size() - 1;
+            sendOne(chunks.get(i), last ? TelegramChoices.inlineMarkup(keyboard) : null);
+        }
+    }
+
+    /** 답장 입력 요청: force_reply 로 한 글을 보내고 그 글 id → 입력 id 를 연결표에 넣는다. */
+    @Override
+    public void promptSelf(String text, String inputId) {
+        if (allowedChatId == null || inputId == null || inputId.isBlank()) {
+            sendSelf(text);
+            return;
+        }
+        requireToken();
+        if (text == null || text.isBlank()) {
+            return;
+        }
+        JsonNode sent = sendOne(TelegramChoices.fitOne(text), TelegramChoices.forceReplyMarkup());
+        String messageId = sent == null ? "" : sent.path("message_id").asText("");
+        if (!messageId.isBlank()) {
+            choices.link(messageId, inputId, clock.getAsLong());
+        }
+    }
+
+    /** 버튼 줄 지우기. 실패해도 예외를 던지지 않는다(WARN — 예외 종류·HTTP 상태만). */
+    @Override
+    public void clearChoices(String messageId) {
+        if (allowedChatId == null || messageId == null || !DIGITS.matcher(messageId).matches()) {
+            return;
+        }
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("chat_id", allowedChatId);
+        p.put("message_id", Long.parseLong(messageId));
+        p.put("reply_markup", Map.of("inline_keyboard", List.of()));
+        try {
+            api.call("editMessageReplyMarkup", p, SHORT_CALL);
+        } catch (RuntimeException e) {
+            log.warn("Telegram 버튼 지우기 실패({})", failure(e));
+        }
+    }
+
+    private static String failure(RuntimeException e) {
+        return e.getClass().getSimpleName() + (e instanceof TelegramApiException t ? " HTTP " + t.status() : "");
+    }
+
+    /**
+     * 허용 대화·허용 사용자의 버튼 누름만 넘긴다(06 규칙 6·7). 검사에 걸리면 응답도 하지 않는다.
+     * 통과하면 즉시 answerCallbackQuery(글자 없음) 한 번 — 실패해도 처리는 계속한다.
+     */
+    private IncomingMessage acceptCallback(JsonNode cb) {
+        JsonNode msg = cb.path("message");
+        JsonNode from = cb.path("from");
+        String data = cb.path("data").asText("");
+        String rejected = callbackRejection(msg, from, data);
+        if (rejected != null) {
+            log.debug("Telegram callback rejected: {}", rejected);
+            return null;
+        }
+        answerCallback(cb.path("id").asText(""));
+        log.debug("Telegram callback accepted");
+        return new IncomingMessage(msg.path("message_id").asText(), from.path("id").asText(), senderName(from), "",
+                OffsetDateTime.now(), null, data);
+    }
+
+    /** 검사에 걸린 이유(종류만), 통과하면 null. */
+    private String callbackRejection(JsonNode msg, JsonNode from, String data) {
+        if (allowedChatId == null) {
+            return "chat";
+        }
+        if (!msg.isObject()) {
+            return "message";
+        }
+        if (msg.path("chat").path("id").asLong(Long.MIN_VALUE) != allowedChatId
+                || from.path("id").asLong(Long.MIN_VALUE) != allowedChatId) {
+            return "chat";
+        }
+        if (from.path("is_bot").asBoolean(false) || from.path("id").asText("").equals(botId)) {
+            return "bot";
+        }
+        return TelegramChoices.ID_FORMAT.matcher(data).matches() ? null : "data";
+    }
+
+    private void answerCallback(String callbackId) {
+        try {
+            api.call("answerCallbackQuery", Map.of("callback_query_id", callbackId), SHORT_CALL);
+        } catch (RuntimeException e) {
+            log.warn("Telegram 버튼 누름 응답 실패({})", failure(e));
+        }
+    }
+
+    /**
+     * 답장 입력(06 규칙 5): 연결된 요청 글에 대한 답장이면 입력 id 를 choiceId 로 넘기고 연결을 뺀다.
+     * {@code /} 로 시작하는 답장은 입력이 아니라 명령이다(연결은 남김). 만료 판정은 코어 몫.
+     */
+    private IncomingMessage acceptInputReply(JsonNode msg, String from, String name, String body, OffsetDateTime at) {
+        String replyTo = msg.path("reply_to_message").path("message_id").asText("");
+        if (replyTo.isBlank() || body.stripLeading().startsWith("/")) {
+            return null;
+        }
+        String inputId = choices.peek(replyTo, clock.getAsLong());
+        if (inputId == null) {
+            return null;
+        }
+        choices.unlink(replyTo);
+        return new IncomingMessage(msg.path("message_id").asText(), from, name, body, at, null, inputId);
+    }
+
+    private JsonNode sendOne(String chunk, Map<String, Object> markup) {
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("chat_id", allowedChatId);
         p.put("text", chunk);   // parse_mode 없음 — 평문
         p.put("link_preview_options", Map.of("is_disabled", true));
+        if (markup != null) {
+            p.put("reply_markup", markup);
+        }
         try {
-            api.call("sendMessage", p, SHORT_CALL);
+            return api.call("sendMessage", p, SHORT_CALL);
         } catch (TelegramApiException e) {
             if (e.status() != 429) {
                 throw e;
             }
             sleeper.accept(Math.min(Math.max(e.retryAfterSeconds(), 1), MAX_RETRY_AFTER_SECONDS) * 1000L);
-            api.call("sendMessage", p, SHORT_CALL);   // 한 번만 재시도 — 또 실패면 예외
+            return api.call("sendMessage", p, SHORT_CALL);   // 한 번만 재시도 — 또 실패면 예외
         }
     }
 
