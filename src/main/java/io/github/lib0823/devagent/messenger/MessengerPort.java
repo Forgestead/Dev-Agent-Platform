@@ -71,7 +71,8 @@ public interface MessengerPort {
         sendSelf(text);
     }
 
-    /** "이 글에 답장으로 글을 받아 달라"는 요청 전송. 답장은 {@link IncomingMessage#choiceId()} = {@code inputId} 로 돌아온다. 기본은 글만. */
+    /** "이 글에 답장으로 글을 받아 달라"는 요청 전송. 답장은 {@link IncomingMessage#choiceId()} = {@code inputId} 로 돌아온다. 기본은 글만.
+     * 어댑터는 {@code /} 로 시작하는 답장을 입력으로 넘기지 않는다 — 자기 명령 변환을 적용하고 {@code choiceId} 를 붙이지 않는다. */
     default void promptSelf(String text, String inputId) {
         sendSelf(text);
     }

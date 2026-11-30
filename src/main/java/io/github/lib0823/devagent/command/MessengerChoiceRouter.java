@@ -75,7 +75,8 @@ public class MessengerChoiceRouter {
     private void handleInput(IncomingMessage m) {
         String body = m.body().strip();
         if (body.startsWith("/")) {
-            commandRouter.route(body);   // 명령은 입력이 아니다 — 입력도 소모하지 않는다(규칙 5)
+            // 어댑터가 변환하지 않은 원문 — 명령 라우터로 넘기지 않고 입력도 소모하지 않는다(규칙 5)
+            log.debug("choice=input.slash-ignored");
             return;
         }
         Lookup found = registry.claim(m.choiceId());
@@ -195,10 +196,26 @@ public class MessengerChoiceRouter {
                 + project + "#번호)", rows);
     }
 
-    /** {@code #12 제목} — 32자를 넘으면 줄인다. */
+    /** {@code #12 제목} — 제목의 제어·서식 문자를 빼고, 32자(코드 포인트)를 넘으면 줄인다. */
     static String issueLabel(GitHubClient.Issue is) {
-        String label = "#" + is.iid() + " " + (is.title() == null ? "" : is.title().strip());
-        return label.length() > LABEL_MAX ? label.substring(0, LABEL_MAX - 1) + "…" : label;
+        String title = is.title() == null ? "" : stripInvisible(is.title()).strip();
+        String label = title.isEmpty() ? "#" + is.iid() : "#" + is.iid() + " " + title;
+        if (label.codePointCount(0, label.length()) <= LABEL_MAX) {
+            return label;
+        }
+        int end = label.offsetByCodePoints(0, LABEL_MAX - 1);
+        return label.substring(0, end) + "…";
+    }
+
+    /** 제어·서식·줄/문단 구분 문자를 뺀다(코드 포인트 단위 — 짝 없는 서로게이트도 버린다). */
+    private static String stripInvisible(String s) {
+        StringBuilder sb = new StringBuilder(s.length());
+        s.codePoints().filter(cp -> {
+            int t = Character.getType(cp);
+            return t != Character.CONTROL && t != Character.FORMAT && t != Character.LINE_SEPARATOR
+                    && t != Character.PARAGRAPH_SEPARATOR && t != Character.SURROGATE;
+        }).forEach(sb::appendCodePoint);
+        return sb.toString();
     }
 
     private void startIssue(Entry e, String msgId) {

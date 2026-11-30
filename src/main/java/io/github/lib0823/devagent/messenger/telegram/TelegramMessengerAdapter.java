@@ -572,11 +572,10 @@ public class TelegramMessengerAdapter implements MessengerPort {
         if (replyTo.isBlank() || body.stripLeading().startsWith("/")) {
             return null;
         }
-        String inputId = choices.peek(replyTo, clock.getAsLong());
+        String inputId = choices.take(replyTo, clock.getAsLong());
         if (inputId == null) {
             return null;
         }
-        choices.unlink(replyTo);
         return new IncomingMessage(msg.path("message_id").asText(), from, name, body, at, null, inputId);
     }
 

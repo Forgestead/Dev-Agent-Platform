@@ -105,16 +105,11 @@ final class TelegramChoices {
         }
     }
 
-    /** 요청 글에 연결된 입력 id(없으면 null). 연결은 남긴다. */
-    synchronized String peek(String messageId, long now) {
+    /** 요청 글에 연결된 입력 id 를 꺼내면서 연결을 지운다(없으면 null). */
+    synchronized String take(String messageId, long now) {
         prune(now);
-        Linked l = inputs.get(messageId);
+        Linked l = inputs.remove(messageId);
         return l == null ? null : l.inputId();
-    }
-
-    /** 연결을 지운다. */
-    synchronized void unlink(String messageId) {
-        inputs.remove(messageId);
     }
 
     private void prune(long now) {

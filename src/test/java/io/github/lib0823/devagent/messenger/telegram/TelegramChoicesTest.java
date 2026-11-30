@@ -380,8 +380,9 @@ class TelegramChoicesTest {
             t.link("m" + i, "id" + i, 1000L);
         }
         assertEquals(TelegramChoices.MAX_INPUTS, t.size());
-        assertNull(t.peek("m0", 1000L));
-        assertEquals("id149", t.peek("m149", 1000L));
+        assertNull(t.take("m0", 1000L));
+        assertEquals("id149", t.take("m149", 1000L));
+        assertNull(t.take("m149", 1000L));   // 꺼내면서 지워진다
     }
 
     // ---------------------------------------------------------------- 로그·health

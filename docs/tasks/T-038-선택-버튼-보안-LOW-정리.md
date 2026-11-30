@@ -3,7 +3,7 @@
 ```
 id: T-038
 담당: backend-dev (backend-dev)
-상태: 대기
+상태: 완료
 depends: [T-037]
 병렬: 불가
 충돌: [T-036, T-037]
@@ -75,9 +75,13 @@ QA 확인은 아니오다. 코어 순수 함수와 Telegram 어댑터 내부 정
 ```
 
 ## 검증 증거
-개발 에이전트가 작성: 실행한 명령, 결과 요약(통과/실패 수), 일시.
+- 일시: 2026-11-30 16:45
+- 명령: `./gradlew test bootJar` + 8778 기동 확인(임시 디렉터리 build/t038-run, 내장 DB, 가짜 토큰, TELEGRAM_API_URL=http://127.0.0.1:1, PLATFORM_MESSENGER=telegram)
+- 결과: 테스트 421건 통과·실패 0, bootJar 성공(2.7.1). `/api/system/status` 200, `No default constructor` 0건, `/api/system/shutdown` 200 후 8778·54329 닫힘 확인, 임시 디렉터리 삭제 성공
+- 변경 설명서: [results/T-038-선택-버튼-보안-LOW-정리.md](./results/T-038-선택-버튼-보안-LOW-정리.md)
 
 ## 이력
 | 일자 | 상태 | 내용 |
 |---|---|---|
 | 2026-11-30 | 대기 | PM 작성(T-037 검수, 메인 세션이 처리 방식을 PM 판단에 맡김). security-reviewer LOW-1·2(제어 문자)·4·5. 코어(`command/`·`MessengerPort` javadoc) 변경을 이 작업에서 허용. 2.7.1. 리뷰 재호출 없음(지시서당 1회 규칙 — T-037 리뷰의 후속), PM 검수로 확인. 서버 반영은 이 작업 뒤 2.7.1로 한 번 |
+| 2026-11-30 | 완료 | PM 검수: 지시서 변조 없음(HEAD 대비 상태·검증 증거만), 01~07·BOARD·proposals 변경 없음. PM 재실행 `./gradlew test bootJar` 성공 — test 실제 실행 421건 실패 0, jar 2.7.1. 파일 지도 = `git status` 변경 파일(코드 7 + 지시서·설명서) 일치, 지시서 밖 추가 없음. 코드 확인: `issueLabel`이 코드 포인트로 거르고(CONTROL·FORMAT·LINE/PARAGRAPH_SEPARATOR·SURROGATE) `offsetByCodePoints`로 31자+`…`, 빈 제목 `#n` / `handleInput` `/` 분기는 DEBUG 한 줄(본문 없음)만, 등록부 claim 전 반환 / `TelegramChoices.take`(synchronized remove), `peek`·`unlink` 참조 0 / `promptSelf` javadoc 규약. ⑫ 시험 문자열에 U+202E·U+200B·U+2028 실제 바이트 확인, 실제 `ObjectMapper` 직렬화. 기존 tc035_10 → ⑬ 기대값 변경은 지시서 범위 2가 바꾼 동작이라 타당(설명서 주요 결정). 기동 확인은 개발 에이전트 증거(8778 200, `No default constructor` 0)로 인정. 리뷰 재호출 없음 |

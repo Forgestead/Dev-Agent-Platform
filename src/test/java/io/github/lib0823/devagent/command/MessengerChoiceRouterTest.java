@@ -244,6 +244,39 @@ class MessengerChoiceRouterTest {
     }
 
     @Test
+    void tc035_12_issueLabel_neverSplitsSurrogatePairs_stripsInvisibles_andSerializesWithJackson() throws Exception {
+        String cut = "a".repeat(27) + "😀😀😀";   // "#1 " 뒤 29번째 자리에 이모지가 걸린다
+        String onlyEmoji = "😀".repeat(60);
+        String invisible = "a\nb‮c​d e";
+        String unpaired = "ab\uD83Dcd";
+        List<GitHubClient.Issue> open = List.of(issue(1, cut), issue(2, onlyEmoji), issue(3, invisible),
+                issue(4, unpaired), issue(5, "​\n "), issue(6, null));
+
+        List<String> labels = open.stream().map(MessengerChoiceRouter::issueLabel).toList();
+
+        for (String l : labels) {
+            assertTrue(l.codePointCount(0, l.length()) <= MessengerChoiceRouter.LABEL_MAX, l);
+            for (int i = 0; i < l.length(); i++) {
+                char c = l.charAt(i);
+                if (Character.isHighSurrogate(c)) {
+                    assertTrue(i + 1 < l.length() && Character.isLowSurrogate(l.charAt(i + 1)));
+                    i++;
+                } else {
+                    assertFalse(Character.isLowSurrogate(c));
+                }
+            }
+        }
+        assertTrue(labels.get(0).endsWith("…"));
+        assertTrue(labels.get(1).endsWith("…"));
+        assertEquals(32, labels.get(1).codePointCount(0, labels.get(1).length()));
+        assertEquals("#3 abcde", labels.get(2));
+        assertEquals("#4 abcd", labels.get(3));
+        assertEquals("#5", labels.get(4));
+        assertEquals("#6", labels.get(5));
+        new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(labels);   // 예외 없음
+    }
+
+    @Test
     void tc035_3_githubFailureAnswersWithoutTheCauseAndEmptyListAnswersInText() {
         router.route("이슈");
         Choice shop = byLabel(port.choiceSends.get(0).rows(), SHOP);
@@ -546,14 +579,14 @@ class MessengerChoiceRouterTest {
     }
 
     @Test
-    void tc035_10_slashReplyIsRoutedAsACommand_andDoesNotConsumeTheInput() {
+    void tc035_13_slashBodyWithChoiceId_isNotRoutedAsACommand_andDoesNotConsumeTheInput() {
         router.route("질문");
         press(byLabel(lastChoiceSend().rows(), SHOP), "m120");
         String inputId = port.prompts.get(0).inputId();
 
         replyTo(inputId, "/help");
 
-        verify(issues).deliverReply("/help");   // 일반 라우팅(명령 안내까지 가는 경로)
+        verify(issues, never()).deliverReply("/help");   // 어댑터가 변환하지 않은 원문은 라우터로 넘기지 않는다
         verify(research, never()).submitFromMessenger(org.mockito.ArgumentMatchers.startsWith(SHOP));
         when(research.submitFromMessenger(SHOP + ": 진짜 질문")).thenReturn("#9 접수");
         replyTo(inputId, "진짜 질문");   // 입력이 소모되지 않았으므로 그대로 접수된다
