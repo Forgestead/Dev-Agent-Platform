@@ -3,7 +3,7 @@
 ```
 id: T-035
 담당: backend-dev (backend-dev)
-상태: 대기
+상태: 반려
 depends: [T-013]
 병렬: 가능
 충돌: []
@@ -45,7 +45,7 @@ QA 확인은 아니오다: 화면이 없고 Telegram 어댑터 안의 변환이�
 
 ## 범위
 1. **명령 표 하나**(06 §4.2 표 그대로)를 `TelegramCommands`에 상수로 두고, 등록 목록·변환·`/help` 답이 모두 이 표에서 나오게 한다(어긋나지 않게).
-2. **등록**: 허용 대화가 설정돼 있으면(`allowedChatId != null`) `connect()`의 getMe 성공 뒤 `setMyCommands`를 `scope = {"type":"chat","chat_id":<허용 대화>}`로 한 번 부른다. 미설정·숫자 아님이면 부르지 않는다. 같은 프로세스에서 성공했으면 재연결(`reset()` 뒤 `connect()`) 때 다시 부르지 않고, 실패했으면 다음 `connect()`에서 다시 시도한다.
+2. **등록**: 허용 대화가 설정돼 있으면(`allowedChatId != null`) `connect()`의 getMe 성공 뒤 `setMyCommands`를 `scope = {"type":"chat","chat_id":<허용 대화>}`로 한 번 부른다. 미설정·숫자 아님이면 부르지 않는다. 같은 프로세스에서 성공했으면 재연결(`reset()` 뒤 `connect()`) 때 다시 부르지 않고, 실패했으면 다음 `connect()`에서 다시 시도한다. 단 실패 뒤 **최소 10분**이 지나기 전의 `connect()`는 재시도하지 않는다(06 §4.2 규칙 2, 검수 R1).
    - 기본 scope(default)로 등록하지 않는 이유: 봇은 누구나 찾아 대화를 열 수 있고, 허용 대화 밖에서는 명령이 처리되지 않으므로 메뉴를 보여 줄 이유가 없다(명령 이름 노출 최소화). 06 §4.2 규칙 ②.
 3. **실패는 기동·연결 실패가 아니다**: `setMyCommands` 예외(`TelegramApiException`·`RuntimeException`)는 잡아서 WARN 로그 한 줄(예외 클래스와 토큰·URL 없는 요약만 — 기존 `TelegramApiException` 메시지 규칙)로 남기고 `connect()`는 정상 반환한다. `health()` details에 `commands` = `registered` / `failed` / `skipped`(허용 대화 없음) / `pending`(아직 연결 전)을 싣는다. 요약(summary)·상태(OK/WARN)는 바꾸지 않는다. `health()`는 여전히 HTTP 호출 없음.
 4. **변환**(`accept` 안, 기존 검사를 모두 통과한 뒤에만): 본문이 `/`로 시작하면 `^/([A-Za-z0-9_]{1,32})(@\S+)?(?:\s+(.*))?$`(DOTALL)로 나눈다.
@@ -86,9 +86,13 @@ QA 확인은 아니오다: 화면이 없고 Telegram 어댑터 안의 변환이�
 ```
 
 ## 검증 증거
-개발 에이전트가 작성: 실행한 명령, 결과 요약(통과/실패 수), 일시.
+- 일시: 2026-11-30 14:05
+- 명령: ./gradlew test bootJar
+- 결과: 성공(exit 0), 테스트 350건 실패 0·오류 0, dev-agent.jar 생성. 신규 16건(TC-034)
+- 변경 설명서: [results/T-035-telegram-명령-메뉴.md](./results/T-035-telegram-명령-메뉴.md)
 
 ## 이력
 | 일자 | 상태 | 내용 |
 |---|---|---|
 | 2026-11-30 | 대기 | PM 작성. 사용자 결정(① `/` 메뉴 먼저, ② 인라인 버튼은 다음 기획 — OI-50). 버전 2.6.0(기능 추가). 리뷰는 java-reviewer 1회(보안 리뷰 생략 근거는 BOARD 비고) |
+| 2026-11-30 | 반려 | PM 검수. 확인한 것: 지시서 변경은 상태·검증 증거뿐(HEAD 7de5c92 대비), 코어(`command/`·`issue/`·`research/`·`messenger/*.java`) diff 없음, `./gradlew test bootJar` PM 재실행 BUILD SUCCESSFUL·350건 실패 0(TelegramCommandsTest 8, AdapterTest 37), 어댑터 471줄, 설명서 그림 2개·파일 지도가 `git status`와 일치, 범위 7 보고 확인(대기 세션 중단 가능, NEW·PREPARING·READY 불가는 코어 기존 동작 — 아래 제안 처리). **반려 사유 R1(java-reviewer MEDIUM 채택)**: `connect()`는 수신 루프의 long-poll마다(`MessengerReceiver`)와 `IssueNotifier`·`AlertService` 전송마다 불리므로, `setMyCommands`가 영구 실패(400 등)하면 25초마다 HTTP 요청과 WARN이 쌓이고 알림 전송이 SHORT_CALL만큼 늦어진다. 재작업 지시: ① 실패 시각을 기록하고 실패 뒤 **10분**(상수 이름 예: `COMMANDS_RETRY_MS`)이 지나기 전의 `connect()`(이미 연결된 상태의 재시도 경로 포함)는 `setMyCommands`를 부르지 않는다 ② 연속 실패의 WARN은 첫 번째만, 이후는 DEBUG(형식은 지금과 같이 예외 클래스·HTTP 상태만), 실패 뒤 성공하면 INFO 한 줄 ③ 시각은 시험에서 주입할 수 있게(패키지 전용 시험 생성자에 `LongSupplier` 등 추가 — 공개 생성자 `@Autowired` 유지, 빈 구성 변경 없음) ④ TC-034 ② 갱신분(07 0.39) 시험: 실패 → 즉시 `connect()` 재호출 시 `setMyCommands` 호출 수 그대로·WARN 1회 → 시각을 10분 넘겨 `connect()` 시 재시도·성공이면 `registered` ⑤ 06 §4.2 규칙 5 추가분 시험: `/go shop`·`/stop shop#1 지금`·`/go shop#1 좋습니다` → 사용법 답(현 구현 동작 고정) ⑥ 설명서 갱신: `주요 결정`·`지시서 밖 추가`에서 「06이 비워 둔 부분」 문구를 06 §4.2 규칙 5·8 반영으로 고치고, R1 변경을 그림 2와 파일 지도에 반영. 함수 50줄·어댑터 800줄 유지, 버전은 2.6.0 그대로(아직 미커밋). LOW-1(동시 connect 중복 등록)은 멱등이라 그대로 둔다. **처리한 제안**: `repo#n` 아닌 인자 → 사용법 답은 채택해 06 §4.2 규칙 5에 반영, `/`로 시작하는 글 처리(LOW-3·4)는 규칙 8로 명시(코드 변경 없음). NEW·PREPARING·READY 중단 불가는 이번 요청과 무관한 코어 동작이라 OI 후보로 사용자 확인에 올림 |
