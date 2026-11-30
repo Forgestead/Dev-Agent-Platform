@@ -98,7 +98,7 @@
 
 | 포트 | 역할 | 현재 어댑터 | 설정 |
 |---|---|---|---|
-| `messenger/MessengerPort` | 자기 대화의 새 메시지 받기 · 자기 대화로 보내기 | `messenger/none/NoMessengerAdapter`(메신저 없음 — 기본) | `PLATFORM_MESSENGER=none` |
+| `messenger/MessengerPort` | 자기 대화의 새 메시지 받기 · 자기 대화로 보내기 | `messenger/none/NoMessengerAdapter`(메신저 없음 — 기본) · `messenger/telegram/TelegramMessengerAdapter`(Telegram 봇 1:1 대화) | `PLATFORM_MESSENGER=none` \| `telegram` |
 | `agent/CodingAgent` | 작업 디렉터리에서 도구를 쓰며 여러 턴 (이슈 분석·수정·검증, 질의) | `agent/claude/ClaudeCliAgent` | `PLATFORM_CODING_AGENT=claude-cli` |
 
 - **전송은 자기 대화로만 갑니다**(`MessengerPort.sendSelf` — 방을 고르는 인자가 없습니다). 알림 유형별 켜고 끄기는 코어(`messenger/MessengerService`)가 적용합니다.
@@ -107,7 +107,8 @@
 ![연동 카드](docs/images/admin-platform.png)
 
 - **상태 보고 규약**: 모든 포트는 `health()`(즉시 응답, 네트워크·LLM 호출 없음)를 구현하고, 코딩 에이전트 포트는 토큰을 쓰지 않는 `selfTest()` 도 구현합니다. 최근 호출 기록은 `platform/CallStats` 로 남깁니다.
-- **새 메신저(예: Slack · Discord · Telegram)**: `MessengerPort` 를 구현한 어댑터(예: `messenger/slack/SlackMessengerAdapter`)를 만들고 `@ConditionalOnProperty(prefix = "platform", name = "messenger", havingValue = "slack")` 를 붙인 뒤 `PLATFORM_MESSENGER=slack`. 구현할 메서드는 `provider` · `health` · `selfId` · `connect` · `reset` · `receiveSelf(cursor, timeout)`(자기 대화의 새 글을 시간순으로, 글마다 `cursorAfter` 포함, 차단형 허용) · `sendSelf(text)`(자기 대화로 전송) 입니다. 사용자·메시지 id 는 **어댑터가 정하는 문자열**을 그대로 씁니다(64자 이하, `:` 제외). 자기가 보낸 글과 허용하지 않은 대화의 글을 걸러 내는 것은 어댑터 책임입니다. 최소 구현 표면은 테스트의 `FakePort` 참고.
+- **Telegram(2.5.0)**: `PLATFORM_MESSENGER=telegram` + `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`(아래 「Telegram 연결」). 봇과의 **1:1 대화 하나**만 자기 대화로 씁니다 — `getUpdates` long polling(수신 포트·webhook 없음), `sendMessage` 평문(4,000자 단위로 나눠 전송). 허용 대화가 아닌 글(다른 사람·그룹·사진·편집)은 버리고 답하지 않으며, 처음 시작할 때 쌓여 있던 글은 명령으로 실행하지 않습니다.
+- **새 메신저(예: Slack · Discord)**: `MessengerPort` 를 구현한 어댑터(예: `messenger/slack/SlackMessengerAdapter`)를 만들고 `@ConditionalOnProperty(prefix = "platform", name = "messenger", havingValue = "slack")` 를 붙인 뒤 `PLATFORM_MESSENGER=slack`. 구현할 메서드는 `provider` · `health` · `selfId` · `connect` · `reset` · `receiveSelf(cursor, timeout)`(자기 대화의 새 글을 시간순으로, 글마다 `cursorAfter` 포함, 차단형 허용) · `sendSelf(text)`(자기 대화로 전송) 입니다. 사용자·메시지 id 는 **어댑터가 정하는 문자열**을 그대로 씁니다(64자 이하, `:` 제외). 자기가 보낸 글과 허용하지 않은 대화의 글을 걸러 내는 것은 어댑터 책임입니다. 최소 구현 표면은 테스트의 `FakePort` 참고.
 - **새 코딩 에이전트(예: Claude API)**: `CodingAgent` 를 구현하고 같은 방식으로 조건을 붙입니다. `CodingAgent` 구현체는 세션 이어가기(`resume`), 허용 도구 사상, 진행 이벤트(`Listener`), 상한 예외(`AgentTimeoutException`/`UsageLimitException`), 사용량 기록(`UsageService.record`)을 지켜야 합니다.
 
 > ⚠️ Claude 구독을 자동화에 쓰는 것이 약관상 허용되는지는 사용하는 요금제 기준으로 직접 확인하세요.
@@ -308,7 +309,13 @@ java -jar build/libs/dev-agent.jar   # 4) 실행 (작업 디렉터리 = 홈: .en
 - `.env` 가 없으면 첫 기동이 틀을 만듭니다(메신저 없음 모드). 채운 뒤 다시 실행합니다.
 - 감시자가 없으므로 화면의 「재시작」은 거부됩니다(종료 후 다시 실행). 종료는 `POST /api/system/shutdown` 또는 프로세스 종료.
 - 같은 PC 에서 인스턴스를 둘 띄울 때는 `ADMIN_PORT` 와 작업 디렉터리를 따로 줍니다.
-- 메신저는 선택 사항입니다. 기본은 메신저 없이 화면(에이전트·리서치·플랫폼)만 씁니다 — 확인·알림은 대시보드로. 연결하려면 `MessengerPort` 어댑터를 추가합니다.
+- 메신저는 선택 사항입니다. 기본은 메신저 없이 화면(에이전트·리서치·플랫폼)만 씁니다 — 확인·알림은 대시보드로. 연결하려면 `PLATFORM_MESSENGER=telegram`(아래 「Telegram 연결」) 또는 `MessengerPort` 어댑터를 추가합니다.
+
+### Telegram 연결
+1. Telegram 에서 BotFather 로 봇을 만들고 받은 토큰을 `.env` 의 `TELEGRAM_BOT_TOKEN` 에, `PLATFORM_MESSENGER=telegram` 을 넣습니다(토큰은 비밀값 — `.env` 에만, 자식 프로세스에는 전달되지 않음).
+2. `TELEGRAM_CHAT_ID`(봇과 나의 1:1 대화 id, 정수)를 모르면 비워 둔 채 재시작 → 플랫폼 탭 설치 점검의 메신저 항목 「고치는 방법」에 보이는 **페어링 코드**(8자, 재시작마다 새로 만들어지고 메모리에만 있음)를 봇에게 1:1 로 보냄 → 「다시 점검」으로 나온 id·이름·시각을 확인해 `TELEGRAM_CHAT_ID` 에 넣고 다시 재시작합니다. 코드를 보낸 대화만 후보가 되므로 봇 이름을 아는 다른 사람의 글로는 바뀌지 않습니다. 비었거나 숫자가 아니면 기동은 되지만 어떤 글도 명령이 되지 않습니다.
+3. 플랫폼 탭 연동 카드의 메신저 테스트로 테스트 글 수신을 확인하고, 봇에게 `이슈 스캔` 을 보내 답을 확인합니다.
+- 주의: JDK 의 `jdk.httpclient.HttpClient.log` 로깅을 켜면 토큰이 든 요청 주소가 로그에 남습니다 — 켜지 마세요.
 - 접근 범위는 `127.0.0.1` 전용입니다. 계정·토큰은 `.env` 밖으로 나가지 않고 화면에서 다루지 않습니다.
 
 ![시스템 · 설치 점검](docs/images/platform-system.png)
@@ -339,6 +346,7 @@ java -jar build/libs/dev-agent.jar   # 4) 실행 (작업 디렉터리 = 홈: .en
 | `RESEARCH_ENABLED` / `RESEARCH_TIMEOUT_MS` / `RESEARCH_MAX_TURNS` / `RESEARCH_MODEL` / `RESEARCH_EFFORT` / `RESEARCH_VERIFY` / `RESEARCH_ATTACHMENT_KEEP_DAYS` | 질의 워크플로우 · 질문 1건 상한 30분/60턴 · 기본 모델/노력(비우면 기획 모델) · 2차 검증 기본값 · 첨부 이미지 보관 일수(기본 7) |
 | `MAINTAIN_ENABLED` / `MAINTAIN_REPO_DIR` / `MAINTAIN_MODEL` / `MAINTAIN_EFFORT` / `MAINTAIN_TIMEOUT_MS` / `MAINTAIN_MAX_TURNS` / `MAINTAIN_TOOLS` | 플랫폼 관리(렌치 버튼 채팅 창) · 소스 저장소 경로(비우면 실행 디렉터리가 소스 저장소일 때만 켜짐) · 기본 모델/노력(비우면 '개발') · 요청 1건 상한 2시간/300턴 · 허용 도구(`git push` 는 넣어도 금지) |
 | `PLATFORM_MESSENGER` / `PLATFORM_CODING_AGENT` | 포트 구현체 선택(기본 none / claude-cli) |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` / `TELEGRAM_API_URL` | Telegram 어댑터용(`PLATFORM_MESSENGER=telegram` 일 때). 봇 토큰(비밀값, 비어도 기동 — 설치 점검이 알림, 자식 프로세스에는 전달되지 않음) · 허용할 1:1 대화 id(정수) · Bot API 주소(기본 `https://api.telegram.org`, https 만 · userinfo·쿼리·`#` 불가) |
 | `BOT_JAVA_OPTS`(환경변수) | 봇 JVM 옵션. 기본 `-XX:+UseSerialGC -Xms32m -Xmx512m -XX:TieredStopAtLevel=1`(로컬 경량 운용) |
 | `ISSUE_WORK_DIR` | 에이전트 작업 디렉터리(clone·worktree·MCP 설정·스킬 파일). **이 저장소 밖 경로로 지정** — 안에 두면 에이전트 세션이 이 저장소의 CLAUDE.md 를 읽는다 |
 | `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` / `ADMIN_PORT` | PostgreSQL(`DB_URL` 을 **비우면 내장 DB**, 포트는 `DB_EMBEDDED_PORT` 기본 54329) · 관리 페이지 포트(8777) |
@@ -355,7 +363,7 @@ src/main/java/io/github/lib0823/devagent/
   boot/       Bootstrap(.env 틀·메신저 없음 모드·내장 DB·초기 스키마) · EmbeddedDb
   routine/    Routine · RoutineMapper · RoutineService(예약 질의: 1분 틱 → 질의 접수)
   config/     Gw/Platform/Claude/Issue/Mcp Properties(record)
-  messenger/  MessengerPort(포트: 자기 대화 받기·보내기) · MessengerService(알림 유형 켜고 끄기) · IncomingMessage/SelfInbox/SelfMessage · none/(메신저 없음 어댑터)
+  messenger/  MessengerPort(포트: 자기 대화 받기·보내기) · MessengerService(알림 유형 켜고 끄기) · IncomingMessage/SelfInbox/SelfMessage · none/(메신저 없음 어댑터) · telegram/(Telegram 어댑터)
   command/    MessengerCommandRouter(`이슈 …`·`질문 …` 분기) · MessengerReceiver(자기 대화 수신 루프)
   llm/        UsageService · ClaudeUsageMapper(토큰 사용량 기록)
   agent/      CodingAgent(포트) · claude/ClaudeCliAgent(claude -p, stream-json, 단계별 상한)

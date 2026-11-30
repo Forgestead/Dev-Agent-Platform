@@ -54,7 +54,7 @@ public class MessengerService {
     public PortHealth.TestResult selfTest(String text) {
         long t0 = System.currentTimeMillis();
         if ("none".equals(port.provider())) {
-            return new PortHealth.TestResult(false, "메신저가 연결돼 있지 않습니다(메신저 어댑터를 추가하고 PLATFORM_MESSENGER 를 지정)", 0);
+            return new PortHealth.TestResult(false, "메신저가 연결돼 있지 않습니다(PLATFORM_MESSENGER=telegram 과 TELEGRAM_BOT_TOKEN·TELEGRAM_CHAT_ID 를 지정)", 0);
         }
         try {
             connect();

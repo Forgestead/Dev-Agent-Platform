@@ -3,7 +3,7 @@
 ```
 id: T-013
 담당: backend-dev (backend-dev)
-상태: 반려
+상태: 완료
 depends: [T-007]
 병렬: 불가            # 진행 중인 다른 작업 없음. ChildEnv·Doctor·설정 파일을 고친다
 충돌: []
@@ -107,9 +107,9 @@ Phase 4. 버전 **2.5.0**(기능 추가). 보안 리뷰(security-reviewer)를 **
 ```
 
 ## 검증 증거
-- 일시: 2026-11-30 12:25
-- 명령: ./gradlew test bootJar; java -jar(ADMIN_PORT=8778, 임시 디렉터리·내장 DB, 가짜 토큰, TELEGRAM_CHAT_ID 숫자 아님)로 기동 확인
-- 결과: 테스트 319건 실패 0, bootJar 성공. 기동 200(2.5.0), /api/platform messenger telegram·receiver running·chat invalid, 설치 점검 메신저 항목에 fix 표시, 로그에 토큰 없음, 종료 후 8778·54329 닫힘
+- 일시: 2026-11-30 12:50 (재작업 R1~R7)
+- 명령: ./gradlew test bootJar; java -jar(ADMIN_PORT=8778, 임시 디렉터리·내장 DB, 가짜 토큰, TELEGRAM_CHAT_ID 숫자 아님, TELEGRAM_API_URL 닫힌 loopback 포트)로 기동 확인
+- 결과: 테스트 333건 실패 0, bootJar 성공. 기동 200(2.5.0), /api/platform messenger telegram·receiver running·chat invalid·apiUrl insecure-loopback, details fix 와 설치 점검 메신저 hint 에 페어링 코드 표시, 로그(out.log·logs)에서 코드·토큰 0건, 종료 후 8778·54329 LISTEN 없음
 - 변경 설명서: [results/T-013-telegram-어댑터.md](./results/T-013-telegram-어댑터.md)
 
 ## 이력
@@ -122,3 +122,5 @@ Phase 4. 버전 **2.5.0**(기능 추가). 보안 리뷰(security-reviewer)를 **
 | 2026-11-30 | 대기 | PM 착수 전 점검(사용자 결정: 지금 착수, HEAD 3486a74 = 2.4.1 기준): 포트·수신 루프·라우터·`MessengerService` 실제 코드와 대조(메서드 목록·수신 계약 일치 확인, `CallStats`·`selfTest`가 예외 메시지를 화면에 싣는 경로 추가). 수정 파일에 `ChildEnv.SECRET_KEYS`·`build.gradle`(2.5.0)·저장소 `CLAUDE.md`·`none` 안내 문구 추가. chat id 알아내는 절차 확정(미설정·숫자 아님 → 기동 유지·명령 미처리·Doctor `fix`에 마지막 1:1 대화 id 후보, 로그 없음). 처음 시작 정책(쌓인 update 미처리)·평문 전송·429·cause 미첨부 결정. TC-033 추가(07 0.35), 06 §3.5·02 §2.3 보강. 화면 변경 없음 |
 | 2026-11-30 | 검수 요청 | backend-dev 완료 보고(319건 실패 0, `java -jar` 기동 확인) |
 | 2026-11-30 | 반려 | **PM 검수**: 지시서 변조 없음(HEAD 0e7afc6 대비 상태·검증 증거만), 문서(01~07·BOARD·proposals) 변경 없음, `git status` 변경 파일 = 설명서 파일 지도, 검증 명령 재실행 통과(`gradlew test bootJar` BUILD SUCCESSFUL, exit 0), 설명서 그림 2·사용자 확인 절차 있음. 그러나 security-reviewer(1회, CRITICAL 0·HIGH 0·MEDIUM 1·LOW 6) M-1이 PM 설계(범위 ⑥ 후보 = 마지막 1:1 글) 자체의 결함이고 사용자가 곧 이 경로로 실제 chat id를 얻으므로 고친 뒤 완료한다. 범위 ②③⑥·7-1, 완료 조건, 사용자 확인 2를 PM이 고침. **재작업**: R1 페어링 코드(⑥, M-1) / R2 전달·`via_bot` 글 거부(③, L-1) / R3 `isSafeBase` userinfo·쿼리·프래그먼트 거부(L-3) + `apiUrl` details·WARN(L-4) / R4 응답을 `ofInputStream`+`readNBytes(상한+1)`(L-5) / R5 커서 `<봇 id>:<offset>`·봇 id 다르면 처음 시작·대기 없음이면 `<봇 id>:0`(②, L-6 + 개발 제안 ②) / R6 `TelegramProperties.toString()` 토큰 가림(L-2 중 이 작업분) / R7 README에 `jdk.httpclient` 로그 경고 한 줄 + 설명서(그림 1 분기·파일 지도·사용자 확인 2)·README 연결 절차·설정 파일 안내 문구를 페어링 기준으로. 검증: 같은 검증 명령 + `java -jar` 기동 확인을 다시(미설정 상태 `fix`에 코드가 보이고 로그에 코드·토큰 없음). 개발 제안 ①(`CallStats`가 어댑터 요약을 덮음)은 OI-48, L-2의 `GitHubProperties`분은 OI-47 |
+| 2026-11-30 | 검수 요청 | backend-dev 재작업 보고(R1~R7, 333건 실패 0, `java -jar` 기동 재확인) |
+| 2026-11-30 | 완료 | **PM 재검수**: 지시서 변조 없음(HEAD 9090bbc 대비 상태·검증 증거만), 01~07·BOARD·proposals 변경 없음, `git status` 변경 파일 = 설명서 파일 지도. 검증 명령 재실행 `./gradlew test bootJar` BUILD SUCCESSFUL(exit 0), 테스트 결과 XML 집계 333건 실패·오류 0. 코드 대조: R1 `SecureRandom` 8자·`0 O 1 I L` 제외·메모리만·본문 일치(strip·equalsIgnoreCase)·비전달 1:1만 후보·이름 CONTROL/FORMAT 제거 64자 / R2 `FORWARD_FIELDS` 6종 / R3 `isSafeBase` userinfo·query·fragment 거부, `apiUrl` details·비기본 WARN·미설정 `fix` 우선 / R4 `ofInputStream`+`readNBytes(상한+1)` / R5 커서 `<봇 id>:<offset>`·다른 봇·옛 숫자 → 처음 시작·대기 없음 `봇id:0`·연결 전 `IllegalStateException` / R6 `toString()` `***` / R7 README 경고·연결 절차·설정 4곳 안내. 재작업 추가 테스트 ①~⑥ 존재. **지적 1건(커밋 전 처리)**: `.env.example`의 `GITHUB_API_URL` 주석에 "(userinfo·쿼리 불가)"가 추가됐으나 지시서 밖이고 `지시서 밖 추가`에 표시되지 않았으며 `GitHubProperties.apiUrlPolicy`는 그것을 검사하지 않는다(문구가 실제 동작보다 강함) → 메인 세션이 커밋 전에 그 한 줄을 HEAD로 되돌린다(주석만이라 재빌드 불필요). 개발 제안(본문 읽기 제한 시간)은 OI-49. 실제 Telegram 왕복은 서버 반영 뒤 사용자 확인(설명서 「사용자가 확인할 것」 1~7) |

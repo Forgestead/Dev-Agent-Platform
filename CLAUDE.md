@@ -18,7 +18,7 @@
 
 LLM 호출은 전부 **Claude Code CLI(headless)** 다. 코딩은 저장소 worktree 에서 `claude -p --session-id/--resume`(`agent/claude/ClaudeCliAgent`). API 키 없음(구독 로그인).
 
-**포트-어댑터 구조(11-16)**: 코어는 포트만 의존한다 — `messenger/MessengerPort`(자기 대화 받기·보내기만 — 방 목록·다른 방 읽기·그룹 전송 없음. 알림 유형 켜고 끄기는 코어 `MessengerService`), `agent/CodingAgent`. 구현체는 `messenger/none/`(메신저 없음 — 기본), `agent/claude/` 에만 있고 `platform.messenger|coding-agent` 값(`@ConditionalOnProperty`, 기본 none/claude-cli)으로 하나씩 뜬다. 활성 구현체 `GET /api/platform`. **코어 패키지(issue/research/command/admin)에서 어댑터 클래스(`ClaudeCli*`, 메신저 어댑터)를 직접 참조하지 말 것.** **메신저의 사용자·메시지 id 는 어댑터가 정하는 문자열**이다(Slack `ts`, Discord snowflake 등): 코어는 같은지만 비교한다. `receiveSelf` 는 자기 대화의 새 글을 시간순으로 돌려주고 글마다 `cursorAfter` 를 준다(코어는 커서를 해석하지 않고 `bot_setting.messenger_cursor.<provider>` 에 저장만 한다). 새 메신저/코딩 에이전트는 포트 구현 빈 추가 + 설정값 변경. 모든 포트는 `health()`(즉시 응답, 호출 없음, `platform/PortHealth`·`CallStats`)를 구현해야 하고 코딩 에이전트 포트는 토큰 없는 `selfTest()` 도 — 플랫폼 탭 "연동" 카드(`PlatformController`: `GET /api/platform`, `POST /api/platform/test?port=`)가 이를 보여 준다. 구현체 전환·자격증명은 화면에 두지 않는다(.env + 재시작).
+**포트-어댑터 구조(11-16)**: 코어는 포트만 의존한다 — `messenger/MessengerPort`(자기 대화 받기·보내기만 — 방 목록·다른 방 읽기·그룹 전송 없음. 알림 유형 켜고 끄기는 코어 `MessengerService`), `agent/CodingAgent`. 구현체는 `messenger/none/`(메신저 없음 — 기본), `messenger/telegram/`(Telegram 봇 1:1 대화), `agent/claude/` 에만 있고 `platform.messenger|coding-agent` 값(`@ConditionalOnProperty`, 기본 none/claude-cli)으로 하나씩 뜬다. 활성 구현체 `GET /api/platform`. **코어 패키지(issue/research/command/admin)에서 어댑터 클래스(`ClaudeCli*`, 메신저 어댑터)를 직접 참조하지 말 것.** **메신저의 사용자·메시지 id 는 어댑터가 정하는 문자열**이다(Slack `ts`, Discord snowflake 등): 코어는 같은지만 비교한다. `receiveSelf` 는 자기 대화의 새 글을 시간순으로 돌려주고 글마다 `cursorAfter` 를 준다(코어는 커서를 해석하지 않고 `bot_setting.messenger_cursor.<provider>` 에 저장만 한다). 새 메신저/코딩 에이전트는 포트 구현 빈 추가 + 설정값 변경. 모든 포트는 `health()`(즉시 응답, 호출 없음, `platform/PortHealth`·`CallStats`)를 구현해야 하고 코딩 에이전트 포트는 토큰 없는 `selfTest()` 도 — 플랫폼 탭 "연동" 카드(`PlatformController`: `GET /api/platform`, `POST /api/platform/test?port=`)가 이를 보여 준다. 구현체 전환·자격증명은 화면에 두지 않는다(.env + 재시작).
 
 ## 실행 · 빌드 · 배포 (소스 실행)
 
@@ -44,7 +44,7 @@ LLM 호출은 전부 **Claude Code CLI(headless)** 다. 코딩은 저장소 work
 ## 버전 (11-17)
 
 - `build.gradle` 의 `version` 한 곳(major.minor.patch) → `buildInfo()` → `/api/system/status` → 상단바 배터리 왼쪽 `v1.1.0`·플랫폼 시스템 카드·배포 파일 이름. 시작은 1.0.0(첫 실행 파일 배포), 알림함부터 1.1.0.
-- 플랫폼 관리(렌치 버튼 채팅 창)부터 1.8.0, 메신저 알림 유형별 끄기부터 1.9.0, 리서치 이미지 첨부부터 1.10.0, 기본 스킬부터 1.11.0, 에이전트 화면 문서·Diff 보기 정리부터 1.12.0, 메신저 포트 축소·수집/요약/멘션/문서 RAG 제거부터 2.0.0, GitHub 연동(GitLab 교체)부터 2.1.0, 이름 정리(gitlab→issue 패키지·ISSUE_* 설정·DB 컬럼)와 화면 GitHub 표기부터 2.2.0. 2.0.x~2.2.x 는 서버에 반영된 적 없는 전환 중 버전이다.
+- 플랫폼 관리(렌치 버튼 채팅 창)부터 1.8.0, 메신저 알림 유형별 끄기부터 1.9.0, 리서치 이미지 첨부부터 1.10.0, 기본 스킬부터 1.11.0, 에이전트 화면 문서·Diff 보기 정리부터 1.12.0, 메신저 포트 축소·수집/요약/멘션/문서 RAG 제거부터 2.0.0, GitHub 연동(GitLab 교체)부터 2.1.0, 이름 정리(gitlab→issue 패키지·ISSUE_* 설정·DB 컬럼)와 화면 GitHub 표기부터 2.2.0, Telegram 메신저 어댑터부터 2.5.0. 2.0.x~2.2.x 는 서버에 반영된 적 없는 전환 중 버전이다.
 - 올리는 기준: **major** = 기존 설치가 그대로는 안 도는 변경(설정 키·DB 스키마 비호환, 실행 방식 변경) / **minor** = 기능 추가(화면·API·설정 추가, 하위 호환) / **patch** = 버그 수정·문구·내부 정리. 사용자에게 보이는 변경을 커밋할 때 같이 올린다(문서만 고친 커밋은 그대로).
 
 ## 플랫폼 관리 (11-23, 1.8.0)

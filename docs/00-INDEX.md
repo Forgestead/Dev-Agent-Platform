@@ -1,7 +1,7 @@
 # Dev Agent — 개발 문서
 
 > 개인 개발 서버 한 대에서 도는 에이전트 운용 플랫폼(GitHub 이슈 수정 에이전트 · 리서치 · 루틴 · 알림)으로의 전환(2.0) 문서 세트
-> 버전 2.18 · 2026-11-30 · 상태: Draft · 작성자: PM 에이전트
+> 버전 2.19 · 2026-11-30 · 상태: Draft · 작성자: PM 에이전트
 
 이 문서 세트는 **1.12.0 → 2.0 전환에 필요한 범위만** 다룬다. 현재 기능의 상세 설명은 저장소 루트의 `README.md`, 작업 규칙과 함정은 `CLAUDE.md`가 기준이다. 전환이 끝난 단계부터 이 문서가 기준이 된다.
 
@@ -136,6 +136,7 @@
 | OI-46 | (2026-11-30 T-034 검토 typescript-reviewer M2·L6, 기록 — 범위 밖, 이번에 고치지 않음) ① **오류 난 대상 프로젝트는 캐시되지 않아 다시 읽을 때마다 GitHub를 부른다**: `IssueProjects`의 `computeIfAbsent`가 예외면 캐시하지 않아, 2.4.1부터 탭 복귀마다 `GET /api/issues-projects`가 오류 프로젝트 수만큼 GitHub를 재호출하고, 에이전트 「새 이슈」는 열기 전에 그 응답을 기다린다(호출 한도·지연). ② `admin.js` 대상 칩 `onclick="projectRemove('…')"`의 `esc`가 작은따옴표를 이스케이프하지 않는다(서버 경로 검증으로 지금은 악용 불가). 선택지: ① 그대로 둔다 ② 오류 결과를 짧게(예: 60초) 음성 캐시 + 칩 핸들러를 `data-` 속성으로(작은 backend-dev·frontend-dev 지시서, patch) ③ SPA(T-014) 때 함께 | `issue/IssueProjects`, `static/admin.js`, 06 §3.7 | 사용자 결정 시 | 미결 |
 | OI-47 | (2026-11-30 T-013 security-reviewer L-2, 기록 — 범위 밖) **`GitHubProperties` record의 기본 `toString()`에 GitHub 토큰이 실릴 수 있다**: 지금 이 객체를 문자열로 찍는 곳은 없지만 디버그 로그·예외 메시지에 들어가면 토큰이 샌다. `TelegramProperties`는 T-013 재작업에서 `toString()` 재정의. 선택지: ① 작은 backend-dev 지시서(`toString()` 재정의 + 단위 테스트 1건, patch) ② 다음 GitHub 관련 작업 때 함께 ③ 그대로 둔다 | `config/GitHubProperties`, 04 §9 | 사용자 결정 시 | 미결 |
 | OI-48 | (2026-11-30 T-013 개발 에이전트 제안 ①, 기록 — 범위 밖) **메신저 포트의 호출이 직전에 실패하면 `CallStats`가 어댑터 자신의 요약(예: "허용 대화 미설정")을 "최근 호출 실패" 요약으로 덮는다**: 연동 카드·메신저 탭 `summary`에서 고치는 방법이 가려진다(`details.fix`와 설치 점검에는 남는다). 다른 포트(코딩 에이전트)도 같은 규칙. 선택지: ① 그대로 둔다(설치 점검이 `fix`를 보여 줌) ② 어댑터가 WARN·DOWN이면 어댑터 요약을 우선하고 실패는 details로(작은 backend-dev 지시서, `platform/CallStats`·`MessengerService`) | `platform/CallStats`, 02 §2.3, 06 §3.5 | 사용자 결정 시 | 미결 |
+| OI-49 | (2026-11-30 T-013 개발 에이전트 제안, 기록 — 범위 밖) **Telegram 응답 본문 읽기에 제한 시간이 없다**: `TelegramHttpApi`의 요청 timeout은 응답 헤더까지만 적용되고 `readNBytes`는 시간 제한 없이 기다린다. 본문을 아주 느리게 보내는 서버면 메신저 수신 스레드가 묶인다(크기 상한 5MB는 있음). 상대가 공개 Bot API이거나 사용자가 정한 주소라 위험은 낮다. 선택지: ① 그대로 둔다 ② 본문 읽기에 전체 제한 시간(요청 timeout과 같은 값)을 두는 작은 backend-dev 지시서(patch) ③ 다음 메신저 작업 때 함께 | `messenger/telegram/TelegramHttpApi`, 02 §4.1 | 사용자 결정 시 | 미결 |
 
 ---
 
@@ -182,4 +183,5 @@
 | 2026-11-30 | 2.16 | T-034 검수 — 반려(typescript-reviewer H1·M1·L1~L5 → 재작업 R1~R6). OI-46(오류 프로젝트 캐시 없음·칩 `onclick` 따옴표, 범위 밖) 추가 |
 | 2026-11-30 | 2.17 | T-034 완료(qa QA PASS — TC-032 6개·`@core` 13개). 07 0.34. 2.4.1 커밋·서버 반영 가능 |
 | 2026-11-30 | 2.18 | T-013 검수 — 반려(security-reviewer M-1·L-1~L-6 → 재작업 R1~R7). 대화 id 후보를 페어링 코드 방식으로(02 0.16 §2.3, 06 0.16 §3.5, 07 0.36 TC-033). OI-47(`GitHubProperties` toString)·OI-48(`CallStats`가 어댑터 요약을 덮음) 추가 |
+| 2026-11-30 | 2.19 | T-013 재검수 — 완료(R1~R7 반영 확인, 검증 명령 재실행 333건 실패 0). 07 0.37 추적표 FR-401~403 단위 통과. OI-49(Telegram 응답 본문 읽기 제한 시간 없음) 추가 |
 
