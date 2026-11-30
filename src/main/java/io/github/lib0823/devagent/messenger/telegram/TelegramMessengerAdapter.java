@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.LongConsumer;
+import java.util.function.LongSupplier;
 
 /**
  * Telegram 메신저 어댑터({@code platform.messenger=telegram}). 봇과의 <b>1:1 대화 하나</b>가 "자기 대화"다.
@@ -64,6 +65,10 @@ public class TelegramMessengerAdapter implements MessengerPort {
     /** 전달·봇 경유 글임을 나타내는 message 필드(하나라도 있으면 버림). */
     private static final List<String> FORWARD_FIELDS = List.of(
             "forward_origin", "forward_from", "forward_from_chat", "forward_sender_name", "forward_date", "via_bot");
+    /** setMyCommands 실패 뒤 다시 부르기까지의 최소 간격(06 §4.2 규칙 2). */
+    static final long COMMANDS_RETRY_MS = 10 * 60 * 1000L;
+    private static final String COMMANDS_REGISTERED = "registered";
+    private static final String COMMANDS_FAILED = "failed";
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private static final Logger log = LoggerFactory.getLogger(TelegramMessengerAdapter.class);
@@ -71,6 +76,7 @@ public class TelegramMessengerAdapter implements MessengerPort {
     private final TelegramProperties props;
     private final TelegramApi api;
     private final LongConsumer sleeper;
+    private final LongSupplier clock;
     private final Long allowedChatId;
     /** 허용 대화가 없을 때만 있는 페어링 코드(메모리에만 — 로그·DB·파일에 쓰지 않는다). */
     private final String pairingCode;
@@ -78,6 +84,12 @@ public class TelegramMessengerAdapter implements MessengerPort {
     private volatile boolean connected;
     private volatile String botId = "0";
     private volatile String botLabel;
+    /** getMe 의 username(@ 없이) — {@code /명령@이름} 확인용. */
+    private volatile String botUsername;
+    /** setMyCommands 결과: pending(연결 전) / registered / failed / skipped(허용 대화 없음). */
+    private volatile String commandsState = "pending";
+    /** 마지막 setMyCommands 실패 시각(밀리초). */
+    private volatile long commandsFailedAt;
     private volatile OffsetDateTime lastReceiveAt;
     private volatile Candidate candidate;
 
@@ -87,14 +99,20 @@ public class TelegramMessengerAdapter implements MessengerPort {
 
     @Autowired
     public TelegramMessengerAdapter(TelegramProperties props) {
-        this(props, new TelegramHttpApi(props), TelegramMessengerAdapter::sleepMillis);
+        this(props, new TelegramHttpApi(props), TelegramMessengerAdapter::sleepMillis, System::currentTimeMillis);
     }
 
     /** 시험용: 가짜 API·대기 함수를 넣는다(생성자가 둘이라 공개 쪽에 @Autowired). */
     TelegramMessengerAdapter(TelegramProperties props, TelegramApi api, LongConsumer sleeper) {
+        this(props, api, sleeper, System::currentTimeMillis);
+    }
+
+    /** 시험용: 시각(밀리초)까지 주입한다. */
+    TelegramMessengerAdapter(TelegramProperties props, TelegramApi api, LongConsumer sleeper, LongSupplier clock) {
         this.props = props;
         this.api = api;
         this.sleeper = sleeper;
+        this.clock = clock;
         this.allowedChatId = props.allowedChatId();
         this.pairingCode = allowedChatId == null ? newPairingCode() : null;
         if (allowedChatId == null) {
@@ -126,7 +144,9 @@ public class TelegramMessengerAdapter implements MessengerPort {
         } else {
             h = PortHealth.of(PROVIDER, PortHealth.OK, (botLabel == null ? "봇 확인 전" : botLabel) + " · 허용 대화 설정됨 · 마지막 수신 " + (last == null ? "없음" : last));
         }
-        return h.with("bot", botLabel).with("chat", chat).with("lastReceiveAt", last).with("apiUrl", apiKind);
+        String commands = allowedChatId == null ? "skipped" : commandsState;
+        return h.with("bot", botLabel).with("chat", chat).with("lastReceiveAt", last).with("apiUrl", apiKind)
+                .with("commands", commands);
     }
 
     /** 주소 원문은 싣지 않고 종류만: default / insecure-loopback(평문 http) / custom. */
@@ -168,13 +188,52 @@ public class TelegramMessengerAdapter implements MessengerPort {
     public void connect() {
         requireToken();
         if (connected) {
+            if (COMMANDS_FAILED.equals(commandsState)) {
+                registerCommands();   // 실패했으면 다음 connect() 에서 다시 시도
+            }
             return;
         }
         JsonNode me = api.call("getMe", Map.of(), SHORT_CALL);
         botId = me.path("id").asText("0");
         String username = me.path("username").asText("");
         botLabel = username.isBlank() ? me.path("first_name").asText("bot") : "@" + username;
+        botUsername = username.isBlank() ? null : username;
         connected = true;
+        registerCommands();
+    }
+
+    /**
+     * 허용 대화 하나에만 {@code /} 메뉴를 등록한다(06 §4.2 규칙 2). 같은 프로세스에서 성공했으면 다시 부르지 않는다.
+     * 실패는 연결 실패가 아니다: 예외 종류(와 HTTP 상태)만 WARN 으로 남긴다(토큰·주소·chat id·본문 없음).
+     */
+    private void registerCommands() {
+        if (allowedChatId == null || COMMANDS_REGISTERED.equals(commandsState)) {
+            return;
+        }
+        boolean retry = COMMANDS_FAILED.equals(commandsState);
+        if (retry && clock.getAsLong() - commandsFailedAt < COMMANDS_RETRY_MS) {
+            return;   // connect() 는 수신·전송마다 불리므로 실패 뒤 10분은 다시 부르지 않는다
+        }
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("commands", TelegramCommands.menu());
+        p.put("scope", Map.of("type", "chat", "chat_id", allowedChatId));
+        try {
+            api.call("setMyCommands", p, SHORT_CALL);
+            commandsState = COMMANDS_REGISTERED;
+            if (retry) {
+                log.info("Telegram / 명령 메뉴 등록 성공(이전 실패 뒤 재시도)");
+            }
+        } catch (RuntimeException e) {
+            commandsState = COMMANDS_FAILED;
+            commandsFailedAt = clock.getAsLong();
+            String status = e instanceof TelegramApiException t ? " HTTP " + t.status() : "";
+            String name = e.getClass().getSimpleName();
+            if (retry) {
+                log.debug("Telegram / 명령 메뉴 재등록 실패({}{})", name, status);
+            } else {
+                log.warn("Telegram / 명령 메뉴 등록 실패({}{}) — 한글 명령은 그대로 동작합니다", name, status);
+            }
+        }
     }
 
     @Override
@@ -297,7 +356,25 @@ public class TelegramMessengerAdapter implements MessengerPort {
         }
         String name = senderName(msg.path("from"));
         OffsetDateTime at = Instant.ofEpochSecond(msg.path("date").asLong(0)).atZone(ZoneId.systemDefault()).toOffsetDateTime();
-        return new IncomingMessage(msg.path("message_id").asText(), from, name, msg.path("text").asText(), at, null);
+        String body = msg.path("text").asText();
+        TelegramCommands.Result cmd = TelegramCommands.translate(body, botUsername);
+        if (cmd != null) {
+            if (cmd.reply() != null) {
+                replyToSelf(cmd.reply());
+                return null;
+            }
+            body = cmd.forward();
+        }
+        return new IncomingMessage(msg.path("message_id").asText(), from, name, body, at, null);
+    }
+
+    /** 사용자가 친 / 명령의 답(알림이 아니므로 유형 끄기 대상 아님). 전송 실패는 수신을 막지 않는다 — 본문 없이 WARN. */
+    private void replyToSelf(String text) {
+        try {
+            sendSelf(text);
+        } catch (RuntimeException e) {
+            log.warn("Telegram / 명령 답 전송 실패({})", e.getClass().getSimpleName());
+        }
     }
 
     private static boolean isForwarded(JsonNode msg) {

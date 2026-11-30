@@ -36,6 +36,7 @@ class TelegramMessengerAdapterTest {
         final List<Call> calls = new ArrayList<>();
         final Deque<Object> updatesReplies = new ArrayDeque<>();
         final Deque<Object> sendReplies = new ArrayDeque<>();
+        final Deque<Object> menuReplies = new ArrayDeque<>();
 
         @Override
         public JsonNode call(String method, Map<String, Object> params, Duration timeout) {
@@ -43,6 +44,7 @@ class TelegramMessengerAdapterTest {
             Object r = switch (method) {
                 case "getMe" -> json("{\"id\":777,\"is_bot\":true,\"first_name\":\"Dev\",\"username\":\"dev_bot\"}");
                 case "getUpdates" -> updatesReplies.isEmpty() ? json("[]") : updatesReplies.poll();
+                case "setMyCommands" -> menuReplies.isEmpty() ? json("true") : menuReplies.poll();
                 case "sendMessage" -> sendReplies.isEmpty() ? json("{}") : sendReplies.poll();
                 default -> throw new IllegalStateException(method);
             };
@@ -480,5 +482,205 @@ class TelegramMessengerAdapterTest {
         TelegramMessengerAdapter a = adapter(api, String.valueOf(CHAT), new ArrayList<>());
         assertThrows(TelegramApiException.class, () -> a.sendSelf("hi"));
         assertEquals(1, api.of("sendMessage").size());
+    }
+
+    // ---------------------------------------------------------------- TC-034 (T-035)
+
+    private static final String FAKE_API_URL = "http://127.0.0.1:1";
+
+    /** 허용 대화에서 온 글 하나(update_id 20)를 받는다. 본문에 큰따옴표·역슬래시가 없는 글만. */
+    private static SelfInbox feed(FakeApi api, TelegramMessengerAdapter a, long chat, String text) {
+        api.updatesReplies.add(json("[" + updateWith(20, chat, text, "") + "]"));
+        return a.receiveSelf("777:20", Duration.ofSeconds(1));
+    }
+
+    private static List<String> bodies(SelfInbox in) {
+        return in.messages().stream().map(m -> m.message().body()).toList();
+    }
+
+    @Test
+    void TC034_connectRegistersMenuOnceWithChatScopeAndStaysRegisteredAcrossReset() {
+        FakeApi api = new FakeApi();
+        TelegramMessengerAdapter a = connected(api, String.valueOf(CHAT));
+
+        var calls = api.of("setMyCommands");
+        assertEquals(1, calls.size());
+        assertEquals(Map.of("type", "chat", "chat_id", CHAT), calls.get(0).params().get("scope"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, String>> cmds = (List<Map<String, String>>) calls.get(0).params().get("commands");
+        assertEquals(TelegramCommands.TABLE.size(), cmds.size());
+        assertTrue(cmds.size() <= 100);
+        for (Map<String, String> c : cmds) {
+            assertTrue(c.get("command").matches("^[a-z0-9_]{1,32}$"), c.get("command"));
+            int len = c.get("description").length();
+            assertTrue(len >= 1 && len <= 256);
+            assertTrue(c.get("description").codePoints().anyMatch(cp -> cp >= 0xAC00 && cp <= 0xD7A3), "한글 설명");
+        }
+        assertEquals("registered", a.health().details().get("commands"));
+
+        a.reset();
+        a.connect();
+        assertEquals(1, api.of("setMyCommands").size());
+        assertEquals(2, api.of("getMe").size());
+    }
+
+    @Test
+    void TC034_registrationFailureDoesNotBreakConnectAndRetriesOnNextConnectWithoutLeaks() {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(TelegramMessengerAdapter.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            FakeApi api = new FakeApi();
+            api.menuReplies.add(new TelegramApiException("Bot API 호출 실패(HTTP 500)", 500, 0));
+            long[] now = {1_000_000L};
+            TelegramMessengerAdapter a = new TelegramMessengerAdapter(
+                    new TelegramProperties(TOKEN, String.valueOf(CHAT), null), api, x -> { }, () -> now[0]);
+            a.connect();   // 예외 없음
+
+            PortHealth h = a.health();
+            assertEquals("failed", h.details().get("commands"));
+            a.connect();   // 10분 안: 이미 연결된 상태여도 재시도하지 않음
+            a.reset();
+            a.connect();   // 재연결 경로도 마찬가지
+            assertEquals(1, api.of("setMyCommands").size());
+            now[0] += TelegramMessengerAdapter.COMMANDS_RETRY_MS;
+            a.connect();   // 10분 뒤: 재시도 성공
+            assertEquals(2, api.of("setMyCommands").size());
+            assertEquals("registered", a.health().details().get("commands"));
+
+            String logs = appender.list.stream().map(e -> e.getFormattedMessage()).reduce("", String::concat);
+            String all = logs + h.details() + h.summary();
+            assertFalse(all.contains(TOKEN));
+            assertFalse(all.contains(String.valueOf(CHAT)));
+            assertFalse(all.contains(FAKE_API_URL));
+            assertTrue(logs.contains("TelegramApiException"));
+            long warns = appender.list.stream().filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN
+                    && e.getFormattedMessage().contains("등록 실패")).count();
+            assertEquals(1, warns);
+            assertTrue(appender.list.stream().anyMatch(e -> e.getLevel() == ch.qos.logback.classic.Level.INFO
+                    && e.getFormattedMessage().contains("등록 성공")));
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    @Test
+    void TC034_repeatedFailuresWarnOnlyOnceAndLaterOnesAreDebug() {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(TelegramMessengerAdapter.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            FakeApi api = new FakeApi();
+            api.menuReplies.add(new TelegramApiException("Bot API 호출 실패(HTTP 400)", 400, 0));
+            api.menuReplies.add(new TelegramApiException("Bot API 호출 실패(HTTP 400)", 400, 0));
+            long[] now = {5L};
+            TelegramMessengerAdapter a = new TelegramMessengerAdapter(
+                    new TelegramProperties(TOKEN, String.valueOf(CHAT), null), api, x -> { }, () -> now[0]);
+            a.connect();
+            now[0] += TelegramMessengerAdapter.COMMANDS_RETRY_MS;
+            a.connect();   // 두 번째 실패
+            assertEquals(2, api.of("setMyCommands").size());
+            assertEquals("failed", a.health().details().get("commands"));
+            assertEquals(1, appender.list.stream().filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN).count());
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    @Test
+    void TC034_refArgumentMisuseGetsUsageReplyNotForwarded() {
+        FakeApi api = new FakeApi();
+        TelegramMessengerAdapter a = connected(api, String.valueOf(CHAT));
+        api.updatesReplies.add(json("[" + updateWith(20, CHAT, "/go shop", "") + ","
+                + updateWith(21, CHAT, "/stop shop#1 지금", "") + ","
+                + updateWith(22, CHAT, "/go shop#1 좋습니다", "") + "]"));
+        SelfInbox in = a.receiveSelf("777:20", Duration.ofSeconds(1));
+        assertTrue(in.messages().isEmpty());
+        var sent = api.of("sendMessage");
+        assertEquals(3, sent.size());
+        assertEquals("사용법: /go [repo#n]", sent.get(0).params().get("text"));
+        assertEquals("사용법: /stop [repo#n]", sent.get(1).params().get("text"));
+        assertEquals("사용법: /go [repo#n]", sent.get(2).params().get("text"));
+    }
+
+    @Test
+    void TC034_noRegistrationAndNoConversionWhenChatNotConfigured() {
+        FakeApi api = new FakeApi();
+        TelegramMessengerAdapter a = connected(api, null);
+        assertTrue(api.of("setMyCommands").isEmpty());
+        assertEquals("skipped", a.health().details().get("commands"));
+        api.updatesReplies.add(json("[" + update(20, CHAT, "private", 55, false, "/scan") + "]"));
+        SelfInbox in = a.receiveSelf("777:20", Duration.ofSeconds(1));
+        assertTrue(in.messages().isEmpty());
+        assertEquals("777:21", in.nextCursor());
+        assertTrue(api.of("sendMessage").isEmpty());
+    }
+
+    @Test
+    void TC034_translatesSlashCommandKeepingIdAndSender() {
+        FakeApi api = new FakeApi();
+        TelegramMessengerAdapter a = connected(api, String.valueOf(CHAT));
+        SelfInbox in = feed(api, a, CHAT, "/scan");
+        var m = in.messages().get(0).message();
+        assertEquals("이슈 스캔", m.body());
+        assertEquals("200", m.id());
+        assertEquals("55", m.senderId());
+        assertEquals("777:21", in.messages().get(0).cursorAfter());
+    }
+
+    @Test
+    void TC034_slashTextFromOtherChatOrForwardedIsDroppedSilently() {
+        FakeApi api = new FakeApi();
+        TelegramMessengerAdapter a = connected(api, String.valueOf(CHAT));
+        api.updatesReplies.add(json("[" + updateWith(20, CHAT + 1, "/scan", "") + ","
+                + updateWith(21, CHAT, "/scan", ",\"forward_origin\":{\"type\":\"user\"}") + "]"));
+        SelfInbox in = a.receiveSelf("777:20", Duration.ofSeconds(1));
+        assertTrue(in.messages().isEmpty());
+        assertEquals("777:22", in.nextCursor());
+        assertTrue(api.of("sendMessage").isEmpty());
+    }
+
+    @Test
+    void TC034_unknownHelpAndEmptyFeedbackAreAnsweredByAdapterNotForwarded() {
+        FakeApi api = new FakeApi();
+        TelegramMessengerAdapter a = connected(api, String.valueOf(CHAT));
+        api.updatesReplies.add(json("[" + updateWith(20, CHAT, "/nope", "") + "," + updateWith(21, CHAT, "/help", "") + ","
+                + updateWith(22, CHAT, "/feedback", "") + "," + updateWith(23, CHAT, "/scan@other_bot", "") + "]"));
+        SelfInbox in = a.receiveSelf("777:20", Duration.ofSeconds(1));
+        assertTrue(in.messages().isEmpty());
+        assertEquals("777:24", in.nextCursor());
+        var sent = api.of("sendMessage");
+        assertEquals(4, sent.size());
+        assertEquals(TelegramCommands.UNKNOWN_REPLY, sent.get(0).params().get("text"));
+        assertEquals(TelegramCommands.helpText(), sent.get(1).params().get("text"));
+        assertEquals(TelegramCommands.FEEDBACK_USAGE, sent.get(2).params().get("text"));
+        assertEquals(TelegramCommands.UNKNOWN_REPLY, sent.get(3).params().get("text"));
+    }
+
+    @Test
+    void TC034_ownBotSuffixIsAcceptedCaseInsensitively() {
+        FakeApi api = new FakeApi();
+        TelegramMessengerAdapter a = connected(api, String.valueOf(CHAT));
+        assertEquals(List.of("이슈 스캔"), bodies(feed(api, a, CHAT, "/SCAN@Dev_Bot")));
+    }
+
+    @Test
+    void TC034_replyFailureDoesNotStopReceiving() {
+        FakeApi api = new FakeApi();
+        api.sendReplies.add(new TelegramApiException("Bot API 호출 실패(HTTP 500)", 500, 0));
+        TelegramMessengerAdapter a = connected(api, String.valueOf(CHAT));
+        api.updatesReplies.add(json("[" + updateWith(20, CHAT, "/nope", "") + "," + updateWith(21, CHAT, "/scan", "") + "]"));
+        SelfInbox in = a.receiveSelf("777:20", Duration.ofSeconds(1));
+        assertEquals(List.of("이슈 스캔"), bodies(in));
+        assertEquals("777:22", in.nextCursor());
+    }
+
+    @Test
+    void TC034_plainTextPassesThroughUnchanged() {
+        FakeApi api = new FakeApi();
+        TelegramMessengerAdapter a = connected(api, String.valueOf(CHAT));
+        assertEquals(List.of("진행"), bodies(feed(api, a, CHAT, "진행")));
     }
 }

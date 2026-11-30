@@ -3,7 +3,7 @@
 ```
 id: T-035
 담당: backend-dev (backend-dev)
-상태: 반려
+상태: 완료
 depends: [T-013]
 병렬: 가능
 충돌: []
@@ -86,9 +86,9 @@ QA 확인은 아니오다: 화면이 없고 Telegram 어댑터 안의 변환이�
 ```
 
 ## 검증 증거
-- 일시: 2026-11-30 14:05
+- 일시: 2026-11-30 14:25
 - 명령: ./gradlew test bootJar
-- 결과: 성공(exit 0), 테스트 350건 실패 0·오류 0, dev-agent.jar 생성. 신규 16건(TC-034)
+- 결과: 성공(exit 0), 테스트 352건 실패 0·오류 0, dev-agent.jar 생성. 신규 18건(TC-034). R1 재작업 반영, 8778 기동·shutdown 확인
 - 변경 설명서: [results/T-035-telegram-명령-메뉴.md](./results/T-035-telegram-명령-메뉴.md)
 
 ## 이력
@@ -96,3 +96,4 @@ QA 확인은 아니오다: 화면이 없고 Telegram 어댑터 안의 변환이�
 |---|---|---|
 | 2026-11-30 | 대기 | PM 작성. 사용자 결정(① `/` 메뉴 먼저, ② 인라인 버튼은 다음 기획 — OI-50). 버전 2.6.0(기능 추가). 리뷰는 java-reviewer 1회(보안 리뷰 생략 근거는 BOARD 비고) |
 | 2026-11-30 | 반려 | PM 검수. 확인한 것: 지시서 변경은 상태·검증 증거뿐(HEAD 7de5c92 대비), 코어(`command/`·`issue/`·`research/`·`messenger/*.java`) diff 없음, `./gradlew test bootJar` PM 재실행 BUILD SUCCESSFUL·350건 실패 0(TelegramCommandsTest 8, AdapterTest 37), 어댑터 471줄, 설명서 그림 2개·파일 지도가 `git status`와 일치, 범위 7 보고 확인(대기 세션 중단 가능, NEW·PREPARING·READY 불가는 코어 기존 동작 — 아래 제안 처리). **반려 사유 R1(java-reviewer MEDIUM 채택)**: `connect()`는 수신 루프의 long-poll마다(`MessengerReceiver`)와 `IssueNotifier`·`AlertService` 전송마다 불리므로, `setMyCommands`가 영구 실패(400 등)하면 25초마다 HTTP 요청과 WARN이 쌓이고 알림 전송이 SHORT_CALL만큼 늦어진다. 재작업 지시: ① 실패 시각을 기록하고 실패 뒤 **10분**(상수 이름 예: `COMMANDS_RETRY_MS`)이 지나기 전의 `connect()`(이미 연결된 상태의 재시도 경로 포함)는 `setMyCommands`를 부르지 않는다 ② 연속 실패의 WARN은 첫 번째만, 이후는 DEBUG(형식은 지금과 같이 예외 클래스·HTTP 상태만), 실패 뒤 성공하면 INFO 한 줄 ③ 시각은 시험에서 주입할 수 있게(패키지 전용 시험 생성자에 `LongSupplier` 등 추가 — 공개 생성자 `@Autowired` 유지, 빈 구성 변경 없음) ④ TC-034 ② 갱신분(07 0.39) 시험: 실패 → 즉시 `connect()` 재호출 시 `setMyCommands` 호출 수 그대로·WARN 1회 → 시각을 10분 넘겨 `connect()` 시 재시도·성공이면 `registered` ⑤ 06 §4.2 규칙 5 추가분 시험: `/go shop`·`/stop shop#1 지금`·`/go shop#1 좋습니다` → 사용법 답(현 구현 동작 고정) ⑥ 설명서 갱신: `주요 결정`·`지시서 밖 추가`에서 「06이 비워 둔 부분」 문구를 06 §4.2 규칙 5·8 반영으로 고치고, R1 변경을 그림 2와 파일 지도에 반영. 함수 50줄·어댑터 800줄 유지, 버전은 2.6.0 그대로(아직 미커밋). LOW-1(동시 connect 중복 등록)은 멱등이라 그대로 둔다. **처리한 제안**: `repo#n` 아닌 인자 → 사용법 답은 채택해 06 §4.2 규칙 5에 반영, `/`로 시작하는 글 처리(LOW-3·4)는 규칙 8로 명시(코드 변경 없음). NEW·PREPARING·READY 중단 불가는 이번 요청과 무관한 코어 동작이라 OI 후보로 사용자 확인에 올림 |
+| 2026-11-30 | 완료 | PM 재검수(R1). 확인한 것: 지시서 변경은 상태·검증 증거뿐(HEAD d6f07fa 대비), BOARD·01~07 변경 없음, 코어(`command/`·`issue/`·`research/`·`messenger/*.java`) diff 없음. `./gradlew test bootJar` PM 재실행 BUILD SUCCESSFUL·352건 실패 0·오류 0(TelegramCommandsTest 8, AdapterTest 39 — TC-034 어댑터 시험 11). R1 ①: `registerCommands`가 `failed`이고 실패 뒤 `COMMANDS_RETRY_MS`(10분) 안이면 호출 안 함 — 연결된 상태(`connect()`의 `connected` 분기)와 `reset()` 뒤 재연결 모두 같은 함수를 지남, `reset()`은 등록 상태를 지우지 않음 ② 첫 실패 WARN·재시도 실패 DEBUG·재시도 성공 INFO(예외 클래스·HTTP 상태만) ③ 4-인자 패키지 전용 생성자 `LongSupplier`, 공개 생성자 `@Autowired` 유지 ④ 시험 `registrationFailure…`(즉시 재호출·reset 뒤 재연결 호출 수 1 그대로·WARN 1회·10분 뒤 재시도 성공 `registered`·INFO)·`repeatedFailuresWarnOnlyOnce…` ⑤ `refArgumentMisuse…`(`/go shop`·`/stop shop#1 지금`·`/go shop#1 좋습니다` → 사용법 답) ⑥ 설명서 그림 2·파일 지도·주요 결정·지시서 밖 추가 갱신, 「06이 비워 둔 부분」 문구 제거. 어댑터 496줄, 새 함수 50줄 이하. 파일 지도가 `git status --porcelain`과 일치. 기동 확인(8778, `No default constructor` 없음)은 개발 에이전트·메인 세션 기록으로 확인. 사소한 것(반려 사유 아님): 설명서 「TC-034 10」은 실제 11건, CLAUDE.md 버전 절에 「Telegram 어댑터부터 2.5.0」이 앞 문장과 중복 — 커밋 전 메인 세션이 한 줄 정리 권장. 실제 Telegram 왕복은 서버 반영 뒤 사용자 확인(설명서 「사용자가 확인할 것」) |
