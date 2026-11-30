@@ -1,7 +1,7 @@
 # 02. 아키텍처 설계서
 
 > Dev Agent — 개인 개발 서버용 에이전트 운용 플랫폼으로의 전환(2.0)
-> 버전 0.16 · 2026-11-30 · 상태: Draft
+> 버전 0.17 · 2026-11-30 · 상태: Draft
 > 선행 문서: [01. 요구사항 정의서](./01-requirements.md)
 
 현재 구조의 상세는 `CLAUDE.md`·`README.md`가 기준이다. 이 문서는 **목표 구조와 바뀌는 부분의 결정**만 적는다.
@@ -81,6 +81,14 @@ flowchart LR
 - 하지 않는 것: 방 목록, 다른 방 메시지 읽기·저장, 그룹 전송(관련 안전 정책 `bot.safety`도 함께 사라진다).
 - 구현체: `none`(기본, 수신 없음·전송 버림), `telegram`(Phase 4).
 - **포트 메서드**(T-007 확정 — 어댑터가 구현할 규약): `provider()`, `health()`(호출 없이 즉시), `selfId()`, `connect()`, `reset()`, `receiveSelf(String cursor, Duration timeout)` → `SelfInbox`(계약은 §3.1, 차단형 허용), `sendSelf(String text)`(대상 인자 없음 — 자기 대화로만 보낸다, 정책 검사 없음). **자기가 보낸 글과 허용하지 않은 대화의 글은 어댑터가 걸러** 돌려주지 않는다(커서는 전진). 제거된 것: `rooms()`·`latest(Room,int)`·`after(Room,String,int)`·`send(RoomKind,String,String)`, 모델 `Room`·`RoomKind`·`SendBlockedException`. `IncomingMessage`는 `SelfMessage`가 쓰므로 남는다.
+- **선택지(버튼) 규약**(2.7.0, T-036 — 06 §4.2 「메신저 선택 버튼」): 포트에 **기본 구현이 있는(default) 메서드**를 더해 버튼을 못 그리는 구현체(`none`, 앞으로의 다른 메신저)는 고칠 것이 없게 한다.
+  - `supportsChoices()` — 기본 `false`. 코어는 `false`면 선택지를 만들지도 등록하지도 않는다(글은 그대로).
+  - `sendSelf(String text, List<List<Choice>> rows)` — 기본은 `sendSelf(text)`. `Choice(String id, String label)`는 메신저 중립 레코드(코어 `messenger/`)이고 `id`는 코어가 만든 불투명 문자열이다.
+  - `promptSelf(String text, String inputId)` — "이 글에 답장으로 글을 받아 달라". 기본은 `sendSelf(text)`.
+  - `clearChoices(String messageId)` — 그 글의 버튼 줄을 지운다. 기본은 아무 일도 하지 않는다.
+  - 수신: `IncomingMessage`에 `choiceId`(없으면 `null`)를 더한다. 버튼 눌림이면 `choiceId` = 버튼 id, `id` = 버튼이 달린 글의 id, `body` = 빈 글. 답장 입력이면 `choiceId` = 입력 id, `body` = 답장 글. 예전 생성자(6개 인자)는 `choiceId = null`로 남긴다. 커서는 글과 똑같이 전진한다(`cursorAfter`).
+  - **뜻은 코어가, 그리기는 어댑터가**: 버튼 목록(대상 프로젝트·열린 이슈·대기 세션 답변)은 코어가 만들고 id ↔ 동작 대응은 코어의 `ChoiceRegistry`(메모리, 수명·개수 상한·한 번만 쓰기)에 둔다. 어댑터는 id를 메신저의 버튼 데이터에 그대로 싣고(Telegram `callback_data`), 눌림·답장을 id로 돌려줄 뿐 프로젝트·이슈 목록을 스스로 조회하지 않는다. 그래서 어댑터는 코어(`issue/`·`research/`)를 모르고, 코어는 어댑터 클래스를 모른다 — 포트-어댑터 원칙(§1) 유지. 어댑터가 따로 기억하는 것은 "답장 입력 요청 글 id → 입력 id"(답장 연결용, 개수·시간 상한) 하나뿐이다.
+  - 결정 근거: ① 어댑터가 알림 본문의 `repo#n`을 읽어 버튼을 만드는 안은 문구가 바뀌면 깨지고 대기 세대를 알 수 없어 지난 결과를 승인할 수 있다(T-006 규칙 위반) ② 버튼 데이터에 명령문을 싣는 안은 64바이트를 넘고 세대를 실을 수 없다 ③ 코어 등록부면 만료·지난 버튼·두 번 누름을 코어가 한곳에서 판정한다. 대가: 재시작하면 버튼이 모두 만료된다(06 §4.2 규칙 2).
 - `messenger` 패키지는 `gitlab`·`research`를 참조하지 않는다(T-007).
 
 #### 명령 라우터·수신 루프 (신규, `command/` — Phase 2)
@@ -137,6 +145,7 @@ sequenceDiagram
 - **커서는 코어가 저장한다**(`bot_setting`의 키 `messenger_cursor.<provider>` — 구현체별 하나). 어댑터는 "커서 뒤의 새 메시지(글마다 그 글 뒤의 커서 `cursorAfter`)와 다음 커서"만 돌려준다. 코어는 글마다 **처리 직전에** 커서를 저장한다(글 단위 최대 한 번) — 재시작 뒤 같은 명령이 두 번 돌지 않고, 묶음 중간에 죽어도 남은 글은 다음 수신에서 다시 온다(FR-203). 포트 계약: `MessengerPort.receiveSelf(String cursor, Duration timeout)` → `SelfInbox(List<SelfMessage> messages, String nextCursor)`, `SelfMessage(IncomingMessage message, String cursorAfter)`. 실패는 RuntimeException이며 **예외 메시지에 자격증명·URL을 넣지 않는다**(수신 루프는 예외 클래스 이름만 기록).
 - **확인 대기 세대**: 세션이 대기 상태에 들어갈 때마다 세대(메모리 카운터)가 오른다. 답변은 접수 때의 세대를 붙잡고, 처리 시점의 세대와 다르면(그 사이 앞 답변 처리로 새 결과가 나옴) 적용하지 않고 다시 답해 달라고 안내한다. 메신저·대시보드 입력 모두 같은 규칙. 재기동하면 세대는 0부터 다시 센다.
 - 수신 루프는 `SmartLifecycle`로 컨텍스트가 다 뜬 뒤 시작하고 이슈 워커보다 먼저 멈춘다. 어떤 예외(Error 포함)에도 백오프(2~60초)로 재시도하고, 그래도 스레드가 끝나면 알림함(시스템)과 메신저 연동 카드(`receiver` 상태)에 드러난다. `none` 구현체면 시작하지 않는다.
+- **버튼 눌림**(2.7.0): 수신 루프는 `choiceId`가 있는 글을 라우터의 선택지 처리로 넘긴다. 라우터는 `ChoiceRegistry`에서 동작을 찾아 실행하고(모름·만료·이미 씀·지난 대기면 안내 글 + `clearChoices`), 확인 대기 답변은 `IssueAgentService`의 세션 지정 답변(버튼을 만든 때의 상태·세대를 붙여 기존 `handleReply`로)을 부른다 — 새 처리 경로를 만들지 않는다. Telegram 어댑터는 `getUpdates`의 `allowed_updates`에 `callback_query`를 더하고, 허용 대화·보낸 사람 검사를 글과 똑같이 한 뒤 즉시 `answerCallbackQuery`(글자 없음)로 응답한다.
 - **자기 글 제외는 어댑터 책임**이다. Telegram은 봇이 보낸 글이 수신 목록에 오지 않으므로 접두어 제외 로직(`CollectService.isBotGenerated`, `ChatMessageMapper.selectSelfAfter`의 접두어 조건)이 필요 없다. 접두어(`[이슈]` 등)는 사람이 읽기 위한 표시로만 남긴다.
 - **`@AI` 키워드는 없앤다**(`bot.mention.command-keyword`). 자기 대화는 봇 전용이라 호출 표시가 필요 없다.
 - `issue_session.wait_after_seq`는 없앤다. 답변은 도착한 순간 대기 중인 세션에 전달한다(대시보드 입력과 같은 진입점).
@@ -375,3 +384,4 @@ flowchart TB
 | 2026-11-30 | 0.14 | 사용자 결정(SPA 기획에 데이터 생명 주기 반영): D-12 SPA 서버 상태 계층 초안(공통 쿼리 계층·쿼리 키·변경 성공 시 무효화·복귀 재조회·`refetchInterval` 일원화·SSE 데이터 종류별 변경 알림 제안). 라이브러리·SSE 알림은 OI-13 ⑤. D-9에 연결 |
 | 2026-11-30 | 0.15 | T-013 착수 전 점검: §2.3 설치 점검 — 메신저 항목은 `health()` details `fix`를 고치는 방법으로 쓴다(Telegram 대화 id 후보 안내) |
 | 2026-11-30 | 0.16 | T-013 검수: §2.3 Telegram 대화 id 후보를 페어링 코드 방식으로, 수신 커서에 봇 id 포함 |
+| 2026-11-30 | 0.17 | OI-50 결정: §2.3 메신저 선택지(버튼) 규약 — 포트 default 메서드 4개·`IncomingMessage.choiceId`·코어 `ChoiceRegistry`(뜻은 코어, 그리기는 어댑터)와 결정 근거, §3.1 버튼 눌림 처리. T-036·T-037 |
