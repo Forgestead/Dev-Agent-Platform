@@ -20,7 +20,7 @@
 | [T-010](./T-010-github-연동.md) | GitHub 연동(기능 교체) | backend-dev (backend-dev) | 완료 | T-009, T-021, T-023, T-024 | 2026-11-26 | Phase 3. 보안 리뷰 1회 재작업 반영, 211 테스트. **QA PASS 8/8**(`@core` 7 + TC-015 토큰 없음 경로, 실제 GitHub 미호출). 2.1.0. 02 §6·04 §9·07 반영. OI-36·37·38 결정 ②. 실제 GitHub 동작은 사용자 서버 확인 |
 | [T-011](./T-011-이름-정리.md) | 이름 정리(`gitlab` 개명) | backend-dev (backend-dev) | 완료 | T-010 | 2026-11-26 | Phase 3. PM 검수 통과(시험 225 실패 0, 남은 `gitlab`은 옛 이름 이어받기·차단 자리와 `static/`(T-012)뿐). **커밋 보류** — T-012와 한 묶음, 그때 **2.2.0**(OI-39 ①+③). QA 확인: 아니오(회귀는 T-012 qa에서) |
 | [T-012](./T-012-화면-github-표기.md) | 화면의 GitHub 표기 | frontend-dev (frontend-dev) | 완료 | T-011, T-025, T-026 | 2026-11-26 | Phase 3. **QA PASS**(재확인 — 1차 FAIL 「Draft MR」 문구 1건은 메인 세션 수정). `@core` 10/10 + 세션 시드 TC 2개(`e2e/seed/IssueSessions.java`). 04 §8 시드 확인 방법 추가. **커밋 보류** — T-011과 한 묶음, 2.2.0 |
-| [T-013](./T-013-telegram-어댑터.md) | Telegram 어댑터 | backend-dev (backend-dev) | 대기 | T-007 | 2026-11-25 | Phase 4. 보안 리뷰. 왕복 확인은 사용자. T-007 확정 포트 메서드·자기 글 거름 반영 |
+| [T-013](./T-013-telegram-어댑터.md) | Telegram 어댑터 | backend-dev (backend-dev) | 대기 | T-007 | 2026-11-30 | Phase 4. 2.5.0. security-reviewer 1회. QA 확인: 아니오(왕복 확인은 사용자). **11-30 착수 전 점검**: 실제 포트·수신 루프와 대조, chat id 미설정·숫자 아님 → 기동 유지·명령 미처리·설치 점검에 대화 id 후보, `ChildEnv.SECRET_KEYS`·CLAUDE.md 버전 절 추가, TC-033 |
 | [T-014](./T-014-spa-전환.md) | SPA 전환(묶음) | frontend-dev (frontend-dev) | 보류 | T-012, T-013 | 2026-11-24 | Phase 5. 기획 뒤 분할 |
 | [T-015](./T-015-tc023-core-승격.md) | TC-023 핵심 묶음 승격 | qa (qa) | 완료 | T-002 | 2026-11-24 | 유형: 유지. @core 6개 QA PASS |
 | [T-016](./T-016-start-app-중복-기동-거부.md) | start-app.sh 중복 기동 거부 | qa (qa) | 완료 | - | 2026-11-24 | 유형: 유지. 재실행 통과(재호출 rc=3, DB 보존). 04 §8 반영 |
@@ -46,7 +46,9 @@
 ## 다음에 착수 가능한 작업
 검수 요청: 없음. 보류: 없음. 진행 중: 없음. 반려(재작업): 없음. depends가 모두 완료된 `대기` 작업: T-013(Phase 4).
 
-순서(2026-11-30 갱신, T-034 완료까지 끝): T-034 → typescript-reviewer 1회 → PM 검수(반려) → frontend-dev 재작업 → PM 재검수 → qa(TC-032 + `@core`) → PM(완료) → **2.4.1 커밋·서버 반영(메인 세션) → 사용자 확인(PC·모바일에서 플랫폼 저장 → 탭 이동만으로 반영)** → T-013. SPA(T-014)는 OI-13 ⑤ 등 결정 뒤 분할.
+순서(2026-11-30 2차 갱신 — 사용자 결정: T-013 지금 착수): **T-013(backend-dev) → security-reviewer 1회 → PM 검수 → 2.5.0 커밋(메인 세션) → 서버 반영 뒤 사용자 확인(T-013 설명서 「사용자가 확인할 것」 1~7, chat id 교체 포함)**. SPA(T-014)는 OI-13 ⑤ 등 결정 뒤 분할.
+
+이전 순서(2026-11-30 갱신, 완료): T-034 → typescript-reviewer 1회 → PM 검수(반려) → frontend-dev 재작업 → PM 재검수 → qa(TC-032 + `@core`) → PM(완료) → **2.4.1 커밋·서버 반영(메인 세션) → 사용자 확인(PC·모바일에서 플랫폼 저장 → 탭 이동만으로 반영)** → T-013. SPA(T-014)는 OI-13 ⑤ 등 결정 뒤 분할.
 
 이전 순서(2026-11-27 3차 갱신, 완료): **T-032 → security-reviewer 1회 → PM 검수 → T-033 → typescript-reviewer 1회 → PM 검수 → qa(TC-031 + `@core`) → PM → 2.4.0 커밋(메인 세션) → 서버 반영 뒤 실제 저장소로 시작·대상 추가 확인(사용자)** → T-013.
 

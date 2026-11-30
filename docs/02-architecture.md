@@ -1,7 +1,7 @@
 # 02. 아키텍처 설계서
 
 > Dev Agent — 개인 개발 서버용 에이전트 운용 플랫폼으로의 전환(2.0)
-> 버전 0.14 · 2026-11-30 · 상태: Draft
+> 버전 0.15 · 2026-11-30 · 상태: Draft
 > 선행 문서: [01. 요구사항 정의서](./01-requirements.md)
 
 현재 구조의 상세는 `CLAUDE.md`·`README.md`가 기준이다. 이 문서는 **목표 구조와 바뀌는 부분의 결정**만 적는다.
@@ -93,7 +93,7 @@ flowchart LR
 - 의존: `GitHubClient`(REST), `GitRunner`(git 자체 — 인증 헤더만 바뀜).
 
 #### 설치 점검 (`ops/Doctor`)
-- Phase 1: Linux 항목(Claude CLI, git, DB)과 고치는 방법. Phase 3: GitHub 토큰·권한. Phase 4: Telegram 연결.
+- Phase 1: Linux 항목(Claude CLI, git, DB)과 고치는 방법. Phase 3: GitHub 토큰·권한. Phase 4: Telegram 연결 — 메신저 항목은 지금처럼 `MessengerService.health()`만 읽고(외부 호출 없음, 어댑터 클래스 참조 없음), 어댑터가 details의 `fix`에 고치는 방법을 주면 그 문구를 쓴다. Telegram은 허용 대화 미설정·숫자 아님일 때 마지막 1:1 대화 id 후보를 여기로 준다(T-013).
 
 ## 3. 핵심 흐름
 
@@ -373,3 +373,4 @@ flowchart TB
 | 2026-11-26 | 0.12 | T-010 완료(2.1.0): §6에 외부 이슈 입력의 신뢰 작성자 한정(`github.trusted-authors-only`)과 git 하드닝, 남는 위험(OI-36 결정 ②) |
 | 2026-11-27 | 0.13 | T-028 검수(OI-09 결정 변경): D-6에 "All repositories" 결정 변경·처리 범위는 대상 목록·추가 경로 일원화, §6에 처리 범위 확인 지점·목록 조회 호출 제한, 관리 세션 금지 경로 `api/issues-repos`(재작업 R5 반영분) |
 | 2026-11-30 | 0.14 | 사용자 결정(SPA 기획에 데이터 생명 주기 반영): D-12 SPA 서버 상태 계층 초안(공통 쿼리 계층·쿼리 키·변경 성공 시 무효화·복귀 재조회·`refetchInterval` 일원화·SSE 데이터 종류별 변경 알림 제안). 라이브러리·SSE 알림은 OI-13 ⑤. D-9에 연결 |
+| 2026-11-30 | 0.15 | T-013 착수 전 점검: §2.3 설치 점검 — 메신저 항목은 `health()` details `fix`를 고치는 방법으로 쓴다(Telegram 대화 id 후보 안내) |
