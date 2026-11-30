@@ -156,6 +156,46 @@ class TelegramHttpApiTest {
         assertNoToken(e);
     }
 
+    /** TC-038 ③⑤: 헤더는 바로 보내고 본문은 멈춘다 — 요청 시작부터 timeout 안에 실패로 끝나고 연결이 닫힌다. */
+    @Test
+    void tc038_3_5_stalledBodyFailsWithinTimeoutAndClosesConnection() throws Exception {
+        java.util.concurrent.CountDownLatch clientGone = new java.util.concurrent.CountDownLatch(1);
+        server.removeContext("/");
+        server.createContext("/", ex -> {
+            ex.getRequestBody().readAllBytes();
+            ex.sendResponseHeaders(200, 1000);
+            try {
+                java.io.OutputStream out = ex.getResponseBody();
+                for (int i = 0; i < 100; i++) {   // 느리게 1바이트씩 — 총 길이를 채우지 못한다
+                    out.write('x');
+                    out.flush();
+                    Thread.sleep(100);
+                }
+            } catch (IOException | InterruptedException e) {
+                clientGone.countDown();   // 클라이언트가 연결을 닫음
+            } finally {
+                ex.close();
+            }
+        });
+        long t0 = System.nanoTime();
+        TelegramApiException e = assertThrows(TelegramApiException.class,
+                () -> api(TOKEN).call("getUpdates", Map.of(), Duration.ofSeconds(1)));
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        assertTrue(ms < 2_500, "elapsed=" + ms);
+        assertEquals("Telegram getUpdates 실패: 응답 본문 시간 초과", e.getMessage());
+        assertNull(e.getCause());
+        assertNoToken(e);
+        assertFalse(e.getMessage().contains("127.0.0.1"));
+        assertTrue(clientGone.await(5, java.util.concurrent.TimeUnit.SECONDS), "connection not closed");
+    }
+
+    /** TC-038 ④: 본문이 timeout 안에 오면 지금처럼 결과를 돌려준다. */
+    @Test
+    void tc038_4_bodyWithinTimeoutStillSucceeds() {
+        reply = "{\"ok\":true,\"result\":{\"id\":3}}";
+        assertEquals(3, api(TOKEN).call("getMe", Map.of(), Duration.ofSeconds(2)).path("id").asInt());
+    }
+
     private static void assertNoToken(Throwable e) {
         assertFalse(e.toString().contains("FAKE-token"), e.toString());
         assertFalse(e.toString().contains("222222"), e.toString());

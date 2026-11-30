@@ -12,6 +12,10 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * JDK HttpClient 로 Bot API 를 부른다(POST JSON). 토큰은 URL 경로에만 쓰이고 예외·로그에 싣지 않는다 —
@@ -23,6 +27,19 @@ class TelegramHttpApi implements TelegramApi {
     static final int MAX_DESCRIPTION_CHARS = 200;
     static final int MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
     private static final ObjectMapper JSON = new ObjectMapper();
+
+    /** 본문 수신 감시 타이머: 데몬 스레드 1개(호출마다 스레드를 만들지 않는다). 취소된 작업은 큐에서 바로 지운다. */
+    private static final ScheduledThreadPoolExecutor WATCHDOG = newWatchdog();
+
+    private static ScheduledThreadPoolExecutor newWatchdog() {
+        ScheduledThreadPoolExecutor ex = new ScheduledThreadPoolExecutor(1, r -> {
+            Thread t = new Thread(r, "telegram-body-watchdog");
+            t.setDaemon(true);
+            return t;
+        });
+        ex.setRemoveOnCancelPolicy(true);
+        return ex;
+    }
 
     private final String token;
     private final String base;
@@ -46,6 +63,7 @@ class TelegramHttpApi implements TelegramApi {
         if (!isSafeBase(base)) {
             throw fail(method, "api-url 은 https 만 허용합니다", 0, 0);
         }
+        long deadline = System.nanoTime() + timeout.toNanos();   // 요청 시작부터 헤더+본문 전체의 제한
         int status;
         byte[] body;
         try {
@@ -56,9 +74,9 @@ class TelegramHttpApi implements TelegramApi {
                     .build();
             HttpResponse<InputStream> res = http.send(req, HttpResponse.BodyHandlers.ofInputStream());
             status = res.statusCode();
-            try (InputStream in = res.body()) {
-                body = in.readNBytes(maxResponseBytes + 1);   // 상한 + 1 바이트까지만 읽는다
-            }
+            body = readBody(res.body(), deadline);
+        } catch (BodyTimeoutException e) {
+            throw fail(method, "응답 본문 시간 초과", 0, 0);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw fail(method, "중단됨", 0, 0);
@@ -69,6 +87,41 @@ class TelegramHttpApi implements TelegramApi {
             throw fail(method, "응답이 너무 큽니다(HTTP " + status + ")", status, 0);
         }
         return parse(method, status, body);
+    }
+
+    /** 남은 시간 뒤에 스트림을 닫는 감시 타이머를 걸고 읽는다. 닫히면 읽기가 깨어나 시간 초과로 끝난다. */
+    private byte[] readBody(InputStream in, long deadline) throws IOException {
+        AtomicBoolean timedOut = new AtomicBoolean();
+        long remainingNanos = Math.max(0, deadline - System.nanoTime());
+        ScheduledFuture<?> guard = WATCHDOG.schedule(() -> {
+            timedOut.set(true);
+            try {
+                in.close();
+            } catch (IOException ignored) {
+                // 닫기 실패는 무시 — 읽기 쪽이 시간 초과로 끝난다
+            }
+        }, remainingNanos, TimeUnit.NANOSECONDS);
+        try (in) {
+            byte[] data = in.readNBytes(maxResponseBytes + 1);   // 상한 + 1 바이트까지만 읽는다
+            if (timedOut.get()) {
+                throw new BodyTimeoutException();
+            }
+            return data;
+        } catch (IOException e) {
+            if (timedOut.get()) {
+                throw new BodyTimeoutException();
+            }
+            throw e;
+        } finally {
+            guard.cancel(false);
+        }
+    }
+
+    /** 본문 수신 제한 시간 초과(메시지 없음 — 호출부가 고정 문구로 바꾼다). */
+    private static final class BodyTimeoutException extends RuntimeException {
+        BodyTimeoutException() {
+            super(null, null, false, false);
+        }
     }
 
     private JsonNode parse(String method, int status, byte[] body) {

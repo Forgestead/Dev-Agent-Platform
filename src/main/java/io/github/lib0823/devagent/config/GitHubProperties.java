@@ -30,6 +30,12 @@ public record GitHubProperties(
     public GitHubProperties {
     }
 
+    /** 토큰은 가린다(로그·예외에 이 record 가 찍혀도 비밀값이 새지 않게). */
+    @Override
+    public String toString() {
+        return "GitHubProperties[token=" + (hasToken() ? "***" : "") + ", apiUrl=" + apiUrl + ", trustedAuthorsOnly=" + trustedAuthorsOnly + "]";
+    }
+
     public ApiUrlPolicy apiUrlPolicy() {
         URI u;
         try {
