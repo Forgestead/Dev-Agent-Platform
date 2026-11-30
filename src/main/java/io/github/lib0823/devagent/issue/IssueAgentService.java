@@ -329,6 +329,49 @@ public class IssueAgentService {
         return waitGenerations.getOrDefault(id, 0L);
     }
 
+    /** 확인 대기 알림(06 §4.2 ④): 지금 대기 상태·세대를 실어 메신저 선택지를 붙인다(버튼을 못 그리면 글만). */
+    private void notifyWait(IssueSession s, String text) {
+        notifier.sendWait(text, s.getId(), s.ref(), s.getState(), waitGeneration(s.getId()));
+    }
+
+    /**
+     * 메신저 버튼용: 세션이 버튼을 만든 때의 대기 상태·세대 그대로이면 {@code null}, 아니면 지금 상태(지난 버튼 안내용).
+     * 세대는 상태 조회보다 먼저 읽는다({@link #deliverReply} 와 같은 이유).
+     */
+    public String staleWaitState(long sessionId, String expectedState, long expectedGeneration) {
+        long generation = waitGeneration(sessionId);
+        IssueSession s = sessions.find(sessionId);
+        if (s == null) {
+            return "없음";
+        }
+        if (!s.isWaiting() || !s.getState().equals(expectedState)) {
+            return s.getState();
+        }
+        return generation == expectedGeneration ? null : s.getState() + "(새 결과)";
+    }
+
+    /**
+     * 메신저 버튼·답장 입력이 만든 답변을 그 세션·그 대기 세대에 전달한다 — 새 처리 경로가 아니라 {@link #dispatchReply} 와 같이
+     * 세션 직렬 체인 → {@code handleReply} 로 보낸다(대상 지정 불필요). 대기 상태·세대가 다르면 적용하지 않고 지금 상태를 돌려준다.
+     * 앱 로그에는 답변 글을 남기지 않는다(대시보드 이벤트만).
+     *
+     * @return 전달했으면 null, 아니면 지금 상태
+     */
+    public String replyFromChoice(long sessionId, String expectedState, long expectedGeneration, String reply) {
+        String stale = staleWaitState(sessionId, expectedState, expectedGeneration);
+        if (stale != null) {
+            return stale;
+        }
+        events.emit(sessionId, IssueEvent.REPLY, "메신저 버튼 답변: " + abbreviate(reply, 200), reply);
+        submit(sessionId, () -> handleReply(sessionId, reply, expectedState, expectedGeneration, null));
+        return null;
+    }
+
+    /** 메신저 이슈 고르기(06 §4.2 ②): 대상 프로젝트의 열린 이슈 최근 {@code limit}건. 대상 프로젝트가 아니면 빈 목록. 조회 실패는 예외. */
+    public List<GitHubClient.Issue> openIssuesForPick(String project, int limit) {
+        return projectReg.projects().contains(project) ? github.recentOpenIssues(project, limit) : List.of();
+    }
+
     /** 확인 대기가 길어진 세션을 상기시킨다(스케줄러가 주기적으로 호출). */
     public void remindWaiting() {
         if (!props.enabled()) {
@@ -354,7 +397,7 @@ public class IssueAgentService {
         IssueSession next = nextSession();
         String what = IssueSession.DESIGN_WAIT.equals(s.getState()) ? "설계안 확인" : "변경 내용 리뷰";
         events.emit(s.getId(), IssueEvent.INFO, "확인 대기 " + hours + "시간 경과 — 리마인더 발송");
-        notifier.sendSelf(PFX + "⏰ " + s.ref() + " " + what + "을 " + hours + "시간째 기다리고 있습니다."
+        notifyWait(s, PFX + "⏰ " + s.ref() + " " + what + "을 " + hours + "시간째 기다리고 있습니다."
                 + (next != null ? " 뒤에 " + next.ref() + " 이(가) 대기 중입니다." : "")
                 + "\n답변: 진행 / 중단 / 피드백: …  (대시보드 :8777/agent.html#s=" + s.getId() + ")");
     }
@@ -894,7 +937,7 @@ public class IssueAgentService {
             CodingAgent.Result r = analyzeCore(s, "분석");
             s.setDesignText(r.text());
             toWait(s, IssueSession.DESIGN_WAIT);
-            notifier.sendSelf(designMessage(s, r.text()));
+            notifyWait(s, designMessage(s, r.text()));
         } catch (CodingAgent.UsageLimitException e) {
             // 한도: 실패가 아니라 큐로 되돌려 리셋 뒤 다시 분석한다
             notifier.notifyLimit(e);
@@ -956,7 +999,7 @@ public class IssueAgentService {
         s.setState(IssueSession.READY);               // transition 로그용 from 상태
         toWait(s, IssueSession.DESIGN_WAIT);
         events.emit(id, IssueEvent.INFO, "선분석 결과 제시 — 사용자 확인 대기");
-        notifier.sendSelf(designMessage(s, s.getDesignText()));
+        notifyWait(s, designMessage(s, s.getDesignText()));
         prefetchIfPossible();
     }
 
@@ -1157,7 +1200,7 @@ public class IssueAgentService {
         String forced = parseWorkType("## 작업 유형\n" + feedbackTypeLine(feedback), conv().prefixesOr());
         applyWorkType(s, r.text(), forced);
         toWait(s, IssueSession.DESIGN_WAIT);
-        notifier.sendSelf(PFX + "설계안(수정 " + s.getFeedbackRounds() + ") " + s.ref() + "\n\n" + r.text() + "\n\n" + branchPlan(s) + "\n\n" + askDesign());
+        notifyWait(s, PFX + "설계안(수정 " + s.getFeedbackRounds() + ") " + s.ref() + "\n\n" + r.text() + "\n\n" + branchPlan(s) + "\n\n" + askDesign());
     }
 
     private void fix(IssueSession s, String feedback) {
@@ -1209,7 +1252,7 @@ public class IssueAgentService {
             // 아직 아무것도 못 고쳤으면 설계 확인 대기로 되돌려 리셋 뒤 「진행」으로 다시 시작할 수 있게
             events.emit(s.getId(), IssueEvent.ERROR, e.getMessage() + " — 변경 없음, 설계 확인 대기로 되돌립니다", String.valueOf(e));
             toWait(s, IssueSession.DESIGN_WAIT);
-            notifier.sendSelf(PFX + "사용량 한도로 수정을 시작하지 못했습니다 " + s.ref() + ". 리셋(" + usage.limitUntilText() + ") 후 「진행」으로 다시 시작하세요.");
+            notifyWait(s, PFX + "사용량 한도로 수정을 시작하지 못했습니다 " + s.ref() + ". 리셋(" + usage.limitUntilText() + ") 후 「진행」으로 다시 시작하세요.");
             return;
         }
         afterFix(s, r);
@@ -1408,7 +1451,7 @@ public class IssueAgentService {
                     + (reason.isBlank() || reason.equals(review.strip()) ? "" : "\n리뷰어 근거: " + abbreviate(reason.strip(), 600))
                     + "\n자세한 검사 결과: " + dashboardUrl(s) + " (검증 탭)";
         }
-        notifier.sendSelf(PFX + "수정 완료 " + s.ref() + "\n\n" + s.getChangeSummary()
+        notifyWait(s, PFX + "수정 완료 " + s.ref() + "\n\n" + s.getChangeSummary()
                 + verifyBlock
                 + "\n\n## git diff --stat\n" + (stat.isBlank() ? "(변경 없음)" : stat.strip())
                 + "\n\n" + askReview());
@@ -1418,7 +1461,7 @@ public class IssueAgentService {
         Path dir = dirOf(s);
         if (!git.hasChanges(dir)) {
             toWait(s, IssueSession.REVIEW_WAIT);
-            notifier.sendSelf(PFX + "작업트리에 변경이 없어 푸시할 내용이 없습니다. 피드백을 주시거나 '중단'해 주세요.");
+            notifyWait(s, PFX + "작업트리에 변경이 없어 푸시할 내용이 없습니다. 피드백을 주시거나 '중단'해 주세요.");
             return;
         }
         transition(s, IssueSession.PUSHING);
@@ -1441,7 +1484,7 @@ public class IssueAgentService {
             // 푸시 실패(네트워크/권한)는 세션을 죽이지 않는다 — 변경은 작업트리에 그대로 있으니 리뷰 대기로 돌아가 다시 시도할 수 있게
             events.emit(s.getId(), IssueEvent.ERROR, "푸시 실패: " + abbreviate(e.getMessage(), 300), String.valueOf(e));
             toWait(s, IssueSession.REVIEW_WAIT);
-            notifier.sendSelf(PFX + "⚠️ 푸시 실패 " + s.ref() + "\n" + abbreviate(e.getMessage(), 500)
+            notifyWait(s, PFX + "⚠️ 푸시 실패 " + s.ref() + "\n" + abbreviate(e.getMessage(), 500)
                     + "\n변경은 보존되어 있습니다. 「진행」으로 다시 시도하거나 「중단」해 주세요.");
             return;
         }

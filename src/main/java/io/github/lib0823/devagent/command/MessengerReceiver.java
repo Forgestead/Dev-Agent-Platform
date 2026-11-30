@@ -1,5 +1,6 @@
 package io.github.lib0823.devagent.command;
 
+import io.github.lib0823.devagent.messenger.IncomingMessage;
 import io.github.lib0823.devagent.messenger.SelfMessage;
 import io.github.lib0823.devagent.messenger.SelfInbox;
 import io.github.lib0823.devagent.messenger.MessengerPort;
@@ -7,6 +8,7 @@ import io.github.lib0823.devagent.messenger.MessengerService;
 import io.github.lib0823.devagent.notify.NotificationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
 
@@ -52,6 +54,7 @@ public class MessengerReceiver implements SmartLifecycle {
     private final MessengerService messenger;
     private final MessengerCommandRouter router;
     private final NotificationService notifications;
+    private final MessengerChoiceRouter choiceRouter;   // null 이면 선택지 글은 건너뛴다(옛 생성자)
     private volatile boolean running;
     private volatile boolean stopping;
     private Thread thread;
@@ -60,9 +63,16 @@ public class MessengerReceiver implements SmartLifecycle {
     private Sleeper sleeper = Thread::sleep;
 
     public MessengerReceiver(MessengerService messenger, MessengerCommandRouter router, NotificationService notifications) {
+        this(messenger, router, notifications, null);
+    }
+
+    @Autowired
+    public MessengerReceiver(MessengerService messenger, MessengerCommandRouter router, NotificationService notifications,
+                             MessengerChoiceRouter choiceRouter) {
         this.messenger = messenger;
         this.router = router;
         this.notifications = notifications;
+        this.choiceRouter = choiceRouter;
     }
 
     /** 테스트용: 대기 시간·최소 간격·sleep 구현을 바꾼다(start 전에 호출). */
@@ -211,7 +221,13 @@ public class MessengerReceiver implements SmartLifecycle {
             if (m.cursorAfter() != null) {
                 messenger.saveCursor(m.cursorAfter());   // 처리 직전에 저장: 글 단위 최대 한 번
             }
-            String body = m.message().body();
+            IncomingMessage msg = m.message();
+            if (msg.choiceId() != null) {   // 버튼 눌림·답장 입력(본문이 비어 있을 수 있다)
+                handled++;
+                choiceSafely(msg);
+                continue;
+            }
+            String body = msg.body();
             if (body == null || body.isBlank()) {
                 continue;
             }
@@ -220,6 +236,17 @@ public class MessengerReceiver implements SmartLifecycle {
         }
         messenger.saveCursor(next);
         return handled;
+    }
+
+    private void choiceSafely(IncomingMessage msg) {
+        if (choiceRouter == null) {
+            return;
+        }
+        try {
+            choiceRouter.handle(msg);
+        } catch (RuntimeException e) {
+            log.warn("메신저 선택지 처리 실패: {}", describe(e));   // 글·버튼 id 는 남기지 않는다
+        }
     }
 
     private void routeSafely(String body) {

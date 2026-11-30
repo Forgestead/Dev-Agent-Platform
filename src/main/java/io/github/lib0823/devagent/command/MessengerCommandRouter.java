@@ -1,11 +1,13 @@
 package io.github.lib0823.devagent.command;
 
+import io.github.lib0823.devagent.messenger.ChoiceRegistry;
 import io.github.lib0823.devagent.messenger.MessengerService;
 import io.github.lib0823.devagent.issue.IssueAgentService;
 import io.github.lib0823.devagent.issue.IssueAgentService.ReplyOutcome;
 import io.github.lib0823.devagent.research.ResearchService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.regex.Matcher;
@@ -43,14 +45,25 @@ public class MessengerCommandRouter {
 
     private static final Pattern FIRST_WORD = Pattern.compile("^(\\S+)(?:\\s+(.*))?$", Pattern.DOTALL);
 
+    /** 「이슈 프로젝트 삭제」(대상 없음) — 뒤에 인자가 없는 경우. */
+    private static final Pattern REMOVE_PROJECT_NO_ARG = Pattern.compile("^프로젝트\\s+(삭제|제거|remove)$", Pattern.CASE_INSENSITIVE);
+    static final String REMOVE_PICK_GUIDE = ISSUE_PREFIX + "뺄 프로젝트를 고르세요. (직접: 이슈 프로젝트 삭제 owner/repo)";
+
     private final MessengerService messenger;
     private final IssueAgentService issues;
     private final ResearchService research;
+    private final MessengerMenus menus;   // null 이면 고르기 버튼 없이 글만(옛 생성자)
 
     public MessengerCommandRouter(MessengerService messenger, IssueAgentService issues, ResearchService research) {
+        this(messenger, issues, research, null);
+    }
+
+    @Autowired
+    public MessengerCommandRouter(MessengerService messenger, IssueAgentService issues, ResearchService research, MessengerMenus menus) {
         this.messenger = messenger;
         this.issues = issues;
         this.research = research;
+        this.menus = menus;
     }
 
     /** 자기 대화의 글 하나를 처리한다. 처리 실패는 예외로 새지 않고 일반 오류 안내로 답한다. */
@@ -64,8 +77,8 @@ public class MessengerCommandRouter {
         String rest = m.group(2) == null ? "" : m.group(2).strip();
         try {
             switch (word) {
-                case CMD_ISSUE -> messenger.sendToSelf(ISSUE_PREFIX + issues.command(rest));
-                case CMD_QUESTION, CMD_QUESTION_ALIAS -> messenger.sendToSelf(RESEARCH_PREFIX + submitResearch(rest));
+                case CMD_ISSUE -> routeIssue(rest);
+                case CMD_QUESTION, CMD_QUESTION_ALIAS -> routeQuestion(rest);
                 default -> routeReply(body);
             }
         } catch (RuntimeException e) {
@@ -80,6 +93,26 @@ public class MessengerCommandRouter {
             case CMD_ISSUE, CMD_QUESTION, CMD_QUESTION_ALIAS -> word;
             default -> "기타";
         };
+    }
+
+    /** 인자 없는 {@code 이슈}·{@code 이슈 프로젝트 삭제}는 대상 프로젝트 고르기 버튼을 붙인다(06 §4.2 ②③). 못 붙이면 지금과 같은 글만. */
+    private void routeIssue(String rest) {
+        if (menus != null && REMOVE_PROJECT_NO_ARG.matcher(rest.replaceAll("\\s+", " ")).matches()
+                && menus.sendWithProjects(REMOVE_PICK_GUIDE, ChoiceRegistry.REMOVE_PICK)) {
+            return;
+        }
+        String text = ISSUE_PREFIX + issues.command(rest);
+        if (menus == null || !rest.isEmpty() || !menus.sendWithProjects(text, ChoiceRegistry.ISSUE_REPO)) {
+            messenger.sendToSelf(text);
+        }
+    }
+
+    /** 인자 없는 {@code 질문}은 사용법 글에 대상 프로젝트 고르기 버튼을 붙인다(06 §4.2 ①). */
+    private void routeQuestion(String rest) {
+        String text = RESEARCH_PREFIX + submitResearch(rest);
+        if (menus == null || !rest.isEmpty() || !menus.sendWithProjects(text, ChoiceRegistry.ASK_PROJECT)) {
+            messenger.sendToSelf(text);
+        }
     }
 
     private String submitResearch(String rest) {
