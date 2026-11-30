@@ -117,6 +117,10 @@ public interface IssueSessionMapper {
             + "ORDER BY created_at ASC")
     List<IssueSession> findActiveAll();
 
+    /** 중단 대상: 종료되지 않은 세션 전부(작업 중·확인 대기·대기열 NEW/PREPARING/READY). 오래된 순. findActiveAll 과 달리 대기열을 포함한다. */
+    @Select("SELECT " + COLS + " FROM issue_session WHERE state NOT IN ('DONE','ABORTED','FAILED') ORDER BY created_at ASC")
+    List<IssueSession> findAbortable();
+
     /** 사용자 확인을 기다리는 세션 전부. 오래된 순. */
     @Select("SELECT " + COLS + " FROM issue_session WHERE state IN ('DESIGN_WAIT','REVIEW_WAIT') ORDER BY created_at ASC")
     List<IssueSession> findWaiting();

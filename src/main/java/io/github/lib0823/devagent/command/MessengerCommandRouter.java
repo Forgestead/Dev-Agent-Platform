@@ -37,7 +37,7 @@ public class MessengerCommandRouter {
     static final String GUIDE = """
             [안내] 쓸 수 있는 명령입니다.
             • 이슈 스캔 · 이슈 상태 · 이슈 목록 · 이슈 owner/repo#12 — 이슈 에이전트
-            • 이슈 중단 [repo#n] — 작업 중인 이슈 세션 멈춤
+            • 이슈 중단 [repo#n] — 작업 중·대기열 이슈 세션 멈춤
             • 질문 <저장소>: <질문> — 소스를 훑어 문서로 답하는 리서치 접수
             • (확인 대기 중일 때) 진행 · 중단 · diff · 상태 · 피드백: … — 대기가 2건 이상이면 앞에 repo#n""";
 

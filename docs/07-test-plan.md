@@ -1,7 +1,7 @@
 # 07. 테스트 계획서
 
 > Dev Agent — 개인 개발 서버용 에이전트 운용 플랫폼으로의 전환(2.0)
-> 버전 0.46 · 2026-11-30 · 상태: Draft
+> 버전 0.47 · 2026-11-30 · 상태: Draft
 > 선행 문서: [01. 요구사항 정의서](./01-requirements.md), [05. API 명세서](./05-api-specification.md), [06. 기능 정의서](./06-functional-specification.md)
 
 ---
@@ -103,7 +103,7 @@ QA seed(`e2e/seed/seed.ts`)는 스킬 60건(가정의 2배), 루틴 30건(상한
 | ~~FR-105~~ | — | (폐기) | — |
 | FR-106 | Should | TC-001 | 통과 (2026-11-24, T-001 서버 smoke). 재확인 통과 (2026-11-25, T-022 서버 smoke — doctor agent·git 정상) |
 | FR-201, FR-202, FR-206, FR-208 | Must | TC-014 (+ 사용자 정의 MCP 등록 회귀는 수동) | T-007·T-018분 통과 (2026-11-25 — T-007 QA PASS: FR-201·FR-202 API 8개 404, 검색 0 / T-018 QA PASS: FR-208 API 3개 404, 연동 카드 2행, 검색 0, 사용자 정의 MCP 회귀는 단위 테스트 `McpCustomOnlyTest`로 자동화). FR-206(T-009)분 통과 (2026-11-25 — 검색 0·삭제 대상 파일 없음(PM 재실행), `PreviewController`·스크린샷 API 삭제, 설치 점검에 프리뷰 행 없음·홈 아래 `bin/` 미생성(T-009 QA PASS). 프리뷰 API 404는 e2e로 따로 단언하지 않았다 — 컨트롤러째 삭제·검색 0으로 대신) |
-| FR-203 | Must | TC-011, TC-035, TC-037 | TC-037(대기열 세션 중단, T-039) 미작성. TC-011 미작성. TC-035 통과 (2026-11-30, T-036 단위 — `ChoiceRegistryTest`·`MessengerChoiceRouterTest`·`MessengerReceiverChoiceTest`·`ChoiceReplyTest`, 전체 399건 실패 0). TC-035 ⑫⑬ 통과 (2026-11-30, T-038 단위 — `MessengerChoiceRouterTest` tc035_12·tc035_13, 전체 421건 실패 0, PM 재실행). 실제 버튼 왕복은 2.7.1 서버 반영 뒤 사용자 확인 |
+| FR-203 | Must | TC-011, TC-035, TC-037 | TC-037 통과 (2026-11-30, T-039 단위 — `AbortQueuedSessionTest` 16건(①~⑩ + 경합 ㉠㉡㉢·다음 선분석), 전체 437건 실패 0, PM 재실행). 실제 `/stop` 왕복은 2.7.2 서버 반영 뒤 사용자 확인. TC-011 미작성. TC-035 통과 (2026-11-30, T-036 단위 — `ChoiceRegistryTest`·`MessengerChoiceRouterTest`·`MessengerReceiverChoiceTest`·`ChoiceReplyTest`, 전체 399건 실패 0). TC-035 ⑫⑬ 통과 (2026-11-30, T-038 단위 — `MessengerChoiceRouterTest` tc035_12·tc035_13, 전체 421건 실패 0, PM 재실행). 실제 버튼 왕복은 2.7.1 서버 반영 뒤 사용자 확인 |
 | FR-204 | Must | TC-012, TC-035 | TC-012 통과 (2026-11-24, T-006 — `ReplyDeliveryTest` 단위 10건, T-036 뒤에도 무수정 통과). TC-035(확인 대기 버튼) 통과 (2026-11-30, T-036 단위 — 위와 같음) |
 | FR-205 | Must | TC-011 | 알림 유형 축소 부분 통과 (2026-11-25, T-007 — `MessengerServiceTest`·`SettingServiceNotifyTest` 단위, qa에서 유형 3개 확인). TC-011 나머지(명령 분기) 상태는 FR-203과 같이 판정 |
 | FR-207 | Must | TC-013 | 통과 — T-008·T-007·T-018·T-009 시점 모두 (2026-11-25, 각 작업 QA PASS. T-009 시점은 `@core` 단언) |
@@ -111,7 +111,7 @@ QA seed(`e2e/seed/seed.ts`)는 스킬 60건(가정의 2배), 루틴 30건(상한
 | FR-301, FR-306 (GitHub 저장소 고르기 — 2026-11-27) | Must | TC-026, TC-027 | TC-026 통과(T-028 251건 → T-030 `ok` 3건 추가, 254건), TC-027 통과(2026-11-27, T-029 QA PASS — ① 꺼짐 분기는 실제 `ISSUE_ENABLED=false` 대신 ④ `enabled:false` 가로채기로 확인). 실제 GitHub 목록: 서버 통과(2026-11-27, 2.3.1 — Fine-grained 토큰 `/user` 200, `GET /api/issues-repos` `ok=true` 22개·`truncated=false`). 화면에서 고르기·저장은 사용자 확인 대기 |
 | FR-301, FR-306 (에이전트 탭에서 내 저장소 바로 고르기 — 2026-11-27, 2.4.0) | Must | TC-030, TC-031 | TC-030 통과(T-032 완료, 2026-11-27). TC-031 통과(T-033 완료, 2026-11-27 — ①~⑥ 7개·`@core` 13개 통과. ⑥-b 768px 페이지 넘침 실패는 기존 결함 OI-40). 서버 2.4.0 반영 뒤 사용자 확인: ① 실제 GitHub로 대상 아닌 저장소의 이슈 시작 → 대상 추가 ② 종료된 세션 「다시 시작」 → `NEW` 큐 등록, 로그에 SQL 오류 없음(`IssueSessionMapper.restartIfFinished`는 실제 PostgreSQL에서 아직 실행된 적 없음) |
 | FR-301 (다른 탭에서 바꾼 대상 프로젝트 반영 — 2026-11-30, 2.4.1) | Must | TC-032 | 통과(T-034 완료, 2026-11-30 — ①~⑦ 6개·`@core` 13개 통과, 768px 페이지 넘침은 기존 결함 OI-40). 서버 2.4.1 반영 뒤 사용자 확인: ① 플랫폼에서 대상 저장 → 에이전트·리서치 탭 이동만으로 반영(PC·모바일) ② 브라우저 탭·창을 다른 데로 옮겼다 돌아왔을 때(`visibilitychange`) 반영 — 헤드리스로는 문서를 가릴 수 없어 qa 미확인 ③ 실제 GitHub 응답에서 F5로 반영(qa는 가로챈 응답 기준) |
-| FR-303 | Must | 미커버(자동) — 수동(실제 이슈 1건), TC-037(중단 부분) | 사용자 서버 확인 대기(T-010 설명서 절차 3~4). TC-037(대기열 세션 중단, T-039) 미작성 |
+| FR-303 | Must | 미커버(자동) — 수동(실제 이슈 1건), TC-037(중단 부분) | 사용자 서버 확인 대기(T-010 설명서 절차 3~4). TC-037(대기열 세션 중단, T-039) 통과 (2026-11-30, 단위 — FR-203 행과 같음) |
 | FR-304 | Must | TC-017 | 통과 (2026-11-26, T-010 단위) |
 | FR-305 | Must | TC-016 | 통과 (2026-11-26, T-010 단위). 화면의 PR 링크·배지·`issueNumber` 표기는 T-012 qa 세션 시드 확인 통과([T-012 qa 보고서](./tasks/results/T-012-화면-github-표기-qa.md)). 실제 Draft PR·이슈 코멘트는 사용자 서버 확인 |
 | FR-306 | Must | 미커버(자동) — 수동 | 화면 표기(GitHub 용어·`owner/repo#n`)는 T-012 qa 통과([T-012 qa 보고서](./tasks/results/T-012-화면-github-표기-qa.md)). 실제 GitHub 저장소 목록은 서버 통과(2026-11-27, 2.3.1 — 22개). 대상 저장소 저장·이슈 등록·브랜치·Draft PR은 사용자 서버 확인 대기 |
@@ -247,5 +247,6 @@ TC-024는 [T-027](./tasks/T-027-tc024-core-승격.md)로 묶음에 들어갔다(
 | 2026-11-30 | 0.44 | T-038 완료: FR-203 추적에 TC-035 ⑫⑬ 통과(421건 실패 0) 기록. TC-035 ⑩ 기대값의 "명령으로 처리"를 `choiceId` 없는 어댑터 변환 글로 한정(`choiceId` 붙은 `/` 글은 ⑬) |
 | 2026-11-30 | 0.43 | T-037 완료: FR-401·402 추적에 TC-036 통과(420건 실패 0). TC-035에 ⑫(이슈 버튼 글자 서로게이트·제어 문자)·⑬(`choiceId` 붙은 `/` 글) 추가 — T-038(security-reviewer LOW-1·2·4) |
 | 2026-11-30 | 0.36 | T-013 검수(security-reviewer M-1): TC-033 ② 후보를 페어링 코드를 보낸 1:1 대화로 변경 |
+| 2026-11-30 | 0.47 | T-039 재검수 통과: TC-037 통과(`AbortQueuedSessionTest` 16건, 전체 437건 실패 0) — FR-203·FR-303 추적 갱신 |
 | 2026-11-30 | 0.46 | OI-47·OI-49 결정(둘 다 패치로 고침): TC-038(`GitHubProperties.toString` 토큰 가림 · Telegram 응답 본문 읽기 전체 제한 시간, Unit) 추가, FR-401 추적에 TC-038 미작성. T-040. T-039 검수 반려(TC-037 경합 시험 보강 지시) |
 | 2026-11-30 | 0.45 | OI-51 결정: TC-037(대기열 세션 중단 ①~⑩, Unit) 추가, FR-203 추적에 TC-037 미작성. T-039 |
