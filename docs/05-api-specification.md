@@ -1,7 +1,7 @@
 # 05. API 명세서
 
 > Dev Agent — 개인 개발 서버용 에이전트 운용 플랫폼으로의 전환(2.0)
-> 버전 0.10 · 2026-11-27 · 상태: Draft
+> 버전 0.12 · 2026-11-30 · 상태: Draft
 > 선행 문서: [02. 아키텍처 설계서](./02-architecture.md), [03. 데이터 모델 설계서](./03-data-model.md)
 > 관련 문서: [06. 기능 정의서](./06-functional-specification.md)
 > 기계 판독 명세는 없다. **현행 API의 기준은 `admin/*Controller.java`** 이고, 이 문서는 공통 규칙과 전환으로 바뀌는 목록만 적는다(전수 명세는 범위 밖).
@@ -12,7 +12,7 @@
 
 ### 1.1 기본 경로와 형식
 - Base path: `/api` (버전 접두어 없음 — 현행)
-- 형식: JSON(UTF-8). 일부는 폼 파라미터·파일 바이트(`/api/research/attach`)·SSE(`/api/agent/sessions/{id}/events`).
+- 형식: JSON(UTF-8). 일부는 폼 파라미터·파일 바이트(`/api/research/attach`)·SSE(`GET /api/agent/stream` — `IssueEventBus` 하나, 이슈·질의·플랫폼 관리 이벤트 공유. `/api/agent/sessions/{id}/events`는 JSON 조회다 — 2026-11-30 코드 대조로 정정).
 
 ### 1.2 인증과 접근 제어
 - 로그인 없음.
@@ -96,6 +96,7 @@
 ### 2.4 Phase 4·5
 - Phase 4: 새 API 없음. `/api/platform`의 메신저 항목이 `telegram`의 상태를 보여 주고 `POST /api/platform/test?port=messenger`가 시험 전송을 한다(현행 구조).
 - Phase 5: SPA가 쓰는 API 정리는 5단계 기획에서(OI-13).
+- **제안(미정) — SSE 데이터 변경 알림** (2026-11-30, [02 D-12](./02-architecture.md#d-12-spa-서버-상태-계층-초안) 4, OI-13 ⑤): `GET /api/agent/stream`에 새 이벤트 이름(예: `changed`)을 더해 데이터 종류만 알린다. 본문 예: `{"kind":"projects"}`, `{"kind":"routines"}`, `{"kind":"skills"}`, `{"kind":"notifications"}`(필요하면 `id`). 값은 싣지 않는다(화면은 조회 API로 다시 읽는다). 보내는 곳 후보: 대상 프로젝트·스킬·MCP·루틴·에이전트 설정을 바꾸는 서버 처리(화면 요청·메신저 명령·묶음 가져오기·플랫폼 관리 세션 모두 — 서비스 계층 한 곳에서), `NotificationService.add`. 기존 `event`(세션 이벤트)·`hello`·`ping`은 그대로. 채택 여부·종류 목록은 SPA 기반 지시서(T-014 분할 1) 전에 정한다. **채택 전까지 구현하지 않는다.**
 
 ## 3. 상세 명세
 
@@ -118,3 +119,4 @@
 | 2026-11-27 | 0.9 | T-029 검수: `/api/issues-projects/set` 응답에 `ok` 추가(전체 거부를 화면이 성공으로 보이던 문제, typescript-reviewer MEDIUM) — 구현은 T-030 |
 | 2026-11-27 | 0.10 | 에이전트 탭에서 내 저장소를 바로 고르기(사용자 요청, T-032·T-033, 2.4.0): `/api/issues-list`를 대상 + 내 소유 저장소로 넓힘(`target`·`archived`·`blocked` 추가), `POST /api/issues-start`(검사 뒤 대상 자동 추가 → 시작) 추가. 보안 판단: 같은 사용자 화면에서 토큰이 이미 목록으로 보여 주는 **내 소유 저장소**의 이슈를 읽는 것이라 허용(다른 출처 페이지는 CORS로 응답을 못 읽고, 상태 변경은 Origin 확인, 플랫폼 관리 세션은 두 경로 금지). 남는 위험은 `/api/issues-repos`와 같음(OI-21 Host 값) |
 | 2026-11-27 | 0.11 | T-032 검수(반려, security-reviewer M1·L4 반영): `POST /api/issues-start`에 ⑤의 `NEW` 세션 처리(「이미 큐에 있음」 `ok:true`)와 종료 세션 재시작의 조건부 갱신을 명시 |
+| 2026-11-30 | 0.12 | §1.1 SSE 경로 정정(`/api/agent/stream`, 코드 대조). §2.4에 SSE 데이터 변경 알림 **제안(미정)** — 02 D-12, OI-13 ⑤ |
