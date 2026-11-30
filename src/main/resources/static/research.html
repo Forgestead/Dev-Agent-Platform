@@ -341,8 +341,43 @@ async function loadOptions() {
   $('askHint').textContent = `읽기 전용 · 상한 ${options.timeoutMin}분/${options.maxTurns}턴`;
   $('askHint').title = '소스를 읽기 전용으로 훑어 문서로 정리합니다. 코드 수정·빌드는 하지 않습니다.';
   $('vfy').checked = options.defaultVerify !== false;
-  if (!options.enabled) { $('askBtn').disabled = true; $('askHint').textContent = '리서치 꺼짐'; $('askHint').title = '리서치 워크플로우가 꺼져 있습니다(research.enabled / issue.enabled).'; }
+  applyEnabled();
 }
+// 탭이 다시 보일 때·변경 신호(T-034): 프로젝트 목록과 enabled 만 다시 읽는다. 모델·effort·검증 선택, 입력 중인 질문·첨부는 그대로.
+// 고른 칩은 유지하고 목록에서 빠진 프로젝트의 칩만 뺀다. 실패하면 이전 목록 유지(토스트 없음).
+let refreshSeq = 0;   // 마지막 요청의 응답만 반영한다(늦게 온 이전 응답 버림)
+async function refreshProjects() {
+  const seq = ++refreshSeq;
+  let d;
+  try {
+    const res = await fetch('/api/research/options');
+    if (!res.ok) return;
+    d = await res.json();
+  } catch (e) { return; }
+  if (seq !== refreshSeq || !d || !Array.isArray(d.projects)) return;
+  options = { ...options, projects: d.projects, enabled: typeof d.enabled === 'boolean' ? d.enabled : options.enabled };
+  const kept = selEntries.filter(e => options.projects.includes(e.p));
+  const dropped = kept.length !== selEntries.length;
+  selEntries = (!kept.length && options.projects.length === 1) ? [{ p: options.projects[0], b: null }] : kept;
+  if (dropped || selEntries.length) saveEntries();
+  renderChips(); selEntries.forEach(e => { if (!branchCache[e.p]) loadBranches(e.p); });
+  applyEnabled();
+}
+let shownDisabled = false;   // 「리서치 꺼짐」 상태를 화면에 그렸는가(문구 비교 대신 상태 변수로 판정)
+function applyEnabled() {
+  if (options.enabled) {
+    if (shownDisabled) {   // 꺼져 있다가 켜진 경우 되돌린다
+      shownDisabled = false;
+      $('askBtn').disabled = false; $('askHint').textContent = `읽기 전용 · 상한 ${options.timeoutMin}분/${options.maxTurns}턴`;
+      $('askHint').title = '소스를 읽기 전용으로 훑어 문서로 정리합니다. 코드 수정·빌드는 하지 않습니다.';
+    }
+    return;
+  }
+  shownDisabled = true;
+  $('askBtn').disabled = true; $('askHint').textContent = '리서치 꺼짐'; $('askHint').title = '리서치 워크플로우가 꺼져 있습니다(research.enabled / issue.enabled).';
+}
+UI.onShow(refreshProjects);
+UI.onChange('projects', refreshProjects);
 function renderChips() {
   const box = $('projChips');
   if (!options.projects.length) { box.innerHTML = '<span class="md-empty">대상 프로젝트가 없습니다. 플랫폼 → 에이전트 설정 → 대상 프로젝트에 추가하세요.</span>'; return; }

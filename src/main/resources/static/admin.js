@@ -259,6 +259,7 @@ async function bundleCommit() {
     try { r = await res.json(); } catch (e) { toast(`서버 응답을 읽지 못했습니다 (HTTP ${res.status})`, 'err'); return; }
   } catch (e) { toast('가져오기 실패', 'err'); return; }
   toast(r.result + ((r.errors || []).length ? ' — ' + r.errors[0] : ''), r.ok ? 'ok' : 'err');
+  if (r.ok) UI.changed('projects');
   if (typeof loadSkills === 'function' && $('skillList')) { loadSkills(); loadMcpCustom(); loadModels(); loadProjects(); }
 }
 async function bundleImport(input) {
@@ -373,9 +374,18 @@ async function saveModels() {
 }
 
 // ---- 대상 프로젝트 추가/삭제 (DB 저장, 재시작 불필요)
+// 마지막 요청의 응답만 반영한다(늦게 온 이전 응답 버림). HTTP 오류·형식이 다르면 이전 칩을 그대로 둔다(T-034).
+let projSeq = 0;
 async function loadProjects() {
-  let d; try { d = await (await fetch('/api/issues-projects')).json(); } catch(e) { return; }
-  const list = d.projects || [];
+  const seq = ++projSeq;
+  let d;
+  try {
+    const res = await fetch('/api/issues-projects');
+    if (!res.ok) return;
+    d = await res.json();
+  } catch(e) { return; }
+  if (seq !== projSeq || !d || !Array.isArray(d.projects)) return;
+  const list = d.projects;
   $('projCount').textContent = list.length;
   $('projList').innerHTML = list.map(p => `<span class="chip ${p.error?'err':'ok'}" title="${esc(p.error || ('id '+p.id+' · '+(p.defaultBranch||'')))}">
       <span class="dot"></span>${p.webUrl ? `<a href="${esc(p.webUrl)}" target="_blank" rel="noopener" style="color:inherit;text-decoration:none">${esc(p.path)}</a>` : esc(p.path)}
@@ -386,14 +396,14 @@ async function projectAdd() {
   const t = $('projIn').value.trim(); if (!t) return;
   $('projAddBtn').disabled = true;
   try { const r = await (await fetch('/api/issues-projects/add', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({path:t})})).json();
-    const ok = /추가했습니다/.test(r.result); toast(r.result, ok?'ok':'err'); if (ok) $('projIn').value=''; }
+    const ok = /추가했습니다/.test(r.result); toast(r.result, ok?'ok':'err'); if (ok) { $('projIn').value=''; UI.changed('projects'); } }
   catch(e) { toast('추가 실패', 'err'); }
   $('projAddBtn').disabled = false; loadProjects();
 }
 async function projectRemove(path) {
   if (!confirm(path + ' 를 대상 프로젝트에서 뺄까요? (진행 중인 세션은 유지됩니다)')) return;
   try { const r = await (await fetch('/api/issues-projects/remove', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({path})})).json();
-    toast(r.result, /뺐습니다/.test(r.result)?'ok':'err'); }
+    const ok = /뺐습니다/.test(r.result); toast(r.result, ok?'ok':'err'); if (ok) UI.changed('projects'); }
   catch(e) { toast('삭제 실패', 'err'); }
   loadProjects();
 }
@@ -493,6 +503,7 @@ async function repoSave() {
     const rej = Array.isArray(r.rejected) ? r.rejected : [];
     const sum = typeof r.result === 'string' && r.result ? r.result : (rej.length ? '일부 저장소를 저장하지 못했습니다.' : '저장했습니다.');
     toast(sum + (rej.length ? ' — ' + rej.map(x => `${x.path}: ${x.reason}`).join(', ') : ''), rej.length ? 'err' : 'ok');
+    UI.changed('projects');
     loadProjects();
     if (!rej.length) { $('repoDlg').close(); return; }
     repoMsg(sum, 'err', rej);

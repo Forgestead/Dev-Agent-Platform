@@ -152,6 +152,9 @@ UI.pollAgentChip();
 loadSystem(); loadDoctor(false);
 loadPlatform(); UI.every(loadPlatform, 20000);
 loadModels(); loadProjects(); loadSkills(); loadMcpCustom();
+// 다른 탭(에이전트 「이슈 목록」 시작 등)에서 대상이 바뀌었을 수 있다(T-034) — 칩 목록만 다시 읽는다(열려 있는 「GitHub에서 고르기」 창의 체크 상태는 건드리지 않는다)
+UI.onShow(loadProjects);
+UI.onChange('projects', loadProjects);
 </script>
 </body>
 </html>

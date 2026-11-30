@@ -607,10 +607,24 @@ function renderSubagents() {
 // 프로젝트 필터: 메신저 관리에서 등록한 대상 프로젝트 + 세션에 남아 있는 프로젝트. 선택은 브라우저에 기억.
 let projects = [], projFilter = '', filterHtml = '', swapDir = 0;
 try { projFilter = localStorage.getItem('agent.projFilter') || ''; } catch(e) {}
+// 실패하면 이전 목록을 그대로 둔다(빈 목록으로 바꾸면 「대상 프로젝트가 없습니다」가 잘못 뜬다). 성공 여부를 돌려준다.
+let projSeq = 0;   // 마지막 요청의 응답만 반영한다(늦게 온 이전 응답 버림)
 async function loadProjects() {
-  try { const d = await (await fetch('/api/issues-projects')).json(); projects = (d.projects||[]).map(p => p.path); } catch(e) { projects = []; }
+  const seq = ++projSeq;
+  try {
+    const res = await fetch('/api/issues-projects');
+    if (!res.ok) return false;
+    const d = await res.json();
+    if (seq !== projSeq) return false;
+    if (!d || !Array.isArray(d.projects)) return false;
+    projects = d.projects.map(p => p.path);
+  } catch(e) { return false; }
   renderFilter(); renderList();
+  return true;
 }
+// 다른 탭에서 대상 프로젝트를 바꿨을 수 있다(T-034): 탭이 다시 보일 때·변경 신호를 받을 때 다시 읽는다
+UI.onShow(loadProjects);
+UI.onChange('projects', loadProjects);
 function setProjFilter(p) {
   projFilter = p; try { localStorage.setItem('agent.projFilter', p); } catch(e) {}
   renderFilter(); renderList();
@@ -779,7 +793,8 @@ async function scanNow() {
   catch(e) { toast('이슈를 가져오지 못했습니다: '+e, 'err'); }
   b.disabled = false; loadOverview();
 }
-function openNewIssue() {
+async function openNewIssue() {
+  await loadProjects();   // 열 때 먼저 다시 읽는다(실패하면 이전 목록 유지)
   if (!projects.length) { toast('대상 프로젝트가 없습니다. 플랫폼 탭에서 먼저 등록해 주세요.', 'err'); return; }
   const cur = $('niProj').value || projFilter;
   $('niProj').innerHTML = projects.map(p => `<option value="${esc(p)}" ${p===cur?'selected':''}>${esc(p)}</option>`).join('');
@@ -995,6 +1010,8 @@ async function startIssue(it, btn) {
   const cur = ilEntry();
   if ($('ilDlg').open && cur && cur.path.toLowerCase() === String(d.project).toLowerCase()) ilMsg(line, !ok);
   if (r.added === true) {
+    UI.changed('projects');   // 다른 탭(플랫폼 칩·리서치 목록)이 다시 읽도록(storage 이벤트는 보낸 문서에 오지 않으니 자기 문서도 읽는다)
+    loadProjects();
     try { ilApplyTargets(await ilJson('/api/issues-projects')); ilRenderRepos(); } catch (e) { /* ★ 는 다음에 창을 열 때 */ }
   }
   setTimeout(() => { loadOverview(); if ($('ilDlg').open) ilLoadIssues(); }, 700);
