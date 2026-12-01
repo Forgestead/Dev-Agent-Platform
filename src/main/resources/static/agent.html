@@ -211,6 +211,21 @@
   .dfb .del { background: color-mix(in srgb, var(--err) 13%, transparent); color: var(--err); }
   .dfb .hunk { background: color-mix(in srgb, var(--info) 10%, transparent); color: var(--info); padding: 2px 12px; }
   .dfb .meta { color: var(--muted); padding-left: 12px; }
+  /* Diff 문법 색: VS Code Dark+ / Light+. 추가·삭제 줄 배경 위 대비 4.5:1 미달 토큰은 명도만 조정(T-041 설명서). 테마 전환은 이 변수만 바꾼다. */
+  :root, :root[data-theme="light"] { --hl-kw:#0000FF; --hl-ctl:#9B00BD; --hl-str:#A31515; --hl-cmt:#006A00; --hl-num:#06704A; --hl-type:#1B6C82; --hl-fn:#795E26; --hl-var:#001080; --hl-tag:#800000; --hl-re:#811F3F; }
+  :root[data-theme="dark"] { --hl-kw:#6CAEE2; --hl-ctl:#C586C0; --hl-str:#CE9178; --hl-cmt:#7DB06A; --hl-num:#B5CEA8; --hl-type:#4EC9B0; --hl-fn:#DCDCAA; --hl-var:#9CDCFE; --hl-tag:#6CAEE2; --hl-re:#E27F7F; }
+  .dfb .hljs-keyword, .dfb .hljs-literal, .dfb .hljs-section, .dfb .hljs-selector-tag { color: var(--hl-kw); }
+  .dfb .hljs-meta, .dfb .hljs-meta .hljs-keyword, .dfb .hljs-doctag { color: var(--hl-ctl); }
+  .dfb .hljs-string, .dfb .hljs-meta .hljs-string, .dfb .hljs-symbol, .dfb .hljs-link, .dfb .hljs-code { color: var(--hl-str); }
+  .dfb .hljs-comment, .dfb .hljs-quote { color: var(--hl-cmt); }
+  .dfb .hljs-number, .dfb .hljs-bullet { color: var(--hl-num); }
+  .dfb .hljs-type, .dfb .hljs-built_in, .dfb .hljs-class, .dfb .hljs-title.class_, .dfb .hljs-selector-class, .dfb .hljs-selector-id { color: var(--hl-type); }
+  .dfb .hljs-title, .dfb .hljs-title.function_ { color: var(--hl-fn); }
+  .dfb .hljs-variable, .dfb .hljs-template-variable, .dfb .hljs-attr, .dfb .hljs-attribute, .dfb .hljs-params, .dfb .hljs-property, .dfb .hljs-selector-attr, .dfb .hljs-selector-pseudo { color: var(--hl-var); }
+  .dfb .hljs-tag, .dfb .hljs-name { color: var(--hl-tag); }
+  .dfb .hljs-regexp { color: var(--hl-re); }
+  .dfb .hljs-tag .hljs-attr { color: var(--hl-var); } .dfb .hljs-tag .hljs-string { color: var(--hl-str); }
+  .dfb .hljs-emphasis { font-style: italic; } .dfb .hljs-strong { font-weight: 700; }
 
   /* ---------- 문서(설계안·변경 요약·검증): 절마다 카드 ---------- */
   .pane .md { max-width: 980px; }
@@ -406,6 +421,9 @@
 <div class="toasts" id="toasts"></div>
 
 <script src="/ui.js"></script>
+<script src="/vendor/highlight/highlight.min.js"></script>
+<script src="/vendor/highlight/groovy.min.js"></script>
+<script src="/vendor/highlight/properties.min.js"></script>
 <script>
 const { $, esc, fmt, hhmm, ago, dur, KOR, cls, isActive, I, toast } = UI;
 UI.topbar('agent', '에이전트 대시보드');
@@ -1119,20 +1137,93 @@ function parseDiff(text) {
   }
   return { head, files };
 }
-/** 파일 묶음을 처음 펼칠 때 줄을 그린다(왼쪽 두 칸 = 수정 전/후 줄 번호). */
+// ---------------------------------------------------------------- diff 문법 강조 (highlight.js, /vendor/highlight/ 에 고정)
+const HL_MAX_LINES = 2000, HL_MAX_CHARS = 200000;                  // 넘으면 평문 + 「문법 강조 생략」
+const HL_LANG = new Map(Object.entries({
+  java: 'java', kt: 'kotlin', kts: 'kotlin', ts: 'typescript', tsx: 'typescript', js: 'javascript', mjs: 'javascript', cjs: 'javascript',
+  jsx: 'javascript', py: 'python', sql: 'sql', yml: 'yaml', yaml: 'yaml', xml: 'xml', html: 'xml', htm: 'xml', css: 'css', md: 'markdown',
+  gradle: 'groovy', sh: 'bash', bash: 'bash', json: 'json', properties: 'properties' }));
+// 강조 결과에서 태그로 인정하는 것: class 가 hljs-[a-z0-9_. -]* 또는 language-[a-z0-9-]+(JSX·html 속 script/style 하위 언어) 인 span 열기, </span>. 그 밖의 '<' 는 전부 거부 대상.
+const HL_TOKEN = /<span class="(hljs-[a-z0-9_. -]*|language-[a-z0-9-]+)">|<\/span>|\n|[^<\n]+|</g;
+/** 파일 경로의 확장자(마지막 조각, 대소문자 무시)로 언어를 고른다. 모르거나 라이브러리가 없으면 null(=평문). 자동 감지는 쓰지 않는다. */
+function hlLang(path) {
+  const base = path.slice(path.lastIndexOf('/') + 1), dot = base.lastIndexOf('.');
+  if (dot < 0 || typeof hljs === 'undefined') return null;
+  const lang = HL_LANG.get(base.slice(dot + 1).toLowerCase());
+  return lang && hljs.getLanguage(lang) ? lang : null;
+}
+/** 강조 HTML 을 줄 단위로 나눈다. 줄 끝에서 열린 span 을 닫고 다음 줄 앞에서 같은 class 로 다시 연다. 허용 밖 태그·짝 불일치면 null. */
+function hlSplit(html) {
+  const lines = [], open = []; let cur = '';
+  for (const m of html.matchAll(HL_TOKEN)) {
+    const t = m[0];
+    if (t === '<') return hlBad('unexpected markup');
+    if (t === '\n') { lines.push(cur + '</span>'.repeat(open.length)); cur = open.map(c => `<span class="${c}">`).join(''); }
+    else if (t === '</span>') { if (!open.length) return hlBad('unbalanced span'); open.pop(); cur += t; }
+    else { if (m[1] !== undefined) open.push(m[1]); cur += t; }
+  }
+  if (open.length) return hlBad('unbalanced span');
+  lines.push(cur); return lines;
+}
+/** 줄 배열(접두 문자 뗀 원문)을 이어서 한 번 칠하고 줄로 나눈다. 줄 수가 달라지면 null. */
+function hlRun(texts, lang) {
+  if (!texts.length) return [];
+  const rows = hlSplit(hljs.highlight(texts.join('\n'), { language: lang, ignoreIllegals: true }).value);
+  if (rows && rows.length !== texts.length) return hlBad('line count mismatch');
+  return rows;
+}
+/** hunk 하나: 수정 전 쪽(공통+삭제)·수정 후 쪽(공통+추가)을 따로 칠해 줄별 결과를 res 에 넣는다. */
+function hlHunk(L, from, to, lang, res) {
+  const oldT = [], oldI = [], newT = [], newI = [];
+  for (let i = from; i < to; i++) {
+    const c = L[i][0]; if (c === '\\') continue;
+    if (c !== '+') { oldT.push(L[i].slice(1)); oldI.push(i); }
+    if (c !== '-') { newT.push(L[i].slice(1)); newI.push(i); }
+  }
+  const o = hlRun(oldT, lang), n = hlRun(newT, lang);
+  if (!o || !n) return false;
+  oldI.forEach((i, k) => { if (L[i][0] === '-') res[i] = o[k]; });
+  newI.forEach((i, k) => { res[i] = n[k]; });
+  return true;
+}
+/** 파일 전체: f.lines 와 같은 길이의 배열(줄별 강조 HTML, 칠하지 않는 줄은 null). 하나라도 실패하면 null. */
+function hlFile(f, lang) {
+  const L = f.lines, res = new Array(L.length).fill(null); let from = -1;
+  for (let i = 0; i <= L.length; i++) {
+    if (i < L.length && L[i][0] !== '@') continue;
+    if (from >= 0 && !hlHunk(L, from, i, lang, res)) return null;
+    from = i + 1;
+  }
+  return res;
+}
+/** 파일을 칠할지 정한다 → { rows: 줄별 HTML 또는 null(평문), big: 크기 때문에 생략 }. 예외·검사 실패는 평문(경고 한 줄). */
+function hlPrepare(f) {
+  const lang = hlLang(f.path); if (!lang) return { rows: null, big: false };
+  if (f.lines.length > HL_MAX_LINES || f.lines.reduce((a, l) => a + l.length, 0) > HL_MAX_CHARS) return { rows: null, big: true };
+  try { const rows = hlFile(f, lang); if (!rows) hlWarn('diff highlight skipped: ' + hlFail); return { rows, big: false }; }
+  catch { hlWarn('diff highlight skipped: exception'); return { rows: null, big: false }; }
+}
+let hlWarned = false, hlFail = '';
+/** 실패 원인을 기록하고 null 을 돌려준다(경고 문구 구분용). */
+function hlBad(why) { hlFail = why; return null; }
+/** 경고는 페이지당 한 번만(「모두 펼치기」 때 파일마다 쌓이지 않게). */
+function hlWarn(msg) { if (hlWarned) return; hlWarned = true; console.warn(msg); }
+/** 파일 묶음을 처음 펼칠 때 줄을 그린다(왼쪽 두 칸 = 수정 전/후 줄 번호). 코드 글자는 강조 결과(이스케이프된 HTML)이거나 esc() 평문. */
 function dfFill(el) {
   if (!el.open || el.dataset.done) return;
   const f = diffFiles[+el.dataset.i]; if (!f) return;
   el.dataset.done = '1';
-  let o = 0, n = 0, h = '';
-  for (const l of f.lines) {
+  const { rows, big } = hlPrepare(f);
+  const code = (l, k) => rows && rows[k] != null ? esc(l[0] || ' ') + rows[k] : esc(l) || ' ';
+  let o = 0, n = 0, h = big ? '<div class="l meta">큰 파일 — 문법 강조 생략</div>' : '';
+  f.lines.forEach((l, k) => {
     const c = l[0];
     if (c === '@') { const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(l); if (m) { o = +m[1]; n = +m[2]; } h += `<div class="l hunk">${esc(l)}</div>`; }
-    else if (c === '+') h += `<div class="l add"><i></i><i>${n++}</i>${esc(l)}</div>`;
-    else if (c === '-') h += `<div class="l del"><i>${o++}</i><i></i>${esc(l)}</div>`;
+    else if (c === '+') h += `<div class="l add"><i></i><i>${n++}</i>${code(l, k)}</div>`;
+    else if (c === '-') h += `<div class="l del"><i>${o++}</i><i></i>${code(l, k)}</div>`;
     else if (c === '\\') h += `<div class="l meta">${esc(l)}</div>`;
-    else h += `<div class="l"><i>${o++}</i><i>${n++}</i>${esc(l)||' '}</div>`;
-  }
+    else h += `<div class="l"><i>${o++}</i><i>${n++}</i>${code(l, k)}</div>`;
+  });
   el.querySelector('.dfb').innerHTML = `<div class="w">${h || '<div class="l meta">표시할 줄이 없습니다(바이너리이거나 내용 변경 없음)</div>'}</div>`;
 }
 function dfAll(open) { document.querySelectorAll('#diff .df').forEach(e => { if (e.style.display !== 'none') e.open = open; }); }
