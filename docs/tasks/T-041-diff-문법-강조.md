@@ -3,7 +3,7 @@
 ```
 id: T-041
 담당: frontend-dev (frontend-dev)
-상태: 반려
+상태: 완료
 depends: []
 병렬: 가능 (T-042는 이 작업 완료 뒤 착수 — README에 2.7.4 내용을 실제 구현대로 적기 위해)
 충돌: 없음 (`build.gradle`은 이 작업만 고친다)
@@ -104,9 +104,9 @@ DB 접속: 없음
 (추가: `agent.html`의 `<script>` 본문을 추출해 `node --check` — 방법은 설명서에)
 
 ## 검증 증거
-- 일시: 2026-12-01
-- 명령: `./gradlew test bootJar` + `agent.html` 스크립트 추출 `node --check` + Node 논리 시험 28건 + Playwright TC-039 확인(8778, diff API route 고정, 라이트 1440·768·390 / 다크 1440·390) + taste lint·inspect
-- 결과: gradle test·bootJar 통과(jar에 `static/vendor/highlight/` 5개 포함), node --check 통과, 논리 시험 28/28, TC-039 ①~⑨ 확인(실패 2건은 사전 존재 1440 상단바 폭 1485), inspect 6 FAIL은 기존 화면 전반(Diff 무관, FAIL 0 미달성 — 설명서 제안 1·2), 앱 종료·8778 닫힘 확인. 스크린샷 `results/T-041/{1440,768,390,dark-1440,dark-390}.png`
+- 일시: 2026-12-01 (재작업 R1~R6)
+- 명령: `./gradlew.bat test bootJar -q` + `agent.html` 인라인 스크립트 추출 `node --check` + Node `vm` 논리 시험 45건 + Playwright 브라우저 확인(8778 하나만, 합성 데이터·route 고정, 라이트 1440·768·390 / 다크 1440·390) + taste lint·inspect
+- 결과: gradle test·bootJar 통과(exit 0), node --check 통과, 논리 시험 45/45(R1: `.tsx`·`.html`이 `language-` span으로 칠해짐, `language-` 허용 밖 class·속성은 평문 되돌림), 브라우저에서 `.tsx`(52 span)·`.html`(60 span) 칠해짐 + 악성 문자열 3종이 강조된 채 글자 그대로(img·script·svg 요소 0, `window.__x`·`__y` 미정의, 대화상자 0, 경고 0), 390·1440 넘침 없음(768은 기존 상단바 넘침 932), inspect 5 FAIL은 기존 화면 전반(Diff 무관, FAIL 0 미달성 — 설명서 제안 1·2, OI-56), 수정한 줄 lint 지적 0, 앱 종료·8778 닫힘 확인. 스크린샷 `results/T-041/{1440,768,390,dark-1440,dark-390}.png` 재촬영
 - 변경 설명서: [results/T-041-diff-문법-강조.md](./results/T-041-diff-문법-강조.md)
 
 ## 이력
@@ -114,3 +114,5 @@ DB 접속: 없음
 |---|---|---|
 | 2026-12-01 | 대기 | 발행(사용자 결정 2026-12-01). QA 확인: 예 — qa는 이슈 세션 시드(`e2e/seed/IssueSessions.java`) + diff API 응답을 Playwright `route`로 고정 diff로 바꿔 확인(07 TC-039 사전 조건). 리뷰: `typescript-reviewer` 1회(줄 나누기·이스케이프 중심) |
 | 2026-12-01 | 반려 | PM 검수(1차). **통과한 것**: PM 재실행 `./gradlew.bat test bootJar` exit 0, jar에 `static/vendor/highlight/` 5개, `agent.html` 428~1305행 스크립트 `node --check` 통과, 변경 파일 = 파일 지도(untracked `vendor/`·`results/` 포함), 지시서 검증 증거·상태 외 변경 없음, 01~07·BOARD 변경 없음, 390 스크린샷 넘침·깨짐 없음, typescript-reviewer CRITICAL·HIGH 0(vendor 바이트 일치·이스케이프 실측). inspect 6 FAIL·1440 상단바 넘침은 기존 것으로 인정(이 변경으로 생긴 FAIL 0 — T-025 선례, OI-35·OI-40·OI-56). **반려 사유**: 사용자 요구는 "IDE처럼 읽히는 색"인데 흔한 대상인 `.tsx`·`.jsx`(JSX)와 `.html`(script·style)이 hljs 하위 언어 span(`language-xml`·`language-javascript`·`language-css`) 때문에 파일 전체가 평문이 된다(리뷰 M1, 설명서 제안 4). 06 ⑥·범위 5를 PM이 고쳤다(0.24 — `language-[a-z0-9-]+` 허용). **재작업**: R1 `HL_TOKEN`의 열기 span class 패턴을 정확히 `hljs-[a-z0-9_. -]*` 또는 `language-[a-z0-9-]+`로(다시 여는 span도 인식한 값만). 완료 조건 R1 항목 확인(브라우저 + 논리 시험 — 기존 28건 유지, 악성 문자열 ⑦ 결과는 이제 평문 되돌림이 아니라 강조된 채 글자 그대로여야 함 — img·script·svg 요소 0, `window.__x` 미정의 다시 확인). R2(L1) `.dfb .hljs-title.class_` 중복 규칙 하나 제거. R3(L2) 쓰지 않는 `catch (e)` → `catch {}`. R4(L3) 경고 문구를 원인별로 구분(허용 밖 마크업 / 줄 수 불일치)하고, 페이지당 한 번만 낸다(「모두 펼치기」 때 파일마다 쌓이지 않게 — 06 ⑥ "화면 오류 없음" 유지). R5(L4) 새 주석(214행 CSS 주석, 1141행 구분선 주석 등 이번에 추가한 영어 주석) 한국어로. R6 `CLAUDE.md`에 이번에 넣은 한 줄의 "`hljs-` span 외 태그"를 "`hljs-`·`language-` span 외 태그"로(한 줄 유지). 설명서의 주요 결정 표(language-* 행)·확장자 표·그림 1 판단 노드·검증 절을 갱신하고, 스크린샷은 Diff가 바뀌므로 다시 찍는다(라이트 390·768·1440, 다크 390·1440 — `.tsx`·`.html`이 보이게). 리뷰 M2(「모두 펼치기」 강조 총량 상한 없음)는 이번 범위 밖 — OI-57. typescript-reviewer는 다시 부르지 않는다(PM 검수로 확인) |
+| 2026-12-01 | 검수 요청 | PM 검수(2차, 재작업 R1~R6) **PM 확인 통과 → qa 확인 대기**. PM 재실행 `./gradlew.bat test bootJar` exit 0, jar 안 `agent.html`이 소스와 바이트 일치(재작업 뒤 주석 수정분 포함 — 개발 측이 생략한 gradle 재실행을 PM이 대신 확인), jar에 `static/vendor/highlight/` 5개. 인라인 스크립트(428~1309행) 추출 `node --check` 통과. 코드 대조: R1 `HL_TOKEN` = `hljs-[a-z0-9_. -]*` 또는 `language-[a-z0-9-]+`(문자 집합에 `"`·`>`·공백 외 속성이 들어갈 수 없음), 다시 여는 span은 캡처값 `m[1]`만 사용 / R2 `.hljs-title.class_` 규칙 1개 / R3 이번 추가분 `catch {}`(나머지 `catch (e)`는 기존 코드) / R4 `hlBad`(unexpected markup·unbalanced span·line count mismatch)·`exception`, `hlWarn` 페이지당 1회 / R5 새 주석 한국어 / R6 CLAUDE.md 한 줄 "`hljs-`·`language-` span 외 태그". 바뀐 함수 모두 50줄 이하. 지시서는 검증 증거·상태만 변경, 01~07·BOARD·proposals 개발 측 변경 없음, `git status`(untracked 포함) = 파일 지도. 설명서 그림 1 판단 노드·주요 결정·확장자 표·재작업 이력 갱신 확인. 390 스크린샷: `.tsx`(JSX)·`.html`(script·style) 칠해짐, 화면 넘침 없음(코드 줄은 의도된 가로 스크롤). inspect 5 FAIL·768 상단바 넘침은 기존 것으로 인정(1차와 같음, OI-56·OI-40/41). 다음: qa TC-039 확인 |
+| 2026-12-01 | 완료 | qa 판정(PM). [qa 보고서](./results/T-041-diff-문법-강조-qa.md) QA FAIL(변경 오류 0, 회귀 1, 기존 결함 1)을 PM이 가름: `report.json` task 7통과·2실패, core 12통과·1실패로 보고서 표·`## 검증` 마지막 줄과 일치. **TC-039** ①~⑧·⑨ 390(라이트·다크) 통과 — Diff 색·배경 유지·같은 노드 테마 전환·JSX/script/style·평문 되돌림·2,001줄 생략·악성 문자열 비실행·지연 그리기. ⑨ 1440 페이지 폭 1442는 `#diff` 안 넘침 0이고 Diff를 열지 않은 화면도 1442라 **기존 결함(OI-56)** — 07 0.51에서 ⑨ 기대를 Diff 블록 단위로 좁힘. **TC-024 390 홈 404**(qa 분류 회귀)는 원인을 PM이 확인: 홈 연동 이상 callout에 들어간 `NoMessengerAdapter` 상태 문구의 끊을 곳 없는 긴 낱말(T-013 2.5.0 `3b3ee4c`) + callout 줄바꿈 없음. qa 기준 기록(11-30 11:14)이 T-013 이전이라 회귀로 잡혔을 뿐, T-041은 `home.html`·`ui.*`를 바꾸지 않았다 → T-041 판정과 무관한 기존 결함, **OI-58** 등록(지시서는 사용자가 정한 뒤). qa 제안 ③ Pretendard vendoring → OI-56에 합침, ④ 시드 명령 → 04 0.24 §8 |
