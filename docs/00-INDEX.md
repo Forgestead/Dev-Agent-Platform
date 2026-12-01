@@ -1,7 +1,7 @@
 # Dev Agent — 개발 문서
 
 > 개인 개발 서버 한 대에서 도는 에이전트 운용 플랫폼(GitHub 이슈 수정 에이전트 · 리서치 · 루틴 · 알림)으로의 전환(2.0) 문서 세트
-> 버전 2.32 · 2026-12-01 · 상태: Draft · 작성자: PM 에이전트
+> 버전 2.33 · 2026-12-01 · 상태: Draft · 작성자: PM 에이전트
 
 이 문서 세트는 **1.12.0 → 2.0 전환에 필요한 범위만** 다룬다. 현재 기능의 상세 설명은 저장소 루트의 `README.md`, 작업 규칙과 함정은 `CLAUDE.md`가 기준이다. 전환이 끝난 단계부터 이 문서가 기준이 된다.
 
@@ -146,6 +146,7 @@
 | OI-56 | (2026-12-01 T-041 설명서 제안 1, 기존 문제 — 기록, 지시서 발행 금지) **1440px에서도 상단바가 페이지를 가로로 넘친다**: Pretendard CDN을 받지 못하는 환경(외부망 없는 서버 포함)에서 폰트가 대체되면 상단바(`.right`·`.notice-wrap`)가 약 45px 넘친다(`scrollWidth` 1485). CDN을 받아도 2px(1442). Diff 펼침 전후 폭이 같아 T-041과 무관. OI-40(768px)과 같은 계열이고, 외부 폰트 의존 자체도 06 ⑤(외부망 없이 동작)의 취지와 어긋난다. 선택지: ① 작은 frontend-dev 지시서(상단바 폭 보정 + 폰트 대체 시 크기 맞춤 또는 폰트 vendoring) ② SPA 전환(T-014) 때 OI-35·OI-40과 함께 ③ 그대로 둔다. **qa 실측 추가(2026-12-01 T-041 qa)**: CDN을 받은 상태에서 Diff를 열지 않은 에이전트 화면(로그 탭)도 1440에서 1442, 홈은 1449(상단바 오른쪽 아이콘 버튼). 07 TC-039 ⑨의 1440 페이지 폭 단언은 이 OI가 해결될 때까지 기록만 한다. 함께 정할 것: Pretendard를 `static/vendor/`로 들일지(모든 화면이 `cdn.jsdelivr.net`을 부름 — qa 제안 ③) | `ui.css` 상단바, Pretendard `<link>`, [T-041 설명서](./tasks/results/T-041-diff-문법-강조.md) 「제안」 1, [T-041 qa 보고서](./tasks/results/T-041-diff-문법-강조-qa.md) 「실패」 2행·「제안」 | 사용자가 정할 때 | 미결 |
 | OI-57 | (2026-12-01 T-041 typescript-reviewer M2 — 기록, 지시서 발행 금지) **Diff 「모두 펼치기」 때 문법 강조 총량에 상한이 없다**: 파일당 문턱(2,000줄·200,000자)만 있어, 문턱 바로 아래 파일 수십 개를 한 번에 펼치면 화면이 수 초 멈출 수 있다. 06 ④ 위반은 아니다(관찰). 선택지: ① 「모두 펼치기」 누적 강조 줄 수 상한(상수) — 넘는 파일은 평문 + 표시 ② 펼친 파일을 차례로(프레임마다 하나씩) 칠한다 ③ 그대로 둔다(실사용 diff에서 드묾) | `static/agent.html` `dfAll`·`hlPrepare`, 06 §3.3 「Diff 문법 강조」 ④ | 사용자가 정할 때(실사용에서 멈춤이 보이면) | 미결 |
 | OI-58 | (2026-12-01 T-041 qa 핵심 묶음에서 발견 — T-041 무관 기존 결함, 기록, 지시서 발행 금지) **390px 홈이 가로로 넘친다(`scrollWidth` 404, 07 TC-024 실패)**: 홈 「주의할 것」의 연동 이상 알림 줄(`home.html` 141행 `badPorts` callout) 오른쪽 「연동 확인」 링크가 화면 밖으로 밀린다. 원인(PM 확인): 메신저 없음 어댑터의 상태 요약 문구 「메신저 미연결 — 알림·확인은 화면에서만. PLATFORM_MESSENGER=telegram 과 TELEGRAM_BOT_TOKEN·TELEGRAM_CHAT_ID 를 넣으면 연결」(`messenger/none/NoMessengerAdapter.health`, T-013 2.5.0 `3b3ee4c`에서 추가)에 끊을 곳 없는 긴 낱말이 있고, callout이 줄바꿈(`overflow-wrap`)을 하지 않는다. qa 기준 기록(11-30 11:14)은 T-013 이전이라 통과했다. `home.html`·`ui.css`는 그 뒤 바뀌지 않았고 T-041은 `agent.html`·`vendor/`만 바꿨다. 메신저를 설정하지 않은 설치(기본값)는 휴대폰에서 홈을 열면 항상 보인다. 선택지: ① 작은 frontend-dev 지시서 — callout 글에 `overflow-wrap:anywhere`(또는 `min-width:0`)와 링크 줄바꿈 허용(patch) ② 문구를 짧게(백엔드, 설정 키 안내는 Doctor에만) ③ ①+② ④ OI-40·56과 묶어 상단바·좁은 화면 정리 때 함께 | `static/home.html` 141행, `ui.css` `.callout`, `messenger/none/NoMessengerAdapter`, [T-041 qa 보고서](./tasks/results/T-041-diff-문법-강조-qa.md) 「실패」 1행 | 사용자가 정할 때 | 미결 |
+| OI-59 | (2026-12-01 T-042 설명서 제안 — 범위 밖, 기록, 지시서 발행 금지) **CLAUDE.md에 GitLab 시절 표기가 남아 있다**: 11행 이슈 에이전트 줄 「Draft MR(→develop)」, 88행 브랜치 컨벤션 「일반은 develop 기준→develop MR, hotfix 는 main 기준」. README(T-042)는 「저장소 기본 브랜치에서 분기해 기본 브랜치로 Draft PR(hotfix 도 같음)」로 적혀 있어 서로 다르다. CLAUDE.md는 에이전트 세션(플랫폼 관리 포함)이 읽는 규칙이라 틀린 컨벤션이 작업에 섞일 수 있다. 선택지: ① 2.7.4 커밋 전에 메인 세션이 두 줄을 README 기준으로 고침(코드 확인: `issue.convention`·`GitHubClient`) ② 다음 문서 정리 때 | `CLAUDE.md` 11·88행, `README.md` 「브랜치·커밋 컨벤션」 | 사용자가 정할 때 | 미결 |
 
 ---
 
@@ -206,4 +207,5 @@
 | 2026-12-01 | 2.30 | 사용자 결정(Diff 문법 강조 — highlight.js vendoring, VS Code Dark+/Light+, 2.7.4)·사용자 요청(README 갱신): 06 0.23 §3.3 「Diff 문법 강조」, 07 0.49 TC-039. T-041(frontend-dev, QA 확인 예)·T-042(backend-dev, README, T-041 뒤) 발행 |
 | 2026-12-01 | 2.31 | T-041 1차 검수 반려(R1~R6): 06 0.24 ⑥ 하위 언어 span(`language-[a-z0-9-]+`) 허용, 07 0.50 TC-039 fixture에 `.tsx`·`.html` 추가. OI-56(1440 상단바 넘침·외부 폰트), OI-57(「모두 펼치기」 강조 총량 상한) 등록 |
 | 2026-12-01 | 2.32 | T-041 qa 판정 — 완료(TC-039 통과, 07 0.51 ⑨ 기대를 Diff 블록 단위로 좁힘). qa FAIL 2건은 T-041 무관: 1440 페이지 폭 2px → OI-56 보강(실측·Pretendard vendoring 질문), TC-024 390px 홈 404px → OI-58 등록(T-013 연동 문구 + callout 줄바꿈 없음). 04 0.24 §8 세션 시드 실행 명령 |
+| 2026-12-01 | 2.33 | T-042 PM 검수 반려(R1: README 358행 MR 잔재 한 곳). 설명서 제안 → OI-59 등록(CLAUDE.md MR·develop 표기 잔재) |
 
