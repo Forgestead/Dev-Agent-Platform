@@ -3,7 +3,7 @@
 ```
 id: T-041
 담당: frontend-dev (frontend-dev)
-상태: 대기
+상태: 반려
 depends: []
 병렬: 가능 (T-042는 이 작업 완료 뒤 착수 — README에 2.7.4 내용을 실제 구현대로 적기 위해)
 충돌: 없음 (`build.gradle`은 이 작업만 고친다)
@@ -68,7 +68,7 @@ DB 접속: 없음
    테마 전환 때 다시 그리지 않고 CSS 변수만으로 색이 바뀌어야 한다(다른 탭에서 테마를 바꿔도 `storage` 이벤트로 맞춰지는 기존 동작 그대로).
 5. **보안(필수)**: 서버가 준 diff 글은 신뢰하지 않는다.
    - 강조는 반드시 `hljs.highlight(code, { language, ignoreIllegals: true }).value`만 쓴다(이 결과는 텍스트를 이스케이프한 HTML). `innerHTML`로 원문을 넣는 다른 경로를 만들지 않는다.
-   - 줄 나누기 단계는 결과 HTML에서 **정확히 `<span class="hljs-…">`(class 값은 `[a-z0-9_. -]` 만)과 `</span>`만** 태그로 인식한다. 그 밖의 `<`가 하나라도 나오거나 열고 닫기 짝이 맞지 않으면 그 파일 전체를 평문(`esc`) 경로로 되돌린다. 다시 여는 span의 class는 인식한 값만 쓴다(원문에서 복사한 속성을 그대로 붙이지 않는다).
+   - 줄 나누기 단계는 결과 HTML에서 **정확히 `<span class="hljs-…">`(class 값은 `[a-z0-9_. -]` 만), `<span class="language-…">`(class 값은 `language-` 뒤 `[a-z0-9-]+` 만 — hljs 하위 언어 출력: JSX, HTML 속 script·style. 06 0.24 ⑥, 2026-12-01 검수에서 추가)과 `</span>`만** 태그로 인식한다. 그 밖의 `<`가 하나라도 나오거나 열고 닫기 짝이 맞지 않으면 그 파일 전체를 평문(`esc`) 경로로 되돌린다. 다시 여는 span의 class는 인식한 값만 쓴다(원문에서 복사한 속성을 그대로 붙이지 않는다).
    - 강조 실패(예외)·라이브러리 미로딩(`window.hljs` 없음)은 평문으로 그리고 콘솔 오류를 내지 않는다(`console.warn` 한 줄 이하).
    - 파일 경로(`f.path`)·`summary` 표시는 지금처럼 `esc`.
 6. **성능**: 펼칠 때만 칠한다(`dfFill` 지연 그리기 유지 — 접힌 파일은 강조 계산 0). 한 파일의 `lines`가 **2,000줄을 넘거나** 강조 입력 글자 수가 **200,000자를 넘으면** 평문(문턱값은 상수로). 평문으로 그린 경우 파일 머리나 첫 줄에 「큰 파일 — 문법 강조 생략」 같은 작은 표시를 둔다(문구 구현 결정).
@@ -84,6 +84,7 @@ DB 접속: 없음
 
 ## 완료 조건
 - [ ] `TC-039` ①~⑨를 설명서에서 직접 확인한 결과(헤드리스 스크립트나 수동, 방법 구현 결정)가 있다. qa 확인은 PM이 따로 부른다
+- [ ] (재작업 R1) JSX가 든 `.tsx`·`.jsx`와 `<script>`·`<style>`이 든 `.html`이 평문으로 떨어지지 않고 칠해진다(브라우저 확인 + 논리 시험). `language-` 뒤에 `[a-z0-9-]` 밖 문자·추가 속성이 붙은 span은 여전히 평문 되돌림(논리 시험)
 - [ ] `node --check`로 `agent.html` 안 스크립트(추출본)와 수정한 `ui.js`(고쳤다면) 문법 통과
 - [ ] 강조 결과 줄 나누기에서 span 외 태그·짝 불일치 시 평문으로 되돌리는 경로가 있고, 악성 문자열(`<img src=x onerror=alert(1)>`, `</span><script>`, `"><svg onload=…>`)이 든 줄이 글자 그대로 보이고 실행되지 않음을 확인한 기록
 - [ ] vendor 폴더에 `LICENSE`(BSD-3-Clause 원문)·버전·SHA-256 기록, 외부 주소 호출 0(설명서에 `agent.html`의 새 `<script src>`가 `/vendor/` 상대 경로뿐임을 명시)
@@ -103,9 +104,13 @@ DB 접속: 없음
 (추가: `agent.html`의 `<script>` 본문을 추출해 `node --check` — 방법은 설명서에)
 
 ## 검증 증거
-(개발 에이전트가 작성)
+- 일시: 2026-12-01
+- 명령: `./gradlew test bootJar` + `agent.html` 스크립트 추출 `node --check` + Node 논리 시험 28건 + Playwright TC-039 확인(8778, diff API route 고정, 라이트 1440·768·390 / 다크 1440·390) + taste lint·inspect
+- 결과: gradle test·bootJar 통과(jar에 `static/vendor/highlight/` 5개 포함), node --check 통과, 논리 시험 28/28, TC-039 ①~⑨ 확인(실패 2건은 사전 존재 1440 상단바 폭 1485), inspect 6 FAIL은 기존 화면 전반(Diff 무관, FAIL 0 미달성 — 설명서 제안 1·2), 앱 종료·8778 닫힘 확인. 스크린샷 `results/T-041/{1440,768,390,dark-1440,dark-390}.png`
+- 변경 설명서: [results/T-041-diff-문법-강조.md](./results/T-041-diff-문법-강조.md)
 
 ## 이력
 | 일자 | 상태 | 내용 |
 |---|---|---|
 | 2026-12-01 | 대기 | 발행(사용자 결정 2026-12-01). QA 확인: 예 — qa는 이슈 세션 시드(`e2e/seed/IssueSessions.java`) + diff API 응답을 Playwright `route`로 고정 diff로 바꿔 확인(07 TC-039 사전 조건). 리뷰: `typescript-reviewer` 1회(줄 나누기·이스케이프 중심) |
+| 2026-12-01 | 반려 | PM 검수(1차). **통과한 것**: PM 재실행 `./gradlew.bat test bootJar` exit 0, jar에 `static/vendor/highlight/` 5개, `agent.html` 428~1305행 스크립트 `node --check` 통과, 변경 파일 = 파일 지도(untracked `vendor/`·`results/` 포함), 지시서 검증 증거·상태 외 변경 없음, 01~07·BOARD 변경 없음, 390 스크린샷 넘침·깨짐 없음, typescript-reviewer CRITICAL·HIGH 0(vendor 바이트 일치·이스케이프 실측). inspect 6 FAIL·1440 상단바 넘침은 기존 것으로 인정(이 변경으로 생긴 FAIL 0 — T-025 선례, OI-35·OI-40·OI-56). **반려 사유**: 사용자 요구는 "IDE처럼 읽히는 색"인데 흔한 대상인 `.tsx`·`.jsx`(JSX)와 `.html`(script·style)이 hljs 하위 언어 span(`language-xml`·`language-javascript`·`language-css`) 때문에 파일 전체가 평문이 된다(리뷰 M1, 설명서 제안 4). 06 ⑥·범위 5를 PM이 고쳤다(0.24 — `language-[a-z0-9-]+` 허용). **재작업**: R1 `HL_TOKEN`의 열기 span class 패턴을 정확히 `hljs-[a-z0-9_. -]*` 또는 `language-[a-z0-9-]+`로(다시 여는 span도 인식한 값만). 완료 조건 R1 항목 확인(브라우저 + 논리 시험 — 기존 28건 유지, 악성 문자열 ⑦ 결과는 이제 평문 되돌림이 아니라 강조된 채 글자 그대로여야 함 — img·script·svg 요소 0, `window.__x` 미정의 다시 확인). R2(L1) `.dfb .hljs-title.class_` 중복 규칙 하나 제거. R3(L2) 쓰지 않는 `catch (e)` → `catch {}`. R4(L3) 경고 문구를 원인별로 구분(허용 밖 마크업 / 줄 수 불일치)하고, 페이지당 한 번만 낸다(「모두 펼치기」 때 파일마다 쌓이지 않게 — 06 ⑥ "화면 오류 없음" 유지). R5(L4) 새 주석(214행 CSS 주석, 1141행 구분선 주석 등 이번에 추가한 영어 주석) 한국어로. R6 `CLAUDE.md`에 이번에 넣은 한 줄의 "`hljs-` span 외 태그"를 "`hljs-`·`language-` span 외 태그"로(한 줄 유지). 설명서의 주요 결정 표(language-* 행)·확장자 표·그림 1 판단 노드·검증 절을 갱신하고, 스크린샷은 Diff가 바뀌므로 다시 찍는다(라이트 390·768·1440, 다크 390·1440 — `.tsx`·`.html`이 보이게). 리뷰 M2(「모두 펼치기」 강조 총량 상한 없음)는 이번 범위 밖 — OI-57. typescript-reviewer는 다시 부르지 않는다(PM 검수로 확인) |
