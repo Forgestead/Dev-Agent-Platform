@@ -1,6 +1,7 @@
 package io.github.lib0823.devagent.issue;
 
 import io.github.lib0823.devagent.config.IssueProperties;
+import io.github.lib0823.devagent.platform.Os;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -45,12 +46,12 @@ class VerifyServiceTest {
         assertNull(v.buildCommand(wt, "grp/repo"));
         Files.writeString(wt.resolve("pom.xml"), "<project/>");
         List<String> mvn = v.buildCommand(wt, "grp/repo");
-        assertTrue(mvn.get(2).endsWith("mvn") || mvn.get(2).endsWith("mvn.cmd"), mvn.toString());
+        assertTrue(mvn.stream().anyMatch(x -> x.endsWith("mvn") || x.endsWith("mvn.cmd")), mvn.toString());   // Windows 는 cmd /c 가 앞에 붙는다
         assertTrue(mvn.contains("-o") && mvn.contains("compile"), mvn.toString());
 
         VerifyService c = svc("grp/other=echo x; repo=gradlew.bat test ;grp/repo=npm run lint");
         assertEquals("npm run lint", c.configuredCommand("grp/repo"));          // 정확 일치가 끝부분 일치(repo=)보다 우선
-        assertEquals(List.of("cmd", "/c", "npm run lint"), c.buildCommand(wt, "GRP/REPO"));
+        assertEquals(Os.shellLine("npm run lint"), c.buildCommand(wt, "GRP/REPO"));   // Windows: cmd /c, 그 외: sh -c
         assertEquals("gradlew.bat test", svc("repo=gradlew.bat test").configuredCommand("grp/repo"));   // 끝부분 일치
         assertNull(svc("x/y=cmd").configuredCommand("grp/repo"));
     }
