@@ -125,6 +125,21 @@ public class AdminController {
         return Map.of("result", issueAgent.addProject(path));
     }
 
+    /**
+     * 토큰의 내 GitHub 저장소 목록(화면 「GitHub에서 고르기」가 창을 열 때만 부른다). 실패해도 HTTP 200 에 ok=false + reason.
+     * refresh=true 면 60초 캐시를 무시한다.
+     */
+    @GetMapping("/api/issues-repos")
+    public Map<String, Object> issuesRepos(@RequestParam(defaultValue = "false") boolean refresh) {
+        return issueAgent.repoList(refresh);
+    }
+
+    /** 대상 프로젝트를 보낸 묶음(path 여러 개, 0개 허용)으로 한 번에 저장. 새 저장소만 GitHub 확인, 실패는 rejected. */
+    @PostMapping("/api/issues-projects/set")
+    public Map<String, Object> issuesProjectsSet(@RequestParam(name = "path", required = false) List<String> paths) {
+        return issueAgent.setProjects(paths);
+    }
+
     /** 대상 프로젝트 삭제. 진행 중 세션은 유지된다. */
     @PostMapping("/api/issues-projects/remove")
     public Map<String, Object> issuesProjectRemove(@RequestParam String path) {
@@ -141,10 +156,22 @@ public class AdminController {
         return Map.of("result", issueAgent.injectReply(text, sessionId, note));
     }
 
-    /** 대상 프로젝트의 열린 이슈(최근 갱신 순 50건) + 에이전트 세션 상태. 에이전트 화면 "이슈 목록" 창이 열 때만 부른다. */
+    /**
+     * 대상 프로젝트 또는 내 소유 저장소의 열린 이슈(최근 갱신 순 50건) + 에이전트 세션 상태(2.4.0). 에이전트 화면 "이슈 목록" 창이
+     * 열 때·저장소를 고를 때만 부른다. 다른 사람·조직 저장소는 조회하지 않는다.
+     */
     @GetMapping("/api/issues-list")
     public Map<String, Object> issuesList(@RequestParam String project) {
         return issueAgent.openIssueList(project);
+    }
+
+    /**
+     * 이슈 목록의 시작·다시 시작(2.4.0). 검사를 모두 통과한 뒤에만 대상 프로젝트에 추가하고 시작한다. 상태를 바꾸는 요청이라
+     * Origin 확인은 AccessControlFilter 가 일괄로 한다.
+     */
+    @PostMapping("/api/issues-start")
+    public Map<String, Object> issuesStart(@RequestParam String project, @RequestParam long number) {
+        return issueAgent.startIssue(project, number);
     }
 
     /**

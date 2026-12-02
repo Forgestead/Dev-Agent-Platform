@@ -130,13 +130,20 @@ public class Doctor {
     }
 
     private Map<String, Object> messengerCheck() {
-        PortHealth h = messenger.health();
+        return messengerCheck(messenger.health());
+    }
+
+    /** 어댑터가 details 에 {@code fix} 를 주면 그 문구가 고치는 방법이다(어댑터 클래스를 참조하지 않고 포트 details 만 본다). */
+    static Map<String, Object> messengerCheck(PortHealth h) {
         if ("none".equals(h.provider())) {
             return check("messenger", "메신저", "warn", "연결 안 함 — 화면에서만 확인·알림",
-                    "메신저 어댑터(MessengerPort 구현)를 추가하고 .env 의 PLATFORM_MESSENGER 에 그 이름을 넣으면 이슈·질문 명령과 자기방 알림을 쓸 수 있습니다.");
+                    ".env 의 PLATFORM_MESSENGER=telegram 과 TELEGRAM_BOT_TOKEN·TELEGRAM_CHAT_ID 를 넣고 재시작하면 이슈·질문 명령과 자기방 알림을 쓸 수 있습니다.");
         }
         String st = PortHealth.OK.equals(h.status()) ? "ok" : PortHealth.DOWN.equals(h.status()) ? "fail" : "warn";
-        return check("messenger", "메신저(" + h.provider() + ")", st, h.summary(), "ok".equals(st) ? null : "메신저 계정·주소 설정과 네트워크를 확인하세요.");
+        Object fix = h.details().get("fix");
+        String hint = "ok".equals(st) ? null
+                : fix instanceof String s && !s.isBlank() ? s : "메신저 계정·주소 설정과 네트워크를 확인하세요.";
+        return check("messenger", "메신저(" + h.provider() + ")", st, h.summary(), hint);
     }
 
     private Map<String, Object> githubCheck() {

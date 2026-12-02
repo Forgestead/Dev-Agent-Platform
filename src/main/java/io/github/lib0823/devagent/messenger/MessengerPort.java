@@ -3,6 +3,7 @@ package io.github.lib0823.devagent.messenger;
 import io.github.lib0823.devagent.platform.PortHealth;
 
 import java.time.Duration;
+import java.util.List;
 
 /**
  * 메신저 아웃바운드 포트(헥사고날). 코어(명령 라우터·에이전트 알림)는 이 인터페이스만 알고,
@@ -57,4 +58,26 @@ public interface MessengerPort {
 
     /** 자기 대화로 텍스트 전송(대상을 고르는 인자 없음). 정책 검사는 필요 없다 — 보낼 곳이 자기 대화뿐이다. */
     void sendSelf(String text);
+
+    // ---------------------------------------------------------------- 선택지(버튼) 규약 — 02 §2.3. 모두 기본 구현이 있어 버튼을 못 그리는 구현체는 고칠 것이 없다.
+
+    /** 버튼을 그릴 수 있는가(기본 false). false 면 코어는 선택지를 만들지도 등록하지도 않고 글만 보낸다. */
+    default boolean supportsChoices() {
+        return false;
+    }
+
+    /** 글 + 버튼 줄들(한 줄 = 안쪽 목록)로 전송. 기본은 버튼 없이 글만. */
+    default void sendSelf(String text, List<List<Choice>> rows) {
+        sendSelf(text);
+    }
+
+    /** "이 글에 답장으로 글을 받아 달라"는 요청 전송. 답장은 {@link IncomingMessage#choiceId()} = {@code inputId} 로 돌아온다. 기본은 글만.
+     * 어댑터는 {@code /} 로 시작하는 답장을 입력으로 넘기지 않는다 — 자기 명령 변환을 적용하고 {@code choiceId} 를 붙이지 않는다. */
+    default void promptSelf(String text, String inputId) {
+        sendSelf(text);
+    }
+
+    /** 그 글(메시지 id)의 버튼 줄을 지운다. 기본은 아무 일도 하지 않는다. */
+    default void clearChoices(String messageId) {
+    }
 }

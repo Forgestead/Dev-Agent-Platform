@@ -1,7 +1,7 @@
 # 02. 아키텍처 설계서
 
 > Dev Agent — 개인 개발 서버용 에이전트 운용 플랫폼으로의 전환(2.0)
-> 버전 0.12 · 2026-11-26 · 상태: Draft
+> 버전 0.17 · 2026-11-30 · 상태: Draft
 > 선행 문서: [01. 요구사항 정의서](./01-requirements.md)
 
 현재 구조의 상세는 `CLAUDE.md`·`README.md`가 기준이다. 이 문서는 **목표 구조와 바뀌는 부분의 결정**만 적는다.
@@ -81,6 +81,14 @@ flowchart LR
 - 하지 않는 것: 방 목록, 다른 방 메시지 읽기·저장, 그룹 전송(관련 안전 정책 `bot.safety`도 함께 사라진다).
 - 구현체: `none`(기본, 수신 없음·전송 버림), `telegram`(Phase 4).
 - **포트 메서드**(T-007 확정 — 어댑터가 구현할 규약): `provider()`, `health()`(호출 없이 즉시), `selfId()`, `connect()`, `reset()`, `receiveSelf(String cursor, Duration timeout)` → `SelfInbox`(계약은 §3.1, 차단형 허용), `sendSelf(String text)`(대상 인자 없음 — 자기 대화로만 보낸다, 정책 검사 없음). **자기가 보낸 글과 허용하지 않은 대화의 글은 어댑터가 걸러** 돌려주지 않는다(커서는 전진). 제거된 것: `rooms()`·`latest(Room,int)`·`after(Room,String,int)`·`send(RoomKind,String,String)`, 모델 `Room`·`RoomKind`·`SendBlockedException`. `IncomingMessage`는 `SelfMessage`가 쓰므로 남는다.
+- **선택지(버튼) 규약**(2.7.0, T-036 — 06 §4.2 「메신저 선택 버튼」): 포트에 **기본 구현이 있는(default) 메서드**를 더해 버튼을 못 그리는 구현체(`none`, 앞으로의 다른 메신저)는 고칠 것이 없게 한다.
+  - `supportsChoices()` — 기본 `false`. 코어는 `false`면 선택지를 만들지도 등록하지도 않는다(글은 그대로).
+  - `sendSelf(String text, List<List<Choice>> rows)` — 기본은 `sendSelf(text)`. `Choice(String id, String label)`는 메신저 중립 레코드(코어 `messenger/`)이고 `id`는 코어가 만든 불투명 문자열이다.
+  - `promptSelf(String text, String inputId)` — "이 글에 답장으로 글을 받아 달라". 기본은 `sendSelf(text)`.
+  - `clearChoices(String messageId)` — 그 글의 버튼 줄을 지운다. 기본은 아무 일도 하지 않는다.
+  - 수신: `IncomingMessage`에 `choiceId`(없으면 `null`)를 더한다. 버튼 눌림이면 `choiceId` = 버튼 id, `id` = 버튼이 달린 글의 id, `body` = 빈 글. 답장 입력이면 `choiceId` = 입력 id, `body` = 답장 글. 예전 생성자(6개 인자)는 `choiceId = null`로 남긴다. 커서는 글과 똑같이 전진한다(`cursorAfter`).
+  - **뜻은 코어가, 그리기는 어댑터가**: 버튼 목록(대상 프로젝트·열린 이슈·대기 세션 답변)은 코어가 만들고 id ↔ 동작 대응은 코어의 `ChoiceRegistry`(메모리, 수명·개수 상한·한 번만 쓰기)에 둔다. 어댑터는 id를 메신저의 버튼 데이터에 그대로 싣고(Telegram `callback_data`), 눌림·답장을 id로 돌려줄 뿐 프로젝트·이슈 목록을 스스로 조회하지 않는다. 그래서 어댑터는 코어(`issue/`·`research/`)를 모르고, 코어는 어댑터 클래스를 모른다 — 포트-어댑터 원칙(§1) 유지. 어댑터가 따로 기억하는 것은 "답장 입력 요청 글 id → 입력 id"(답장 연결용, 개수·시간 상한) 하나뿐이다.
+  - 결정 근거: ① 어댑터가 알림 본문의 `repo#n`을 읽어 버튼을 만드는 안은 문구가 바뀌면 깨지고 대기 세대를 알 수 없어 지난 결과를 승인할 수 있다(T-006 규칙 위반) ② 버튼 데이터에 명령문을 싣는 안은 64바이트를 넘고 세대를 실을 수 없다 ③ 코어 등록부면 만료·지난 버튼·두 번 누름을 코어가 한곳에서 판정한다. 대가: 재시작하면 버튼이 모두 만료된다(06 §4.2 규칙 2).
 - `messenger` 패키지는 `gitlab`·`research`를 참조하지 않는다(T-007).
 
 #### 명령 라우터·수신 루프 (신규, `command/` — Phase 2)
@@ -93,7 +101,7 @@ flowchart LR
 - 의존: `GitHubClient`(REST), `GitRunner`(git 자체 — 인증 헤더만 바뀜).
 
 #### 설치 점검 (`ops/Doctor`)
-- Phase 1: Linux 항목(Claude CLI, git, DB)과 고치는 방법. Phase 3: GitHub 토큰·권한. Phase 4: Telegram 연결.
+- Phase 1: Linux 항목(Claude CLI, git, DB)과 고치는 방법. Phase 3: GitHub 토큰·권한. Phase 4: Telegram 연결 — 메신저 항목은 지금처럼 `MessengerService.health()`만 읽고(외부 호출 없음, 어댑터 클래스 참조 없음), 어댑터가 details의 `fix`에 고치는 방법을 주면 그 문구를 쓴다. Telegram은 허용 대화 미설정·숫자 아님일 때 페어링 코드와, 그 코드를 보낸 1:1 대화의 id 후보를 여기로 준다(T-013, 11-30 검수 M-1). 수신 커서는 `<봇 id>:<offset>`이고 봇 id가 바뀌면(토큰 교체) 쌓인 update를 처리하지 않는다.
 
 ## 3. 핵심 흐름
 
@@ -137,6 +145,7 @@ sequenceDiagram
 - **커서는 코어가 저장한다**(`bot_setting`의 키 `messenger_cursor.<provider>` — 구현체별 하나). 어댑터는 "커서 뒤의 새 메시지(글마다 그 글 뒤의 커서 `cursorAfter`)와 다음 커서"만 돌려준다. 코어는 글마다 **처리 직전에** 커서를 저장한다(글 단위 최대 한 번) — 재시작 뒤 같은 명령이 두 번 돌지 않고, 묶음 중간에 죽어도 남은 글은 다음 수신에서 다시 온다(FR-203). 포트 계약: `MessengerPort.receiveSelf(String cursor, Duration timeout)` → `SelfInbox(List<SelfMessage> messages, String nextCursor)`, `SelfMessage(IncomingMessage message, String cursorAfter)`. 실패는 RuntimeException이며 **예외 메시지에 자격증명·URL을 넣지 않는다**(수신 루프는 예외 클래스 이름만 기록).
 - **확인 대기 세대**: 세션이 대기 상태에 들어갈 때마다 세대(메모리 카운터)가 오른다. 답변은 접수 때의 세대를 붙잡고, 처리 시점의 세대와 다르면(그 사이 앞 답변 처리로 새 결과가 나옴) 적용하지 않고 다시 답해 달라고 안내한다. 메신저·대시보드 입력 모두 같은 규칙. 재기동하면 세대는 0부터 다시 센다.
 - 수신 루프는 `SmartLifecycle`로 컨텍스트가 다 뜬 뒤 시작하고 이슈 워커보다 먼저 멈춘다. 어떤 예외(Error 포함)에도 백오프(2~60초)로 재시도하고, 그래도 스레드가 끝나면 알림함(시스템)과 메신저 연동 카드(`receiver` 상태)에 드러난다. `none` 구현체면 시작하지 않는다.
+- **버튼 눌림**(2.7.0): 수신 루프는 `choiceId`가 있는 글을 라우터의 선택지 처리로 넘긴다. 라우터는 `ChoiceRegistry`에서 동작을 찾아 실행하고(모름·만료·이미 씀·지난 대기면 안내 글 + `clearChoices`), 확인 대기 답변은 `IssueAgentService`의 세션 지정 답변(버튼을 만든 때의 상태·세대를 붙여 기존 `handleReply`로)을 부른다 — 새 처리 경로를 만들지 않는다. Telegram 어댑터는 `getUpdates`의 `allowed_updates`에 `callback_query`를 더하고, 허용 대화·보낸 사람 검사를 글과 똑같이 한 뒤 즉시 `answerCallbackQuery`(글자 없음)로 응답한다.
 - **자기 글 제외는 어댑터 책임**이다. Telegram은 봇이 보낸 글이 수신 목록에 오지 않으므로 접두어 제외 로직(`CollectService.isBotGenerated`, `ChatMessageMapper.selectSelfAfter`의 접두어 조건)이 필요 없다. 접두어(`[이슈]` 등)는 사람이 읽기 위한 표시로만 남긴다.
 - **`@AI` 키워드는 없앤다**(`bot.mention.command-keyword`). 자기 대화는 봇 전용이라 호출 표시가 필요 없다.
 - `issue_session.wait_after_seq`는 없앤다. 답변은 도착한 순간 대기 중인 세션에 전달한다(대시보드 입력과 같은 진입점).
@@ -266,6 +275,7 @@ sequenceDiagram
 - 결정: **①**. 1인용이고 대상 저장소 몇 개만 다룬다. 저장소를 골라 권한(Contents·Issues·Pull requests 읽기/쓰기, Metadata 읽기)만 줄 수 있다. GitHub App은 설치·키 관리·토큰 갱신 구현이 필요해 1인용에는 과하다.
 - 결과: 토큰 만료 시 사용자가 다시 발급해 `.env`를 고친다(Doctor가 알린다). 조직 저장소는 조직 정책에 따라 fine-grained PAT가 막힐 수 있다(OI-09).
 - 확정(2026-11-25, 사용자, OI-09 ①): fine-grained PAT, **저장소 선택은 대상 저장소만**(전체 저장소 아님). 권한은 Contents·Issues·Pull requests 읽기/쓰기 + Metadata 읽기. 만료는 90일 안팎 — 만료가 다가오면 Doctor가 알린다(T-010). **조직 저장소는 대상이 아니다**(개인 계정 저장소만). 토큰 값은 서버 `.env`(`GITHUB_TOKEN`)에만 두고 저장소·문서·로그에 쓰지 않는다. 대상 저장소를 늘리면 토큰의 저장소 선택도 사용자가 고친다.
+- **결정 변경(2026-11-27, 사용자, OI-09)**: Repository access를 **"All repositories"**(개인 계정 저장소 전부)로 — 위 "대상 저장소만"을 대체한다. 이유: 화면에서 내 저장소 목록(`GET /api/issues-repos`, 소유 저장소만·조직 제외)을 불러와 골라 대상 프로젝트로 한 번에 저장한다(T-028·T-029, OI-42). 권한 종류·만료·조직 저장소 제외·토큰 보관 위치는 그대로. **처리 범위는 토큰 범위가 아니라 앱의 대상 프로젝트 목록**(`bot_setting.projects`, 상한 50)이 정한다 — 스캔·수동 시작·이슈 등록·리서치·참고 저장소 모두 목록 밖은 처리하지 않는다(§6). 대상 추가 경로(직접 입력·메신저·일괄 저장·구성 묶음 가져오기)는 모두 `IssueProjects`를 거쳐 새 저장소를 GitHub로 확인하고 조직 소유는 거부한다(T-028 재작업 R1·R2). 감수한 위험: 토큰이 새면 개인 저장소 전부가 노출된다([04 §9](./04-project-structure.md#9-배포) 「GitHub 토큰 범위 위험」). 대상 저장소를 늘릴 때 토큰을 고칠 필요는 없어졌다.
 
 #### D-7. 사내 문서 RAG: 제거 권고
 - 판단 근거(코드 확인): ① 적재 원본이 사내 MkDocs 사이트의 `search_index.json`이다(`docs.search-index-url`, 기본 꺼짐). ② 주 사용처가 제거 대상인 멘션 초안·`@AI` 응답이다(`MentionService`). ③ 이슈 에이전트 쪽 사용은 "사내 문서 검색 안내"(curl)뿐이다. ④ 구현체가 하나(`mkdocs-keyword`)인 포트 `KnowledgeSource`만 남는다.
@@ -292,12 +302,26 @@ sequenceDiagram
 
 #### D-9. SPA: 같은 jar에서 정적 파일로 제공
 - 결정(개요): 저장소에 `web/`(Vite 프로젝트)를 두고 빌드 결과를 jar의 정적 자원으로 넣는다. 별도 웹 서버·별도 포트를 두지 않는다(신뢰 Origin이 하나로 유지된다). 개발 중에는 Vite 개발 서버가 `/api`를 8777로 넘긴다.
-- 서버에서 빌드할지(node 18.19) 개발 PC에서 빌드해 jar만 올릴지, API 응답 형식, 화면 구성은 5단계 기획에서 정한다(OI-13).
+- 서버에서 빌드할지(node 18.19) 개발 PC에서 빌드해 jar만 올릴지, API 응답 형식, 화면 구성은 5단계 기획에서 정한다(OI-13). 화면의 데이터 조회·무효화 구조는 D-12(초안).
 
 #### D-10. 개명 범위
 - 패키지 `gitlab/` → `issue/`, `GitLabProperties` → `IssueProperties`, 설정 접두어 `gitlab.*` → `issue.*`(에이전트 실행·검증·컨벤션)와 `github.*`(토큰·API 주소), 환경변수 `GITLAB_*` → `ISSUE_*`·`GITHUB_*`, `bot_setting` 키 `gitlab_projects` → `projects`, 컬럼은 [03 §2](./03-data-model.md#2-설계-결정).
 - 호스팅 이름을 식별자에 다시 넣지 않는다(다음에 또 바뀌어도 개명이 없도록). 호스팅에 종속된 것은 `GitHubClient`와 `github.*` 설정뿐이다.
 - `bot.*` 설정에서 남는 것(`bot.ops`)은 `platform.*` 아래로 옮긴다. `bot_setting` 테이블 이름은 그대로 둔다(개명 이득이 없다).
+
+#### D-12. SPA 서버 상태 계층 (초안)
+> 상태: **초안**(2026-11-30, 사용자 요구 "SPA로 바꾸면서 화면에서의 조회도 다시 할 수 있도록 데이터 생명 주기를 고려한 설계"). 라이브러리 선택과 SSE 변경 알림 도입은 사용자 확인 필요(OI-13 ⑤). 데이터별 기준은 [06 §3.8](./06-functional-specification.md)
+
+- **문제**: 지금 화면은 데이터마다 "처음 한 번 읽기 / `UI.every` 주기 / 창 열 때 한 번"을 화면 코드가 제각각 정하고, 화면 사이 무효화가 없다. 탭 셸(1.7.0)이 화면을 살려 두면서 한 화면에서 바꾼 값이 다른 화면에 남는 결함이 실제로 났다(2026-11-30 대상 프로젝트 — T-034로 4단계 보정). SPA는 화면을 옮겨도 메모리가 남으므로 같은 문제가 모든 데이터로 커진다.
+- **결정(초안)**:
+  1. **공통 서버 상태 계층 하나**: 화면은 API를 직접 `fetch`하지 않고 이 계층의 쿼리·변경 훅으로만 읽고 쓴다. 후보: TanStack Query(React Query) — 쿼리 키 공유, 변경 성공 시 관련 키 무효화(`invalidateQueries`), 창·탭 복귀 때 오래된 것만 재조회(`refetchOnWindowFocus` + 키별 `staleTime`), 주기 조회는 `refetchInterval`로 일원화하고 가려지면 멈춤(`refetchIntervalInBackground: false`), 실패 시 마지막 성공 값 유지. 대안: SWR(기능 비슷, 변경·무효화 도구가 약함), 직접 만든 작은 캐시(의존성 0, 유지 비용).
+  2. **쿼리 키 = 데이터 종류**: 06 §3.8 목록의 데이터마다 키 하나(`projects`, `repos`, `overview`, `session/<id>`, `research`, `routines`, `agent-settings`, `skills`, `mcp`, `notifications`, `usage`, `platform`, `system` …). 키·`staleTime`·주기·무효화 관계는 한 파일(예: `web/src/api/queries.ts`)에 모으고 화면은 그 정의만 쓴다.
+  3. **화면 쪽 변경**: 변경 요청이 성공(HTTP 성공 + `ok:true`)하면 그 데이터의 키와 06 §3.8 「무효화 계기」에 적힌 관련 키를 무효화한다. 낙관적 갱신은 기본으로 쓰지 않는다(서버 검증이 많아 실패가 흔하다 — 예: 대상 추가의 GitHub 확인).
+  4. **서버 쪽 변경**(스케줄러·메신저 명령·다른 창·플랫폼 관리 세션): 지금 있는 SSE(`GET /api/agent/stream`, `IssueEventBus`) 하나에 **데이터 종류별 변경 알림**을 실어 보내고, 화면은 알림의 종류에 해당하는 키를 무효화한다(제안 — [05 §2.4](./05-api-specification.md#24-phase-45)). 새 연결을 더 열지 않는다(호스트당 6개 제한, CLAUDE.md 플랫폼 관리 절). 알림에는 값이 아니라 종류(와 필요하면 id)만 싣는다 — 값은 언제나 조회 API로 읽는다.
+  5. **SSE가 끊긴 동안**은 등급 A·B 데이터의 주기 조회가 보조한다. 다시 연결되면 등급 A 키를 한 번 무효화한다(끊긴 동안 놓친 변경).
+  6. 다른 브라우저 창 사이: 4단계의 `storage` 신호(T-034)는 SPA에서 서버 SSE 변경 알림으로 대체한다(서버를 거치므로 메신저 명령 등 모든 출처를 덮는다). SSE 알림을 도입하지 않기로 하면 `BroadcastChannel`로 같은 브라우저의 창끼리만 알린다.
+- **근거**: 데이터 생명 주기를 화면이 아니라 데이터 단위로 한 번 정의하면, 화면을 추가해도 무효화 규칙을 다시 만들 필요가 없다. 서버 상태와 화면 상태(입력 중인 글·선택·스크롤)를 분리해 "다시 읽기"가 입력을 덮지 않는다(T-034 리서치 옵션 덮어쓰기와 같은 문제 예방).
+- **영향**: T-014 범위 1(기반)에 이 계층을 먼저 만든다. 백엔드는 SSE 변경 알림을 채택할 때만 바뀐다(이벤트 종류 추가 — 기존 `event` 이름의 세션 이벤트는 그대로).
 
 ## 5. 배포 구성
 
@@ -324,13 +348,14 @@ flowchart TB
 - Host 헤더 검사는 하지 않는다: 앱은 루프백에만 있고(서버에는 브라우저가 없다), tailnet 쪽은 serve가 MagicDNS 이름의 인증서로 TLS를 끝내므로 다른 이름으로는 연결이 성립하지 않는다.
   - **재검토 중(OI-21)**: 이 근거는 서버에서만 성립한다. 앱과 브라우저가 같은 호스트에 있는 경우(개발 PC, 소스 실행)에는 DNS rebinding으로 다른 사이트가 `GET` 응답(세션 diff·이벤트·리서치 문서·이슈 목록·로그·구성 묶음)을 읽을 수 있다(T-002 보안 검토 M-1, 기존 문제).
 - 에이전트 세션의 로컬 API 호출(OI-22): Origin 확인은 브라우저를 통한 요청만 막는다. 에이전트 CLI가 허용 도구 `curl`로 Origin 없이 상태 변경 API(`/api/maintain/push`, `/api/issues-reply` 등)를 부르는 것은 막지 못한다 — 프롬프트 인젝션 시 `git push` 금지·사람 확인 단계를 우회할 수 있다(T-002 보안 검토 M-2, 기존 문제).
-  - **도구 금지로 줄임(OI-22 ①·OI-30 ①, T-023, 2.0.2)**: 모든 세션의 `--disallowedTools`는 `ClaudeCliAgent.disallowedTools(stage, maintain, subagents, teams)` 한 곳에서 만든다(금지가 허용보다 우선 — `.env`로 허용 도구에 넣어도 막힌다). 공통: `PowerShell`, `.env` 읽기(`Read(./.env)`·`Read(**/.env)`·`Read(//**/.env)` + 파일 출력 명령 `cat`·`head`·`tail`·`less`·`more`·`grep`·`sort` × `.env` 인자, `.env.example`·`env.template`은 통과). FIX 단계가 아니고 플랫폼 관리도 아닌 세션(이슈 분석·설계 수정·변경 요약, 리서치 작성·검증자·수정, 검증 리뷰어 — ANALYZE·VERIFY, OI-34 ①, T-024 2.0.3): `Edit`·`Write`·`MultiEdit`·`NotebookEdit`(새 단계가 생기면 기본이 금지). 플랫폼 관리가 아닌 세션(이슈 분석·수정, 리서치, 검증): `Bash(curl:*)`·`Bash(wget:*)`. 플랫폼 관리 세션: `Bash(git push:*)` + 상태 변경 API(`api/maintain`, `api/system/restart`·`shutdown`·`import`, `api/issues-reply`·`issues-create`·`issues-command`)와 다음 세션의 권한을 넓히는 설정 API(`api/mcp-servers`, `api/agent-subagents`·`agent-teams`·`agent-models`, `api/issues-projects` — OI-33 ①, T-024)가 든 curl(`Bash(curl *<경로>*)`) — 스킬 등록·삭제와 상태 조회는 허용. 패턴 문법(중간 `*`, `//` 절대 경로)은 Claude Code 권한 문서 기준이며 CLI 실측은 하지 않았다.
+  - **도구 금지로 줄임(OI-22 ①·OI-30 ①, T-023, 2.0.2)**: 모든 세션의 `--disallowedTools`는 `ClaudeCliAgent.disallowedTools(stage, maintain, subagents, teams)` 한 곳에서 만든다(금지가 허용보다 우선 — `.env`로 허용 도구에 넣어도 막힌다). 공통: `PowerShell`, `.env` 읽기(`Read(./.env)`·`Read(**/.env)`·`Read(//**/.env)` + 파일 출력 명령 `cat`·`head`·`tail`·`less`·`more`·`grep`·`sort` × `.env` 인자, `.env.example`·`env.template`은 통과). FIX 단계가 아니고 플랫폼 관리도 아닌 세션(이슈 분석·설계 수정·변경 요약, 리서치 작성·검증자·수정, 검증 리뷰어 — ANALYZE·VERIFY, OI-34 ①, T-024 2.0.3): `Edit`·`Write`·`MultiEdit`·`NotebookEdit`(새 단계가 생기면 기본이 금지). 플랫폼 관리가 아닌 세션(이슈 분석·수정, 리서치, 검증): `Bash(curl:*)`·`Bash(wget:*)`. 플랫폼 관리 세션: `Bash(git push:*)` + 상태 변경 API(`api/maintain`, `api/system/restart`·`shutdown`·`import`, `api/issues-reply`·`issues-create`·`issues-command`)와 다음 세션의 권한을 넓히는 설정 API(`api/mcp-servers`, `api/agent-subagents`·`agent-teams`·`agent-models`, `api/issues-projects` — OI-33 ①, T-024 · 비공개 저장소 이름을 돌려주는 조회 `api/issues-repos` — T-028)가 든 curl(`Bash(curl *<경로>*)`) — 스킬 등록·삭제와 상태 조회는 허용. 패턴 문법(중간 `*`, `//` 절대 경로)은 Claude Code 권한 문서 기준이며 CLI 실측은 하지 않았다.
   - 남는 위험: 같은 OS 계정의 셸 우회(스크립트 언어·다른 HTTP 도구·`awk` 등), 파일명 없는 `grep -r`·따옴표(`".env"`)·glob(`.env*`)으로 `.env` 읽기, 관리 세션 금지 패턴의 부분 문자열 우회(`//`·`/./`·문자열 조합), 관리 세션의 금지 목록 밖 상태 변경 POST(`messenger-notify`·`platform/test`·`research*`·`routines*`·세션 중단 등 — OI-33 ②·③을 고르지 않아 남김), Bash로 파일을 쓰는 읽기 전용 세션(분석·리서치·검증 — 프롬프트 금지에 의존). 실질적 차단은 요청 토큰(OI-22 ②)이 필요하다.
 - 자식 프로세스 환경(OI-27, T-021): 앱이 띄우는 자식(Claude CLI 세션, 검증 빌드, git, 도구 버전 확인)은 모두 `platform/ChildEnv.clean`을 거쳐 앱 비밀 환경변수(`ChildEnv.SECRET_KEYS` — DB 접속값, `SPRING_DATASOURCE_*`, 저장소 토큰)를 물려받지 않는다. 앱이 일부러 넣는 값(git 인증 헤더, 사용자 정의 MCP의 `${ENV}` 값)은 정리 뒤에 넣는다. 사용자 정의 MCP의 자리표시자는 대문자 환경변수 이름(`[A-Z][A-Z0-9_]*`)만 받고 `SECRET_KEYS`의 이름은 저장·실행 때 모두 거부한다(Spring 속성명·앱 비밀이 MCP 헤더·URL로 나가는 경로 차단, 구성 묶음 import도 같은 검증).
   - 남는 위험: 같은 OS 계정이므로 `.env` 파일 직접 읽기(T-023 도구 금지로 줄였으나 셸 우회는 남음 — 위 OI-22 항목), 개발 PC 내장 DB의 127.0.0.1 trust 인증(서버는 공유 PostgreSQL `scram-sha-256`이라 해당 없음)은 이 정리로 막지 못한다. 구성 묶음의 stdio MCP는 가져오면 임의 명령을 실행하는 구성이다(화면 경고 — OI-32).
 - 외부 이슈 입력과 대상 저장소(T-010, 2.1.0): GitHub 이슈 본문·코멘트는 에이전트 프롬프트에 들어가는 외부 입력이다.
   - 신뢰 작성자 한정: `github.trusted-authors-only`(환경변수 `GITHUB_TRUSTED_AUTHORS_ONLY`, 기본 켜짐)면 `author_association`이 OWNER·MEMBER·COLLABORATOR인 글만 받는다 — 본문 작성자가 아니면 스캔은 건너뛰고(이슈당 로그 1회), 수동 시작은 사유를 답하고, 분석 단계는 방어적으로 실패한다. 코멘트도 같은 기준으로 거른다(`GitHubClient.issueNotes`).
   - git 하드닝(`GitRunner`): 모든 호출에 `core.hooksPath=/dev/null`·`core.fsmonitor=false`·`core.sshCommand=false`·`credential.helper=`(빈 값)을 `-c`로 덮고, diff·show는 `--no-ext-diff --no-textconv`. 대상 저장소의 훅·외부 diff 도구가 앱 계정으로 실행되지 않는다. 토큰 환경변수는 원격 명령(clone·fetch·push·ls-remote)에만 주고, 인증 헤더는 GitHub 호스트로 한정한다. 세션·참고 worktree를 만지기 전에 `.git` 파일이 기준 clone의 `worktrees/<이름>`을 가리키고 역참조가 같은지 확인한다.
+  - 처리 범위(T-028, OI-09 변경): 토큰은 개인 저장소 전부에 닿지만 앱은 대상 프로젝트 목록 안의 저장소만 처리한다 — 스캔·수동 시작·이슈 등록(`IssueProjects.resolveProject`), 리서치(`ResearchService.normalizeProjects`), 참고 저장소(`IssueReferences.isTarget`). 목록 조회 `GET /api/issues-repos`는 GitHub 호출 횟수를 줄이려고 60초 캐시·새로고침 10초 간격을 두고, status·Doctor·스케줄러는 부르지 않는다.
   - 남는 위험: 라벨을 붙인 뒤 본문이 바뀌는 경우는 막지 않는다 — 본문을 고칠 수 있는 사람(작성자·쓰기 권한자)이 신뢰 범위 안이므로 신뢰 작성자 한정으로 충분하다고 본다(`OI-36` 결정 ②, 2026-11-26 사용자). 신뢰 작성자 본인의 계정이 탈취되면 막지 못한다. 쓰기 권한은 Doctor가 확인하지 못한다(첫 Draft PR이 곧 확인).
 - 서버의 로컬 프로세스는 신뢰한다(지금과 같은 전제).
 - 비밀값: `.env`(권한 600)와 환경변수로만. GitHub 토큰·Telegram 봇 토큰은 로그·응답·구성 묶음에 싣지 않는다.
@@ -355,3 +380,8 @@ flowchart TB
 | 2026-11-25 | 0.10 | T-023 완료: §6에 세션별 도구 금지(`disallowedTools` — VERIFY 편집 도구, 비관리 세션 curl·wget, 관리 세션 상태 변경 API curl, 전 세션 `.env` 읽기)와 남는 위험(OI-33·34) |
 | 2026-11-25 | 0.11 | T-024 완료: §6 편집 도구 금지를 FIX·관리 세션 외 전부로, 관리 세션 금지 경로에 권한 확대 설정 API 5개, 남는 위험 정리. OI-09 결정: D-6에 토큰 범위(대상 저장소만·권한·만료 90일·조직 저장소 제외) |
 | 2026-11-26 | 0.12 | T-010 완료(2.1.0): §6에 외부 이슈 입력의 신뢰 작성자 한정(`github.trusted-authors-only`)과 git 하드닝, 남는 위험(OI-36 결정 ②) |
+| 2026-11-27 | 0.13 | T-028 검수(OI-09 결정 변경): D-6에 "All repositories" 결정 변경·처리 범위는 대상 목록·추가 경로 일원화, §6에 처리 범위 확인 지점·목록 조회 호출 제한, 관리 세션 금지 경로 `api/issues-repos`(재작업 R5 반영분) |
+| 2026-11-30 | 0.14 | 사용자 결정(SPA 기획에 데이터 생명 주기 반영): D-12 SPA 서버 상태 계층 초안(공통 쿼리 계층·쿼리 키·변경 성공 시 무효화·복귀 재조회·`refetchInterval` 일원화·SSE 데이터 종류별 변경 알림 제안). 라이브러리·SSE 알림은 OI-13 ⑤. D-9에 연결 |
+| 2026-11-30 | 0.15 | T-013 착수 전 점검: §2.3 설치 점검 — 메신저 항목은 `health()` details `fix`를 고치는 방법으로 쓴다(Telegram 대화 id 후보 안내) |
+| 2026-11-30 | 0.16 | T-013 검수: §2.3 Telegram 대화 id 후보를 페어링 코드 방식으로, 수신 커서에 봇 id 포함 |
+| 2026-11-30 | 0.17 | OI-50 결정: §2.3 메신저 선택지(버튼) 규약 — 포트 default 메서드 4개·`IncomingMessage.choiceId`·코어 `ChoiceRegistry`(뜻은 코어, 그리기는 어댑터)와 결정 근거, §3.1 버튼 눌림 처리. T-036·T-037 |

@@ -19,8 +19,50 @@
   .cmdbtns .btn { flex: 1; justify-content: center; padding: 0 6px; gap: 5px; }
   /* ---------- 이슈 목록 ---------- */
   dialog.newissue.wide { width: min(760px, calc(100vw - 32px)); }
-  .ilhead { display: flex; gap: 8px; align-items: center; }
-  .ilhead select { flex: 1; }
+  /* 이슈 목록 창(2.4.0): 저장소 | 이슈 두 칸, 767px 이하는 두 단계. 클래스는 ilx- 접두 */
+  dialog.newissue.ilx { width: min(960px, calc(100vw - 32px)); height: min(80vh, 720px); padding: 16px 18px; overflow: hidden; }
+  dialog.ilx[open] { display: flex; flex-direction: column; }
+  .ilx [hidden] { display: none !important; }
+  .ilx-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+  .ilx-top h3 { margin: 0; }
+  .ilx-off { margin: auto; max-width: 420px; }
+  .ilx-cols { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 16px; }
+  .ilx-left, .ilx-right { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  .ilx-left { padding-right: 4px; }
+  .ilx-lhead { display: flex; gap: 6px; }
+  .ilx-lhead input { flex: 1; min-width: 0; }
+  .ilx-note { margin-top: 8px; font-size: 12px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+  .ilx-note.err { color: var(--err); }
+  .ilx-repos { margin-top: 8px; flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
+  .ilx-repo { width: 100%; min-height: 44px; display: flex; align-items: center; gap: 6px; padding: 6px 10px; text-align: left; border: 0; border-radius: 10px; background: transparent; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+  .ilx-repo:hover { background: var(--surface2); }
+  .ilx-repo.on { background: color-mix(in srgb, var(--accent) 16%, var(--surface)); font-weight: 600; }
+  .ilx-repo .mk { width: 12px; flex: none; color: var(--accent); font-size: 12px; }
+  .ilx-repo .star { width: 14px; flex: none; color: var(--warn); }
+  .ilx-repo .nm { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .ilx-rhead { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+  .ilx-rhead h4 { margin: 0; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
+  .ilx-back { display: none; min-height: 44px; flex: none; }
+  .ilx-status { margin-top: 4px; font-size: 12.5px; color: var(--text2); line-height: 1.5; overflow-wrap: anywhere; }
+  .ilx-status .star { color: var(--warn); }
+  .ilx-msg { margin-top: 4px; font-size: 12.5px; line-height: 1.5; color: var(--text2); overflow-wrap: anywhere; }
+  .ilx-msg.err { color: var(--err); }
+  .ilist .irow .why { margin-top: 3px; font-size: 11.5px; line-height: 1.45; color: var(--err); overflow-wrap: anywhere; }
+  .ilx .ilist { flex: 1; min-height: 0; max-height: none; margin-top: 10px; }
+  .ilx .ilist .irow .btn[disabled] { pointer-events: auto; }
+  @media (max-width: 767px) {
+    dialog.newissue.ilx { width: calc(100vw - 16px); max-width: none; height: 90vh; height: 90dvh; max-height: none; padding: 12px; }
+    .ilx-cols { display: block; }
+    .ilx-cols[data-step="repos"] .ilx-right, .ilx-cols[data-step="issues"] .ilx-left { display: none; }
+    .ilx-cols > section { height: 100%; }
+    .ilx-left { padding-right: 0; }
+    .ilx-back { display: inline-flex; }
+    .ilx-top .btn { min-height: 44px; }
+    .ilx-lhead .btn, .ilx-lhead input { min-height: 44px; }
+    .ilx .ilist .irow { grid-template-columns: 40px minmax(0, 1fr) auto; }
+    .ilx .ilist .irow .tt { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+    .ilx .ilist .irow .btn { min-height: 44px; min-width: 44px; }
+  }
   .ilist { margin-top: 12px; max-height: min(60vh, 520px); overflow: auto; display: flex; flex-direction: column; gap: 6px; }
   .ilist .irow { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 9px 12px; border-radius: 10px; background: var(--surface2); border: 1px solid var(--line); }
   .ilist .irow .no { font-family: var(--mono); font-size: 12.5px; color: var(--muted); }
@@ -169,6 +211,21 @@
   .dfb .del { background: color-mix(in srgb, var(--err) 13%, transparent); color: var(--err); }
   .dfb .hunk { background: color-mix(in srgb, var(--info) 10%, transparent); color: var(--info); padding: 2px 12px; }
   .dfb .meta { color: var(--muted); padding-left: 12px; }
+  /* Diff 문법 색: VS Code Dark+ / Light+. 추가·삭제 줄 배경 위 대비 4.5:1 미달 토큰은 명도만 조정(T-041 설명서). 테마 전환은 이 변수만 바꾼다. */
+  :root, :root[data-theme="light"] { --hl-kw:#0000FF; --hl-ctl:#9B00BD; --hl-str:#A31515; --hl-cmt:#006A00; --hl-num:#06704A; --hl-type:#1B6C82; --hl-fn:#795E26; --hl-var:#001080; --hl-tag:#800000; --hl-re:#811F3F; }
+  :root[data-theme="dark"] { --hl-kw:#6CAEE2; --hl-ctl:#C586C0; --hl-str:#CE9178; --hl-cmt:#7DB06A; --hl-num:#B5CEA8; --hl-type:#4EC9B0; --hl-fn:#DCDCAA; --hl-var:#9CDCFE; --hl-tag:#6CAEE2; --hl-re:#E27F7F; }
+  .dfb .hljs-keyword, .dfb .hljs-literal, .dfb .hljs-section, .dfb .hljs-selector-tag { color: var(--hl-kw); }
+  .dfb .hljs-meta, .dfb .hljs-meta .hljs-keyword, .dfb .hljs-doctag { color: var(--hl-ctl); }
+  .dfb .hljs-string, .dfb .hljs-meta .hljs-string, .dfb .hljs-symbol, .dfb .hljs-link, .dfb .hljs-code { color: var(--hl-str); }
+  .dfb .hljs-comment, .dfb .hljs-quote { color: var(--hl-cmt); }
+  .dfb .hljs-number, .dfb .hljs-bullet { color: var(--hl-num); }
+  .dfb .hljs-type, .dfb .hljs-built_in, .dfb .hljs-class, .dfb .hljs-title.class_, .dfb .hljs-selector-class, .dfb .hljs-selector-id { color: var(--hl-type); }
+  .dfb .hljs-title, .dfb .hljs-title.function_ { color: var(--hl-fn); }
+  .dfb .hljs-variable, .dfb .hljs-template-variable, .dfb .hljs-attr, .dfb .hljs-attribute, .dfb .hljs-params, .dfb .hljs-property, .dfb .hljs-selector-attr, .dfb .hljs-selector-pseudo { color: var(--hl-var); }
+  .dfb .hljs-tag, .dfb .hljs-name { color: var(--hl-tag); }
+  .dfb .hljs-regexp { color: var(--hl-re); }
+  .dfb .hljs-tag .hljs-attr { color: var(--hl-var); } .dfb .hljs-tag .hljs-string { color: var(--hl-str); }
+  .dfb .hljs-emphasis { font-style: italic; } .dfb .hljs-strong { font-weight: 700; }
 
   /* ---------- 문서(설계안·변경 요약·검증): 절마다 카드 ---------- */
   .pane .md { max-width: 980px; }
@@ -327,14 +384,25 @@
     </main>
   </div>
 </div>
-<dialog class="newissue wide" id="ilDlg">
-  <h3>이슈 목록</h3>
-  <div class="ilhead">
-    <select class="in" id="ilProj" onchange="loadIssueList()"></select>
-    <button class="btn" id="ilReload" onclick="loadIssueList()">새로고침</button>
-    <button class="btn" onclick="$('ilDlg').close()">닫기</button>
+<dialog class="newissue ilx" id="ilDlg" aria-labelledby="ilHeading">
+  <div class="ilx-top"><h3 id="ilHeading">이슈 목록</h3><button class="btn" id="ilClose" type="button">닫기</button></div>
+  <div class="md-empty ilx-off" id="ilOff" hidden></div>
+  <div class="ilx-cols" id="ilCols" data-step="repos">
+    <section class="ilx-left" aria-label="저장소">
+      <div class="ilx-lhead">
+        <input class="in" id="ilFilter" type="search" autocomplete="off" placeholder="저장소 이름 거르기" aria-label="저장소 이름 거르기">
+        <button class="btn" id="ilReload" type="button" title="GitHub 에서 저장소 목록을 다시 읽습니다">새로고침</button>
+      </div>
+      <div class="ilx-note" id="ilNote" role="status"></div>
+      <div class="ilx-repos" id="ilRepos"></div>
+    </section>
+    <section class="ilx-right" aria-label="이슈">
+      <div class="ilx-rhead"><button class="btn ilx-back" id="ilBack" type="button">← 저장소</button><h4 id="ilTitle">이슈</h4></div>
+      <div class="ilx-status" id="ilStatus"></div>
+      <div class="ilx-msg" id="ilMsg" role="status" hidden></div>
+      <div class="ilist" id="ilist"></div>
+    </section>
   </div>
-  <div class="ilist" id="ilist"></div>
 </dialog>
 <dialog class="newissue" id="niDlg">
   <h3>새 이슈 등록</h3>
@@ -353,6 +421,9 @@
 <div class="toasts" id="toasts"></div>
 
 <script src="/ui.js"></script>
+<script src="/vendor/highlight/highlight.min.js"></script>
+<script src="/vendor/highlight/groovy.min.js"></script>
+<script src="/vendor/highlight/properties.min.js"></script>
 <script>
 const { $, esc, fmt, hhmm, ago, dur, KOR, cls, isActive, I, toast } = UI;
 UI.topbar('agent', '에이전트 대시보드');
@@ -554,10 +625,24 @@ function renderSubagents() {
 // 프로젝트 필터: 메신저 관리에서 등록한 대상 프로젝트 + 세션에 남아 있는 프로젝트. 선택은 브라우저에 기억.
 let projects = [], projFilter = '', filterHtml = '', swapDir = 0;
 try { projFilter = localStorage.getItem('agent.projFilter') || ''; } catch(e) {}
+// 실패하면 이전 목록을 그대로 둔다(빈 목록으로 바꾸면 「대상 프로젝트가 없습니다」가 잘못 뜬다). 성공 여부를 돌려준다.
+let projSeq = 0;   // 마지막 요청의 응답만 반영한다(늦게 온 이전 응답 버림)
 async function loadProjects() {
-  try { const d = await (await fetch('/api/issues-projects')).json(); projects = (d.projects||[]).map(p => p.path); } catch(e) { projects = []; }
+  const seq = ++projSeq;
+  try {
+    const res = await fetch('/api/issues-projects');
+    if (!res.ok) return false;
+    const d = await res.json();
+    if (seq !== projSeq) return false;
+    if (!d || !Array.isArray(d.projects)) return false;
+    projects = d.projects.map(p => p.path);
+  } catch(e) { return false; }
   renderFilter(); renderList();
+  return true;
 }
+// 다른 탭에서 대상 프로젝트를 바꿨을 수 있다(T-034): 탭이 다시 보일 때·변경 신호를 받을 때 다시 읽는다
+UI.onShow(loadProjects);
+UI.onChange('projects', loadProjects);
 function setProjFilter(p) {
   projFilter = p; try { localStorage.setItem('agent.projFilter', p); } catch(e) {}
   renderFilter(); renderList();
@@ -726,7 +811,8 @@ async function scanNow() {
   catch(e) { toast('이슈를 가져오지 못했습니다: '+e, 'err'); }
   b.disabled = false; loadOverview();
 }
-function openNewIssue() {
+async function openNewIssue() {
+  await loadProjects();   // 열 때 먼저 다시 읽는다(실패하면 이전 목록 유지)
   if (!projects.length) { toast('대상 프로젝트가 없습니다. 플랫폼 탭에서 먼저 등록해 주세요.', 'err'); return; }
   const cur = $('niProj').value || projFilter;
   $('niProj').innerHTML = projects.map(p => `<option value="${esc(p)}" ${p===cur?'selected':''}>${esc(p)}</option>`).join('');
@@ -749,43 +835,204 @@ async function abortSession() {
   const r = await (await fetch(`/api/agent/sessions/${sel.id}/abort`, {method:'POST'})).json();
   toast(r.result); setTimeout(loadOverview, 700);
 }
-// 이슈 목록: 창을 열거나 프로젝트를 바꿀 때만 GitHub 을 조회한다(주기 갱신 없음). 골라서 시작/다시 시작은 「@AI 이슈 owner/repo#n」 과 같은 경로.
+// 이슈 목록 창(2.4.0, T-033): 왼쪽 저장소(대상 ★ 먼저 + 내 저장소) · 오른쪽 이슈. 창을 열 때 저장소·대상 두 조회(allSettled),
+// 저장소를 고를 때만 이슈 조회. 폴링·UI.every 없음, 창이 닫혀 있으면 요청 없음. 시작·다시 시작은 POST /api/issues-start.
+const IL_LAST_KEY = 'agent.ilRepo';
+const IL_NO_REPOS = '고를 저장소가 없습니다 — 플랫폼 탭 「연동」에서 GitHub 토큰을 확인하세요';
 let ilData = null;
-function openIssueList() {
-  if (!projects.length) { toast('대상 프로젝트가 없습니다. 플랫폼 탭에서 먼저 등록해 주세요.', 'err'); return; }
-  const cur = $('ilProj').value || projFilter;
-  $('ilProj').innerHTML = projects.map(p => `<option value="${esc(p)}" ${p===cur?'selected':''}>${esc(p)}</option>`).join('');
-  $('ilDlg').showModal(); loadIssueList();
+const il = { repos: [], targets: [], list: [], sel: '', filter: '', repoOk: false, reason: '', truncated: false, seq: 0, ctrl: null, rseq: 0, rctrl: null };
+
+async function ilJson(url, signal) {
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.json();
 }
-async function loadIssueList() {
-  const box = $('ilist'); box.innerHTML = '<div class="skel"></div><div class="skel" style="width:70%"></div>';
-  let d; try { d = await (await fetch('/api/issues-list?project='+encodeURIComponent($('ilProj').value))).json(); }
-  catch(e) { box.innerHTML = `<div class="md-empty">목록을 가져오지 못했습니다: ${esc(String(e))}</div>`; return; }
-  if (!d.ok) { box.innerHTML = `<div class="md-empty">${esc(d.result||'목록을 가져오지 못했습니다.')}</div>`; return; }
-  ilData = d;
+function ilBuildList() {
+  const tset = new Set(il.targets.map(p => p.toLowerCase()));
+  const mine = new Map(il.repos.map(r => [r.path.toLowerCase(), r]));
+  const out = il.targets.map(p => { const r = mine.get(p.toLowerCase()); return { path: p, target: true, mine: !!r, isPrivate: !!(r && r.private), archived: !!(r && r.archived) }; });
+  il.repos.forEach(r => { if (!tset.has(r.path.toLowerCase())) out.push({ path: r.path, target: false, mine: true, isPrivate: !!r.private, archived: !!r.archived }); });
+  return out;
+}
+function ilName(e) { return e.mine ? e.path.split('/').slice(1).join('/') || e.path : e.path; }
+function ilEntry() { return il.list.find(e => e.path.toLowerCase() === il.sel.toLowerCase()); }
+function ilSetStep(step) { $('ilCols').dataset.step = step; }
+function ilMsg(text, isErr) {
+  const el = $('ilMsg');
+  el.textContent = text || ''; el.hidden = !text; el.className = 'ilx-msg' + (isErr ? ' err' : '');
+}
+
+function ilRenderRepos() {
+  il.list = ilBuildList();
+  const q = il.filter.trim().toLowerCase();
+  const shown = il.list.map((e, i) => ({ e, i })).filter(x => !q || x.e.path.toLowerCase().includes(q));
+  const note = $('ilNote');
+  note.className = 'ilx-note' + (il.repoOk ? '' : ' err');
+  note.textContent = il.repoOk ? (il.truncated ? '일부만 표시합니다(저장소가 많아 목록이 잘렸습니다).' : '') : (il.reason || '저장소 목록을 불러오지 못했습니다.');
+  const box = $('ilRepos');
+  if (!il.list.length) { box.innerHTML = `<div class="md-empty">${esc(IL_NO_REPOS)}</div>`; return; }
+  if (!shown.length) { box.innerHTML = '<div class="md-empty">일치하는 저장소가 없습니다.</div>'; return; }
+  const cur = il.sel.toLowerCase();
+  box.innerHTML = shown.map(({ e, i }) => {
+    const on = e.path.toLowerCase() === cur;
+    return `<button type="button" class="ilx-repo ${on ? 'on' : ''}" data-i="${i}" title="${esc(e.path)}"${on ? ' aria-current="true"' : ''}>
+      <span class="mk">${on ? '▸' : ''}</span><span class="star">${e.target ? '★' : ''}</span><span class="nm">${esc(ilName(e))}</span>
+      ${e.isPrivate ? '<span class="badge gray">비공개</span>' : ''}${e.archived ? '<span class="badge wait">보관됨</span>' : ''}</button>`;
+  }).join('');
+}
+function ilStatus(d) {
+  const el = $('ilStatus'), e = ilEntry();
+  if (!d || !e) { el.textContent = ''; return; }
+  const archived = !!(d.archived || e.archived), target = !!(d.target ?? e.target);
+  if (archived && !target) el.textContent = '보관된 저장소는 시작할 수 없습니다';
+  else if (target) el.innerHTML = `<span class="star">★</span> 대상 — '${esc(d.label || '')}' 라벨 이슈 자동 처리 중${archived ? ' · 보관된 저장소는 시작할 수 없습니다' : ''}`;
+  else el.textContent = '대상 아님 — 시작하면 대상에 추가됩니다';
+}
+function ilRenderIssues(d) {
+  const box = $('ilist'), archived = !!(d.archived || (ilEntry() || {}).archived);
   if (!d.issues.length) { box.innerHTML = '<div class="md-empty">열린 이슈가 없습니다.</div>'; return; }
   box.innerHTML = d.issues.map((it, i) => {
-    const st = it.state ? `<span class="badge ${cls(it.state)}">${KOR[it.state]||it.state}</span>` : '';
+    const st = it.state ? `<span class="badge ${cls(it.state)}">${esc(KOR[it.state] || it.state)}</span>` : '';
+    const blk = it.blocked ? `<span class="badge err" title="${esc(it.blocked)}">처리 안 함</span>` : '';
+    const why = it.blocked ? `<div class="why">${esc(it.blocked)}</div>` : '';
     // 완료(DONE)는 다시 시작을 두지 않는다: 올라간 브랜치·PR 과 겹치는 두 번째 PR 이 생긴다 → 미흡하면 새 이슈로
-    const act = it.active || it.state === 'DONE' ? `<button class="btn sm" onclick="gotoIssue(${it.sessionId})">보기</button>`
-      : `<button class="btn sm ${it.state?'':'primary'}" onclick="startIssue(${i}, this)">${it.state?'다시 시작':'시작'}</button>`;
+    let act = '';
+    if (it.active || it.state === 'DONE') act = `<button class="btn sm" data-act="go" data-i="${i}">보기</button>`;
+    else if (it.blocked) act = '';
+    else if (archived) act = `<button class="btn sm" disabled title="보관된 저장소는 시작할 수 없습니다">${it.state ? '다시 시작' : '시작'}</button>`;
+    else act = `<button class="btn sm ${it.state ? '' : 'primary'}" data-act="start" data-i="${i}">${it.state ? '다시 시작' : '시작'}</button>`;
+    const url = String(it.webUrl || ''), title = esc(it.title) || '(제목 없음)';
+    const link = url.startsWith('https://github.com/') ? `<a href="${esc(url)}" target="_blank" rel="noopener">${title}</a>` : title;
     return `<div class="irow">
-      <span class="no">#${it.iid}</span>
-      <div style="min-width:0"><div class="tt" title="${esc(it.title)}"><a href="${esc(it.webUrl)}" target="_blank" rel="noopener">${esc(it.title)||'(제목 없음)'}</a></div>
-        <div class="meta">${st}${(it.labels||[]).map(l => `<span class="lb ${l===d.label?'on':''}">${esc(l)}</span>`).join('')}<span>${esc(it.author||'')}</span></div></div>
+      <span class="no">#${esc(it.iid)}</span>
+      <div style="min-width:0"><div class="tt" title="${esc(it.title)}">${link}</div>
+        <div class="meta">${st}${blk}${(it.labels || []).map(l => `<span class="lb ${l === d.label ? 'on' : ''}">${esc(l)}</span>`).join('')}<span>${esc(it.author || '')}</span></div>${why}</div>
       ${act}</div>`;
   }).join('');
 }
-function gotoIssue(id) { $('ilDlg').close(); selectSession(id); }
-async function startIssue(i, btn) {
-  const it = ilData.issues[i], ref = ilData.project + '#' + it.iid;
-  if (it.state && !confirm(`${ref} 를 처음부터 다시 시작할까요?\n이전 세션의 설계·활동 기록은 지워집니다.`)) return;
-  btn.disabled = true;
+
+async function ilLoadIssues() {
+  const e = ilEntry(), box = $('ilist');
+  ilData = null; ilStatus(null);
+  $('ilTitle').textContent = e ? '이슈 (' + ilName(e) + ')' : '이슈';
+  if (!e) { box.innerHTML = '<div class="md-empty">저장소를 고르세요.</div>'; return; }
+  if (il.ctrl) il.ctrl.abort();
+  const ctrl = il.ctrl = new AbortController(), my = ++il.seq;
+  box.innerHTML = '<div class="skel"></div><div class="skel" style="width:70%"></div><div class="skel" style="width:85%"></div>';
+  let d;
+  try { d = await ilJson('/api/issues-list?project=' + encodeURIComponent(e.path), ctrl.signal); }
+  catch (err) {
+    if (my !== il.seq || (err && err.name === 'AbortError')) return;
+    box.innerHTML = '<div class="md-empty">목록을 가져오지 못했습니다. 잠시 뒤 다시 시도해 주세요.</div>'; return;
+  }
+  if (my !== il.seq) return;
+  if (!d.ok) { box.innerHTML = `<div class="md-empty">${esc(d.result || '목록을 가져오지 못했습니다.')}</div>`; return; }
+  ilData = d; ilStatus(d); ilRenderIssues(d);
+}
+function ilPick(path, step) {
+  il.sel = path; ilMsg('');
+  try { localStorage.setItem(IL_LAST_KEY, path); } catch (e) {}
+  ilRenderRepos(); ilSetStep(step || 'issues'); ilLoadIssues();
+}
+function ilInitialSel() {
+  let last = ''; try { last = localStorage.getItem(IL_LAST_KEY) || ''; } catch (e) {}
+  const has = p => p && il.list.find(e => e.path.toLowerCase() === p.toLowerCase());
+  const hit = has(last) || has(projFilter) || il.list.find(e => e.target) || il.list[0];
+  return hit ? hit.path : '';
+}
+function ilApplyTargets(pj) {
+  if (!pj) return;
+  projects = (pj.projects || []).map(p => p.path);
+  il.targets = projects.slice(); renderFilter(); renderList();
+}
+async function openIssueList() {
+  il.ctrl && il.ctrl.abort(); il.rctrl && il.rctrl.abort(); il.rseq++;
+  const ctrl = il.ctrl = new AbortController();
+  $('ilReload').disabled = false; ilMsg('');
+  il.repos = []; il.targets = projects.slice(); il.sel = ''; il.filter = ''; il.repoOk = false; il.reason = ''; il.truncated = false; ilData = null;
+  $('ilFilter').value = ''; $('ilOff').hidden = true; $('ilCols').hidden = false; ilSetStep('repos');
+  $('ilNote').textContent = ''; $('ilStatus').textContent = ''; $('ilTitle').textContent = '이슈'; $('ilist').innerHTML = '';
+  $('ilRepos').innerHTML = '<div class="skel"></div><div class="skel" style="width:70%"></div><div class="skel" style="width:85%"></div>';
+  $('ilDlg').showModal();
+  const [rp, pj] = await Promise.allSettled([ilJson('/api/issues-repos', ctrl.signal), ilJson('/api/issues-projects', ctrl.signal)]);
+  if (ctrl.signal.aborted) return;
+  const pjv = pj.status === 'fulfilled' ? pj.value : null;
+  if (pjv && pjv.enabled === false) { $('ilCols').hidden = true; $('ilOff').hidden = false; $('ilOff').textContent = '이슈 에이전트가 꺼져 있습니다(ISSUE_ENABLED).'; return; }
+  ilApplyTargets(pjv);
+  if (rp.status === 'fulfilled' && rp.value.ok) { il.repoOk = true; il.repos = rp.value.repos || []; il.truncated = !!rp.value.truncated; }
+  else il.reason = rp.status === 'fulfilled' ? String(rp.value.reason || '') : '저장소 목록을 불러오지 못했습니다.';
+  il.list = ilBuildList();
+  il.sel = ilInitialSel();
+  ilRenderRepos(); ilLoadIssues();
+}
+async function ilReloadRepos() {
+  const b = $('ilReload');
+  if (il.rctrl) il.rctrl.abort();
+  const ctrl = il.rctrl = new AbortController(), my = ++il.rseq;
+  b.disabled = true;
   try {
-    const r = await (await fetch('/api/issues-command?cmd='+encodeURIComponent(ref), {method:'POST'})).json();
-    const msg = (r.result||'').split('\n')[0]; toast(msg, /큐에 넣었습니다/.test(msg)?'ok':'err');
-  } catch(e) { toast('시작 실패: '+e, 'err'); }
-  setTimeout(() => { loadOverview(); loadIssueList(); }, 700);
+    const d = await ilJson('/api/issues-repos?refresh=true', ctrl.signal);
+    if (my !== il.rseq) return;
+    il.repoOk = !!d.ok; il.repos = d.ok ? (d.repos || []) : il.repos; il.truncated = !!d.truncated; il.reason = d.ok ? '' : String(d.reason || '');
+  } catch (err) {
+    if (my !== il.rseq || (err && err.name === 'AbortError')) return;
+    il.repoOk = false; il.reason = '저장소 목록을 불러오지 못했습니다.';
+  } finally { b.disabled = false; }
+  if ($('ilDlg').open) ilRenderRepos();
+}
+function ilClosed() {
+  il.seq++; il.rseq++;
+  if (il.ctrl) { il.ctrl.abort(); il.ctrl = null; }
+  if (il.rctrl) { il.rctrl.abort(); il.rctrl = null; }
+}
+$('ilDlg').addEventListener('close', ilClosed);
+$('ilClose').addEventListener('click', () => $('ilDlg').close());
+$('ilBack').addEventListener('click', () => ilSetStep('repos'));
+$('ilReload').addEventListener('click', ilReloadRepos);
+$('ilFilter').addEventListener('input', e => { il.filter = e.target.value; ilRenderRepos(); });
+$('ilRepos').addEventListener('click', e => {
+  const b = e.target.closest('.ilx-repo'); if (!b) return;
+  const en = il.list[+b.dataset.i]; if (en) ilPick(en.path);
+});
+$('ilist').addEventListener('click', e => {
+  const b = e.target.closest('button[data-act]'); if (!b || !ilData) return;
+  const it = ilData.issues[+b.dataset.i]; if (!it) return;
+  if (b.dataset.act === 'go') { gotoIssue(it.sessionId); return; }
+  startIssue(it, b);
+});
+function gotoIssue(id) { $('ilDlg').close(); selectSession(id); }
+
+function ilStartConfirm(it, d) {
+  const ref = d.project + '#' + it.iid, parts = [];
+  if (it.state) parts.push(`${ref} 를 처음부터 다시 시작할까요?\n이전 세션의 설계·활동 기록은 지워집니다.`);
+  if (!d.target) {
+    const n = d.issues.filter(x => (x.labels || []).includes(d.label)).length;
+    parts.push(`${d.project} 를 대상 프로젝트에 추가하고 #${it.iid} 을 시작합니다. 대상이 되면 '${d.label || ''}' 라벨 이슈(지금 목록에 ${n}건)도 자동으로 처리됩니다.`);
+  }
+  return parts.length ? parts.join('\n\n') : '';
+}
+async function startIssue(it, btn) {
+  const d = ilData, msg = ilStartConfirm(it, d);
+  if (msg && !confirm(msg)) return;
+  btn.disabled = true; ilMsg('');
+  let ok = false, r = {};
+  try {
+    const res = await fetch('/api/issues-start', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ project: d.project, number: String(it.iid) }) });
+    try { r = await res.json(); } catch (e) { r = {}; }
+    ok = res.ok && r.ok === true;
+    if (!res.ok && !r.result) r = { result: '시작하지 못했습니다(HTTP ' + res.status + ').' };
+  } catch (e) { r = { result: '시작하지 못했습니다. 잠시 뒤 다시 시도해 주세요.' }; }
+  const line = String(r.result || (ok ? '큐에 넣었습니다.' : '시작하지 못했습니다.')).split('\n')[0];
+  toast(line, ok ? 'ok' : 'err');
+  const cur = ilEntry();
+  if ($('ilDlg').open && cur && cur.path.toLowerCase() === String(d.project).toLowerCase()) ilMsg(line, !ok);
+  if (r.added === true) {
+    UI.changed('projects');   // 다른 탭(플랫폼 칩·리서치 목록)이 다시 읽도록(storage 이벤트는 보낸 문서에 오지 않으니 자기 문서도 읽는다)
+    loadProjects();
+    try { ilApplyTargets(await ilJson('/api/issues-projects')); ilRenderRepos(); } catch (e) { /* ★ 는 다음에 창을 열 때 */ }
+  }
+  setTimeout(() => { loadOverview(); if ($('ilDlg').open) ilLoadIssues(); }, 700);
 }
 $('fbIn').addEventListener('keydown', e => { if (e.key==='Enter' && !e.shiftKey) { e.preventDefault(); sendFeedback(); } });
 
@@ -890,20 +1137,93 @@ function parseDiff(text) {
   }
   return { head, files };
 }
-/** 파일 묶음을 처음 펼칠 때 줄을 그린다(왼쪽 두 칸 = 수정 전/후 줄 번호). */
+// ---------------------------------------------------------------- diff 문법 강조 (highlight.js, /vendor/highlight/ 에 고정)
+const HL_MAX_LINES = 2000, HL_MAX_CHARS = 200000;                  // 넘으면 평문 + 「문법 강조 생략」
+const HL_LANG = new Map(Object.entries({
+  java: 'java', kt: 'kotlin', kts: 'kotlin', ts: 'typescript', tsx: 'typescript', js: 'javascript', mjs: 'javascript', cjs: 'javascript',
+  jsx: 'javascript', py: 'python', sql: 'sql', yml: 'yaml', yaml: 'yaml', xml: 'xml', html: 'xml', htm: 'xml', css: 'css', md: 'markdown',
+  gradle: 'groovy', sh: 'bash', bash: 'bash', json: 'json', properties: 'properties' }));
+// 강조 결과에서 태그로 인정하는 것: class 가 hljs-[a-z0-9_. -]* 또는 language-[a-z0-9-]+(JSX·html 속 script/style 하위 언어) 인 span 열기, </span>. 그 밖의 '<' 는 전부 거부 대상.
+const HL_TOKEN = /<span class="(hljs-[a-z0-9_. -]*|language-[a-z0-9-]+)">|<\/span>|\n|[^<\n]+|</g;
+/** 파일 경로의 확장자(마지막 조각, 대소문자 무시)로 언어를 고른다. 모르거나 라이브러리가 없으면 null(=평문). 자동 감지는 쓰지 않는다. */
+function hlLang(path) {
+  const base = path.slice(path.lastIndexOf('/') + 1), dot = base.lastIndexOf('.');
+  if (dot < 0 || typeof hljs === 'undefined') return null;
+  const lang = HL_LANG.get(base.slice(dot + 1).toLowerCase());
+  return lang && hljs.getLanguage(lang) ? lang : null;
+}
+/** 강조 HTML 을 줄 단위로 나눈다. 줄 끝에서 열린 span 을 닫고 다음 줄 앞에서 같은 class 로 다시 연다. 허용 밖 태그·짝 불일치면 null. */
+function hlSplit(html) {
+  const lines = [], open = []; let cur = '';
+  for (const m of html.matchAll(HL_TOKEN)) {
+    const t = m[0];
+    if (t === '<') return hlBad('unexpected markup');
+    if (t === '\n') { lines.push(cur + '</span>'.repeat(open.length)); cur = open.map(c => `<span class="${c}">`).join(''); }
+    else if (t === '</span>') { if (!open.length) return hlBad('unbalanced span'); open.pop(); cur += t; }
+    else { if (m[1] !== undefined) open.push(m[1]); cur += t; }
+  }
+  if (open.length) return hlBad('unbalanced span');
+  lines.push(cur); return lines;
+}
+/** 줄 배열(접두 문자 뗀 원문)을 이어서 한 번 칠하고 줄로 나눈다. 줄 수가 달라지면 null. */
+function hlRun(texts, lang) {
+  if (!texts.length) return [];
+  const rows = hlSplit(hljs.highlight(texts.join('\n'), { language: lang, ignoreIllegals: true }).value);
+  if (rows && rows.length !== texts.length) return hlBad('line count mismatch');
+  return rows;
+}
+/** hunk 하나: 수정 전 쪽(공통+삭제)·수정 후 쪽(공통+추가)을 따로 칠해 줄별 결과를 res 에 넣는다. */
+function hlHunk(L, from, to, lang, res) {
+  const oldT = [], oldI = [], newT = [], newI = [];
+  for (let i = from; i < to; i++) {
+    const c = L[i][0]; if (c === '\\') continue;
+    if (c !== '+') { oldT.push(L[i].slice(1)); oldI.push(i); }
+    if (c !== '-') { newT.push(L[i].slice(1)); newI.push(i); }
+  }
+  const o = hlRun(oldT, lang), n = hlRun(newT, lang);
+  if (!o || !n) return false;
+  oldI.forEach((i, k) => { if (L[i][0] === '-') res[i] = o[k]; });
+  newI.forEach((i, k) => { res[i] = n[k]; });
+  return true;
+}
+/** 파일 전체: f.lines 와 같은 길이의 배열(줄별 강조 HTML, 칠하지 않는 줄은 null). 하나라도 실패하면 null. */
+function hlFile(f, lang) {
+  const L = f.lines, res = new Array(L.length).fill(null); let from = -1;
+  for (let i = 0; i <= L.length; i++) {
+    if (i < L.length && L[i][0] !== '@') continue;
+    if (from >= 0 && !hlHunk(L, from, i, lang, res)) return null;
+    from = i + 1;
+  }
+  return res;
+}
+/** 파일을 칠할지 정한다 → { rows: 줄별 HTML 또는 null(평문), big: 크기 때문에 생략 }. 예외·검사 실패는 평문(경고 한 줄). */
+function hlPrepare(f) {
+  const lang = hlLang(f.path); if (!lang) return { rows: null, big: false };
+  if (f.lines.length > HL_MAX_LINES || f.lines.reduce((a, l) => a + l.length, 0) > HL_MAX_CHARS) return { rows: null, big: true };
+  try { const rows = hlFile(f, lang); if (!rows) hlWarn('diff highlight skipped: ' + hlFail); return { rows, big: false }; }
+  catch { hlWarn('diff highlight skipped: exception'); return { rows: null, big: false }; }
+}
+let hlWarned = false, hlFail = '';
+/** 실패 원인을 기록하고 null 을 돌려준다(경고 문구 구분용). */
+function hlBad(why) { hlFail = why; return null; }
+/** 경고는 페이지당 한 번만(「모두 펼치기」 때 파일마다 쌓이지 않게). */
+function hlWarn(msg) { if (hlWarned) return; hlWarned = true; console.warn(msg); }
+/** 파일 묶음을 처음 펼칠 때 줄을 그린다(왼쪽 두 칸 = 수정 전/후 줄 번호). 코드 글자는 강조 결과(이스케이프된 HTML)이거나 esc() 평문. */
 function dfFill(el) {
   if (!el.open || el.dataset.done) return;
   const f = diffFiles[+el.dataset.i]; if (!f) return;
   el.dataset.done = '1';
-  let o = 0, n = 0, h = '';
-  for (const l of f.lines) {
+  const { rows, big } = hlPrepare(f);
+  const code = (l, k) => rows && rows[k] != null ? esc(l[0] || ' ') + rows[k] : esc(l) || ' ';
+  let o = 0, n = 0, h = big ? '<div class="l meta">큰 파일 — 문법 강조 생략</div>' : '';
+  f.lines.forEach((l, k) => {
     const c = l[0];
     if (c === '@') { const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(l); if (m) { o = +m[1]; n = +m[2]; } h += `<div class="l hunk">${esc(l)}</div>`; }
-    else if (c === '+') h += `<div class="l add"><i></i><i>${n++}</i>${esc(l)}</div>`;
-    else if (c === '-') h += `<div class="l del"><i>${o++}</i><i></i>${esc(l)}</div>`;
+    else if (c === '+') h += `<div class="l add"><i></i><i>${n++}</i>${code(l, k)}</div>`;
+    else if (c === '-') h += `<div class="l del"><i>${o++}</i><i></i>${code(l, k)}</div>`;
     else if (c === '\\') h += `<div class="l meta">${esc(l)}</div>`;
-    else h += `<div class="l"><i>${o++}</i><i>${n++}</i>${esc(l)||' '}</div>`;
-  }
+    else h += `<div class="l"><i>${o++}</i><i>${n++}</i>${code(l, k)}</div>`;
+  });
   el.querySelector('.dfb').innerHTML = `<div class="w">${h || '<div class="l meta">표시할 줄이 없습니다(바이너리이거나 내용 변경 없음)</div>'}</div>`;
 }
 function dfAll(open) { document.querySelectorAll('#diff .df').forEach(e => { if (e.style.display !== 'none') e.open = open; }); }

@@ -1,6 +1,6 @@
 # Dev Agent — 로컬 에이전트 운용 플랫폼
 
-로컬 PC 에서 도는 에이전트 운용 플랫폼입니다. 라벨이 붙은 GitHub 이슈를 **분석 → 설계 확인 → 수정 → 검증 → 리뷰 확인 → 브랜치 푸시·MR** 까지 대화형으로 처리하고, 소스를 훑어 문서로 답하는 **질의**, 예약 실행(**루틴**)을 한 화면에서 다룹니다. 메신저를 연결하면(`MessengerPort` 어댑터) 자기 대화로 `이슈 …`·`질문 …` 명령을 보내고 알림·확인 답을 주고받을 수 있습니다. LLM 호출은 전부 **Claude Code CLI(headless)** 입니다(API 키 없이 구독 로그인).
+로컬 PC 에서 도는 에이전트 운용 플랫폼입니다. 라벨이 붙은 GitHub 이슈를 **분석 → 설계 확인 → 수정 → 검증 → 리뷰 확인 → 브랜치 푸시·PR** 까지 대화형으로 처리하고, 소스를 훑어 문서로 답하는 **질의**, 예약 실행(**루틴**)을 한 화면에서 다룹니다. 메신저를 연결하면(`MessengerPort` 어댑터) 자기 대화로 `이슈 …`·`질문 …` 명령을 보내고 알림·확인 답을 주고받을 수 있습니다. LLM 호출은 전부 **Claude Code CLI(headless)** 입니다(API 키 없이 구독 로그인).
 
 > 모든 화면은 localhost 전용입니다. 메신저는 **사용자 자신의 대화 하나**(받기·보내기)만 다루며, 이슈 에이전트의 확인은 자기 대화/로컬 대시보드에서만 받습니다.
 
@@ -14,8 +14,8 @@
 
 | 트리거 | 누가 | 동작 |
 |---|---|---|
-| **메신저 명령** | 내가 자기 대화로 보냄 | `이슈 …`(에이전트 명령) · `질문 …`(리서치 접수) · 확인 대기 중이면 진행·중단·피드백 답 |
-| **GitHub 이슈 에이전트** | 라벨 `ai-fix` 이슈(2분 스캔) / `이슈 group/repo#12` | 분석 → **설계 확인** → 수정 → **검증(봇 검사 + 독립 리뷰, 실패 시 자동 재수정)** → **리뷰 확인** → 컨벤션 브랜치 푸시 → 이슈 코멘트·Draft MR |
+| **메신저 명령** | 내가 자기 대화로 보냄 | `이슈 …`(에이전트 명령) · `질문 …`(리서치 접수) · 확인 대기 중이면 진행·중단·피드백 답. Telegram 은 `/` 메뉴로도(아래 「Telegram `/` 명령」) |
+| **GitHub 이슈 에이전트** | 라벨 `ai-fix` 이슈(2분 스캔) / `이슈 group/repo#12` | 분석 → **설계 확인** → 수정 → **검증(봇 검사 + 독립 리뷰, 실패 시 자동 재수정)** → **리뷰 확인** → 컨벤션 브랜치 푸시 → 이슈 코멘트·Draft PR |
 | **리서치** | 대시보드 「리서치」 탭 / `질문 batch: …` | 대상 프로젝트 소스를 **읽기 전용**으로 훑어 마크다운 문서(요약·표·근거·미확인)로 답. 후속 질문은 같은 세션 재사용. 코드 수정·빌드 없음 |
 
 **안전 설계**: 메신저 포트에는 방 목록 조회·다른 방 읽기·그룹 전송이 없습니다(자기 대화 받기·보내기만). 봇 생성물 접두어(`[이슈]`/`[질의]`/`[봇]`)가 붙은 글은 어댑터가 자기가 보낸 글로 걸러야 합니다.
@@ -36,7 +36,7 @@
 
 탭을 옮길 때 화면을 새로 읽지 않습니다 — 한 번 연 탭은 뒤에 그대로 두고 보이기만 바꾸므로 선택한 세션·스레드와 실시간 로그가 유지되고, 가려진 탭은 주기 조회를 쉽니다. 에이전트·리서치 탭은 왼쪽 목록과 본문 사이를 끌어 폭을 조절할 수 있고(더블클릭 = 기본 폭), 선택 상자는 항목이 많으면 검색칸이 붙습니다.
 
-상단바 오른쪽 배터리 옆의 `v1.12.0` 이 실행 중인 버전입니다(major.minor.patch — 호환이 깨지는 변경 / 기능 추가 / 수정). 플랫폼 탭은 시스템 · 에이전트 설정/스킬 · MCP 서버/연동 세 열로 배치됩니다.
+상단바 오른쪽 배터리 옆의 `v2.7.4` 같은 표기가 실행 중인 버전입니다(major.minor.patch — 호환이 깨지는 변경 / 기능 추가 / 수정). 플랫폼 탭은 시스템 · 에이전트 설정/스킬 · MCP 서버/연동 세 열로 배치됩니다.
 
 **알림함** — 모든 화면 상단의 종 버튼(Alt+N)을 누르면 작은 패널에 알림이 시간순으로 쌓여 있습니다. 메신저와 무관한 플랫폼 자체 알림입니다(메신저가 없어도 동작).
 
@@ -56,7 +56,7 @@
 
 **메신저** — 플랫폼 알림(이슈 · 리서치 · 시스템)을 메신저로 보낼지 유형별로 켜고 끕니다.
 
-**에이전트 대시보드 · 활동 로그** — 7단계 스테퍼(분석 → 설계 확인 → 코드 수정 → 검증 → 리뷰 확인 → 푸시·MR → 완료)와 Claude 가 지금 읽고·고치고·실행하는 것을 줄 단위로 흘려보내는 실시간 로그(SSE). 줄을 누르면 프롬프트·전체 출력이 펼쳐집니다.
+**에이전트 대시보드 · 활동 로그** — 7단계 스테퍼(분석 → 설계 확인 → 코드 수정 → 검증 → 리뷰 확인 → 푸시·PR → 완료)와 Claude 가 지금 읽고·고치고·실행하는 것을 줄 단위로 흘려보내는 실시간 로그(SSE). 줄을 누르면 프롬프트·전체 출력이 펼쳐집니다.
 
 ![대시보드 활동 로그](docs/images/agent-activity.png)
 
@@ -69,6 +69,8 @@
 ![리서치 탭](docs/images/research-running.png)
 
 **설계안 / 검증 / Diff 탭** — 분석 결과(작업 유형·원인·수정 설계·브랜치 계획), 봇 검사 결과와 독립 리뷰어의 PASS/FAIL 근거, 작업트리 또는 푸시된 커밋의 diff. 문서는 절마다 카드로 나뉘고(확인 필요·위험은 강조, 검사 결과와 판정은 배지), Diff 는 파일별로 접혀 있어 파일 목록(+추가 −삭제)을 먼저 보고 필요한 파일만 펼쳐 줄 번호와 함께 봅니다(이름으로 거르기 · 모두 펼치기/접기).
+
+**Diff 문법 강조 (2.7.4)** — Diff 의 코드 글자에 VS Code Dark+/Light+ 색으로 문법 색이 입혀지고, 테마(Alt+T)를 바꾸면 색도 따라 바뀝니다. 확장자로 언어를 정하며(Java·Kotlin·TS/JS·Python·SQL·YAML·XML/HTML·CSS·Markdown·Gradle·Shell·JSON·properties), 모르는 확장자나 너무 큰 파일(2,000줄·20만 자 초과)은 평문으로 보입니다. 라이브러리(highlight.js)는 앱에 포함돼 있어 외부망이 필요 없습니다.
 
 | 설계안 | 검증 | Diff |
 |---|---|---|
@@ -98,7 +100,7 @@
 
 | 포트 | 역할 | 현재 어댑터 | 설정 |
 |---|---|---|---|
-| `messenger/MessengerPort` | 자기 대화의 새 메시지 받기 · 자기 대화로 보내기 | `messenger/none/NoMessengerAdapter`(메신저 없음 — 기본) | `PLATFORM_MESSENGER=none` |
+| `messenger/MessengerPort` | 자기 대화의 새 메시지 받기 · 자기 대화로 보내기 | `messenger/none/NoMessengerAdapter`(메신저 없음 — 기본) · `messenger/telegram/TelegramMessengerAdapter`(Telegram 봇 1:1 대화) | `PLATFORM_MESSENGER=none` \| `telegram` |
 | `agent/CodingAgent` | 작업 디렉터리에서 도구를 쓰며 여러 턴 (이슈 분석·수정·검증, 질의) | `agent/claude/ClaudeCliAgent` | `PLATFORM_CODING_AGENT=claude-cli` |
 
 - **전송은 자기 대화로만 갑니다**(`MessengerPort.sendSelf` — 방을 고르는 인자가 없습니다). 알림 유형별 켜고 끄기는 코어(`messenger/MessengerService`)가 적용합니다.
@@ -107,7 +109,8 @@
 ![연동 카드](docs/images/admin-platform.png)
 
 - **상태 보고 규약**: 모든 포트는 `health()`(즉시 응답, 네트워크·LLM 호출 없음)를 구현하고, 코딩 에이전트 포트는 토큰을 쓰지 않는 `selfTest()` 도 구현합니다. 최근 호출 기록은 `platform/CallStats` 로 남깁니다.
-- **새 메신저(예: Slack · Discord · Telegram)**: `MessengerPort` 를 구현한 어댑터(예: `messenger/slack/SlackMessengerAdapter`)를 만들고 `@ConditionalOnProperty(prefix = "platform", name = "messenger", havingValue = "slack")` 를 붙인 뒤 `PLATFORM_MESSENGER=slack`. 구현할 메서드는 `provider` · `health` · `selfId` · `connect` · `reset` · `receiveSelf(cursor, timeout)`(자기 대화의 새 글을 시간순으로, 글마다 `cursorAfter` 포함, 차단형 허용) · `sendSelf(text)`(자기 대화로 전송) 입니다. 사용자·메시지 id 는 **어댑터가 정하는 문자열**을 그대로 씁니다(64자 이하, `:` 제외). 자기가 보낸 글과 허용하지 않은 대화의 글을 걸러 내는 것은 어댑터 책임입니다. 최소 구현 표면은 테스트의 `FakePort` 참고.
+- **Telegram(2.5.0)**: `PLATFORM_MESSENGER=telegram` + `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`(아래 「Telegram 연결」). 봇과의 **1:1 대화 하나**만 자기 대화로 씁니다 — `getUpdates` long polling(수신 포트·webhook 없음), `sendMessage` 평문(4,000자 단위로 나눠 전송). 허용 대화가 아닌 글(다른 사람·그룹·사진·편집)은 버리고 답하지 않으며, 처음 시작할 때 쌓여 있던 글은 명령으로 실행하지 않습니다.
+- **새 메신저(예: Slack · Discord)**: `MessengerPort` 를 구현한 어댑터(예: `messenger/slack/SlackMessengerAdapter`)를 만들고 `@ConditionalOnProperty(prefix = "platform", name = "messenger", havingValue = "slack")` 를 붙인 뒤 `PLATFORM_MESSENGER=slack`. 구현할 메서드는 `provider` · `health` · `selfId` · `connect` · `reset` · `receiveSelf(cursor, timeout)`(자기 대화의 새 글을 시간순으로, 글마다 `cursorAfter` 포함, 차단형 허용) · `sendSelf(text)`(자기 대화로 전송) 입니다. 사용자·메시지 id 는 **어댑터가 정하는 문자열**을 그대로 씁니다(64자 이하, `:` 제외). 자기가 보낸 글과 허용하지 않은 대화의 글을 걸러 내는 것은 어댑터 책임입니다. 최소 구현 표면은 테스트의 `FakePort` 참고.
 - **새 코딩 에이전트(예: Claude API)**: `CodingAgent` 를 구현하고 같은 방식으로 조건을 붙입니다. `CodingAgent` 구현체는 세션 이어가기(`resume`), 허용 도구 사상, 진행 이벤트(`Listener`), 상한 예외(`AgentTimeoutException`/`UsageLimitException`), 사용량 기록(`UsageService.record`)을 지켜야 합니다.
 
 > ⚠️ Claude 구독을 자동화에 쓰는 것이 약관상 허용되는지는 사용하는 요금제 기준으로 직접 확인하세요.
@@ -140,7 +143,7 @@
                       REVIEW_WAIT ──피드백──▶ 추가 수정 → 검증 → REVIEW_WAIT
                             │ 진행                 (diff 로 전체 diff)
                             ▼
-                        PUSHING     {유형}/{일감번호} 브랜치 커밋·푸시 → 이슈 코멘트 + Draft MR(→ develop)
+                        PUSHING     {유형}/{일감번호} 브랜치 커밋·푸시 → 이슈 코멘트 + Draft PR(→ develop)
                             ▼
                          DONE       어느 단계든 「중단」→ ABORTED, 오류 → FAILED
 ```
@@ -161,7 +164,7 @@
 
 **명령**(`이슈 …`): `상태` · `목록` · `스캔`(즉시) · `프로젝트 [추가|삭제 group/repo]` · `중단 [대상]` · `group/repo#12` 또는 이슈 URL · `도움말`. 관리 페이지와 대시보드에서도 같은 일을 합니다(`POST /api/issues-reply`, `/api/issues-command`).
 
-**에이전트 화면에서 바로**: 「새 이슈」로 GitHub 이슈를 등록합니다(`POST /api/issues-create` — 대상 프로젝트만, "등록 후 바로 시작"이면 스캔 라벨을 붙이고 곧바로 큐에 넣음). 「이슈 목록」은 고른 프로젝트의 열린 이슈(최근 갱신 순 50건, `GET /api/issues-list?project=`)와 에이전트 상태를 보여 주고, 라벨이 없는 이슈를 「시작」하거나 실패·중단된 이슈를 「다시 시작」합니다(완료된 이슈는 「보기」만 — 미흡하면 새 이슈로. 창을 열 때만 조회). 「가져오기」는 2분 주기를 기다리지 않고 라벨 스캔을 즉시 돌립니다. 확인 대기 중 입력칸에 글을 쓴 채 「진행」을 누르면 코멘트가 함께 전달됩니다(`note` 파라미터) — 설계 확인에서는 설계대로 수정하되 추가 지시로 반영, 리뷰 확인에서는 푸시하지 않고 그 내용부터 수정·검증한 뒤 다시 확인을 받습니다.
+**에이전트 화면에서 바로**: 「새 이슈」로 GitHub 이슈를 등록합니다(`POST /api/issues-create` — 대상 프로젝트만, "등록 후 바로 시작"이면 스캔 라벨을 붙이고 곧바로 큐에 넣음). 「이슈 목록」은 「저장소 | 이슈」 두 칸 창으로, 대상 프로젝트(★)뿐 아니라 내 GitHub 저장소(비공개 포함)를 골라 그 저장소의 열린 이슈(최근 갱신 순 50건, `GET /api/issues-list?project=`)와 에이전트 상태를 보여 주고, 라벨이 없는 이슈를 「시작」하거나 실패·중단된 이슈를 「다시 시작」합니다(완료된 이슈는 「보기」만 — 미흡하면 새 이슈로. 창을 열 때만 조회). 대상이 아닌 저장소의 이슈를 시작하면 확인을 한 번 받은 뒤(`POST /api/issues-start`) 그 저장소가 자동으로 대상 프로젝트에 추가되고, 보관된 저장소는 시작할 수 없습니다(2.4.0). 플랫폼 탭 등 다른 탭에서 바꾼 대상 프로젝트는 에이전트 탭으로 돌아올 때 다시 읽어 반영됩니다(2.4.1). 「가져오기」는 2분 주기를 기다리지 않고 라벨 스캔을 즉시 돌립니다. 확인 대기 중 입력칸에 글을 쓴 채 「진행」을 누르면 코멘트가 함께 전달됩니다(`note` 파라미터) — 설계 확인에서는 설계대로 수정하되 추가 지시로 반영, 리뷰 확인에서는 푸시하지 않고 그 내용부터 수정·검증한 뒤 다시 확인을 받습니다.
 
 ![이슈 목록](docs/images/agent-issues.png)
 
@@ -177,7 +180,7 @@
 
 - 브랜치 `{feature|fix|refactor|doc|hotfix}/{이슈번호}`(예 `fix/12`) — 유형은 분석 결과의 `## 작업 유형`(피드백 `작업 유형: …` 로 변경 가능). 이슈 번호가 곧 브랜치 번호입니다.
 - 모든 유형이 저장소 기본 브랜치에서 분기해 기본 브랜치로 Draft PR 을 올립니다(hotfix 도 같음). 같은 이름이 원격에 있으면 `-ai`, 또 있으면 `-ai-r<MMddHHmm>`. 기본 브랜치 직접 푸시·강제 푸시는 없습니다.
-- 커밋 첫 줄 `feat|fix|docs|style|refactor|test|chore: 제목`, MR 제목 `Draft: <커밋 제목>`. 같은 이름의 원격 브랜치가 있으면 `-ai`, 또 있으면 `-ai-r<MMddHHmm>`. 강제 푸시 없음. 커밋 작성자는 `ISSUE_GIT_USER_NAME/EMAIL`(기본 dev-agent).
+- 커밋 첫 줄 `feat|fix|docs|style|refactor|test|chore: 제목`, PR 제목 `Draft: <커밋 제목>`. 같은 이름의 원격 브랜치가 있으면 `-ai`, 또 있으면 `-ai-r<MMddHHmm>`. 강제 푸시 없음. 커밋 작성자는 `ISSUE_GIT_USER_NAME/EMAIL`(기본 dev-agent).
 
 ### 동시 처리 · 실행 상한
 
@@ -281,11 +284,10 @@ git commit/push 는 Claude 가 아니라 봇이 합니다. PowerShell 도구는 
 
 ### 준비
 
-GitHub fine-grained PAT(저장소 선택 "Only select repositories"로 대상 저장소만 · 권한 Contents·Issues·Pull requests 읽기/쓰기 + Metadata 읽기 · 만료 90일 안팎 · 개인 계정 저장소만) → `.env` 에 `ISSUE_ENABLED=true`, `GITHUB_TOKEN`, `ISSUE_PROJECTS`(초기값, `owner/repo`) → 재시작 → 이슈에 `ai-fix` 라벨. 토큰 만료·접근 불가는 플랫폼 탭 "설치 점검"의 GitHub 항목이 미리 알립니다(만료 14일 전부터 경고). 대상 프로젝트는 이후 관리 페이지 칩이나 `이슈 프로젝트 추가 owner/repo` 로 바꿉니다.
+GitHub fine-grained PAT(비공개 저장소를 쓰려면 Repository access 를 "All repositories"(개인 계정 저장소 전부, 조직 저장소 제외)로 · 권한 `Issues`·`Contents`·`Pull requests` 는 Read and write, `Metadata` 는 Read · 만료 90일 안팎. 토큰이 새면 개인 저장소 전부가 노출된다. 서버 .env(권한 600)에만 두고, 앱은 대상 프로젝트로 고른 저장소만 처리한다) → `.env` 에 `ISSUE_ENABLED=true`, `GITHUB_TOKEN`, `ISSUE_PROJECTS`(초기값, `owner/repo`) → 재시작 → 이슈에 `ai-fix` 라벨. 토큰 만료·접근 불가는 플랫폼 탭 "설치 점검"의 GitHub 항목이 미리 알립니다(만료 14일 전부터 경고). 대상 프로젝트는 이후 플랫폼 탭 「GitHub에서 고르기」, 직접 입력(칩) 또는 `이슈 프로젝트 추가 owner/repo` 로 바꿉니다(대상 상한 50개).
 
 ---
 
-## 설치 & 실행
 ## 설치 & 실행
 
 실행 방식은 둘뿐입니다. 서버는 jar + systemd, 개발 PC 는 `java -jar` 입니다. 둘 다 같은 jar·같은 화면이고 내장 PostgreSQL 또는 외부 DB(`DB_URL`)를 씁니다.
@@ -308,7 +310,29 @@ java -jar build/libs/dev-agent.jar   # 4) 실행 (작업 디렉터리 = 홈: .en
 - `.env` 가 없으면 첫 기동이 틀을 만듭니다(메신저 없음 모드). 채운 뒤 다시 실행합니다.
 - 감시자가 없으므로 화면의 「재시작」은 거부됩니다(종료 후 다시 실행). 종료는 `POST /api/system/shutdown` 또는 프로세스 종료.
 - 같은 PC 에서 인스턴스를 둘 띄울 때는 `ADMIN_PORT` 와 작업 디렉터리를 따로 줍니다.
-- 메신저는 선택 사항입니다. 기본은 메신저 없이 화면(에이전트·리서치·플랫폼)만 씁니다 — 확인·알림은 대시보드로. 연결하려면 `MessengerPort` 어댑터를 추가합니다.
+- 메신저는 선택 사항입니다. 기본은 메신저 없이 화면(에이전트·리서치·플랫폼)만 씁니다 — 확인·알림은 대시보드로. 연결하려면 `PLATFORM_MESSENGER=telegram`(아래 「Telegram 연결」) 또는 `MessengerPort` 어댑터를 추가합니다.
+
+### Telegram 연결
+1. Telegram 에서 BotFather 로 봇을 만들고 받은 토큰을 `.env` 의 `TELEGRAM_BOT_TOKEN` 에, `PLATFORM_MESSENGER=telegram` 을 넣습니다(토큰은 비밀값 — `.env` 에만, 자식 프로세스에는 전달되지 않음).
+2. `TELEGRAM_CHAT_ID`(봇과 나의 1:1 대화 id, 정수)를 모르면 비워 둔 채 재시작 → 플랫폼 탭 설치 점검의 메신저 항목 「고치는 방법」에 보이는 **페어링 코드**(8자, 재시작마다 새로 만들어지고 메모리에만 있음)를 봇에게 1:1 로 보냄 → 「다시 점검」으로 나온 id·이름·시각을 확인해 `TELEGRAM_CHAT_ID` 에 넣고 다시 재시작합니다. 코드를 보낸 대화만 후보가 되므로 봇 이름을 아는 다른 사람의 글로는 바뀌지 않습니다. 비었거나 숫자가 아니면 기동은 되지만 어떤 글도 명령이 되지 않습니다.
+3. 플랫폼 탭 연동 카드의 메신저 테스트로 테스트 글 수신을 확인하고, 봇에게 `이슈 스캔` 을 보내 답을 확인합니다. 허용 대화에서 `/` 를 누르면 명령 메뉴가 뜹니다(아래 「Telegram `/` 명령」).
+### Telegram `/` 명령 (2.6.0)
+허용 대화에서 `/` 를 누르면 메뉴가 뜨고(시작할 때 `setMyCommands` 를 허용 대화 하나에만 등록 — 다른 계정에는 보이지 않음), 고른 명령은 어댑터가 한글 명령으로 바꿔 처리합니다. 한글 명령도 그대로 쓸 수 있고, 등록이 실패해도 연결·수신은 계속됩니다(플랫폼 탭 메신저 상세 `commands`).
+
+| `/` 명령 | 설명 | 같은 한글 명령 |
+|---|---|---|
+| `/scan` · `/status` · `/list` | 스캔 · 진행 현황 · 최근 세션 | `이슈 스캔` · `이슈 상태` · `이슈 목록` |
+| `/issue <owner/repo#n · URL>` | 이슈 하나 시작 | `이슈 …` |
+| `/ask <프로젝트>: <질문>` | 리서치 질문 | `질문 …` |
+| `/go [repo#n]` · `/diff [repo#n]` · `/verify [repo#n]` | 확인 대기 진행 · 변경 내용 · 검증만 다시 | `진행` · `diff` · `검증` |
+| `/feedback [repo#n] <글>` | 확인 대기 피드백 | `피드백: …` |
+| `/stop [repo#n]` | 이슈 세션 중단 | `이슈 중단 [repo#n]` |
+| `/projects` · `/project_add <owner/repo>` · `/project_remove <owner/repo>` | 대상 프로젝트 | `이슈 프로젝트 [추가\|삭제 …]` |
+| `/help` | 명령 목록(어댑터가 답함) | — |
+
+- **선택 버튼(2.7.0)**: `/ask`·`/issue`·`/project_remove` 를 인자 없이 보내면 고르기 버튼이 뜨고, 확인 대기 알림에는 [진행]·[diff]·[검증]·[피드백]·[중단] 버튼이 붙습니다(허용 대화가 설정돼 있을 때만). 글 입력이 필요한 단계(질문·피드백)는 안내 글에 **답장**으로 보냅니다(10분 안). 버튼은 허용 대화의 본인만 누를 수 있고 다른 계정의 누름은 무시합니다. 시작·삭제·[진행] 같은 버튼은 한 번만 쓸 수 있고(다시 누르면 「이미 처리한 버튼」 안내), 메뉴 버튼은 30분·확인 대기 버튼은 72시간 뒤 만료되며 재시작하면 모두 사라집니다 — 만료·처리된 버튼은 안내만 하고, 모든 답 글은 버튼 없이 명령으로도 같은 일을 할 수 있습니다.
+- **중단 대상(2.7.2)**: `/stop`·`이슈 중단` 은 작업 중·확인 대기 세션뿐 아니라 대기열 세션(NEW·PREPARING·READY)도 멈춥니다. 인자 없이 쓰면 중단 대상이 전체 1건일 때만 바로 중단하고, 2건 이상이면 목록을 보여 주며 `repo#n` 지정을 요청합니다.
+- 주의: JDK 의 `jdk.httpclient.HttpClient.log` 로깅을 켜면 토큰이 든 요청 주소가 로그에 남습니다 — 켜지 마세요.
 - 접근 범위는 `127.0.0.1` 전용입니다. 계정·토큰은 `.env` 밖으로 나가지 않고 화면에서 다루지 않습니다.
 
 ![시스템 · 설치 점검](docs/images/platform-system.png)
@@ -327,18 +351,19 @@ java -jar build/libs/dev-agent.jar   # 4) 실행 (작업 디렉터리 = 홈: .en
 | 키 | 설명 |
 |---|---|
 | `MCP_ENABLED` / `MCP_AGENT_ENABLED` | 사용자 정의 MCP 기능 · 에이전트 실행에 MCP 도구 붙이기 |
-| `ISSUE_ENABLED` / `ISSUE_PROJECTS` / `ISSUE_LABEL` | 이슈 에이전트 · 대상 저장소 초기값 `owner/repo`(DB 우선) · 라벨(ai-fix) |
+| `ISSUE_ENABLED` / `ISSUE_PROJECTS` / `ISSUE_LABEL` | 이슈 에이전트 · 대상 저장소 초기값 `owner/repo`(DB 우선, 상한 50개) · 라벨(ai-fix). 화면용 API: `GET /api/issues-repos?refresh=`(내 소유 저장소 목록, 60초 캐시, 최대 1,000개), `POST /api/issues-projects/set`(form `path` 여러 개 — 대상 프로젝트 일괄 저장) |
 | `GITHUB_TOKEN` / `GITHUB_API_URL` | GitHub fine-grained PAT(비어도 기동, 설치 점검이 알림 — 자식 프로세스에는 전달되지 않음) · API 주소(기본 `https://api.github.com`, https 만 — 시험용 localhost http 는 경고) |
 | `GITHUB_TRUSTED_AUTHORS_ONLY` | 기본 `true`: 이슈 본문·코멘트 작성자가 저장소 OWNER/MEMBER/COLLABORATOR 일 때만 처리·프롬프트에 반영(그 밖은 건너뛰고 로그). 라벨(`ISSUE_LABEL`)이 비면 스캔하지 않는다(설치 점검 fail) |
 | `ISSUE_SCAN_INTERVAL_MS` / `ISSUE_CONCURRENCY` / `ISSUE_PREFETCH` / `ISSUE_WAIT_REMIND_MS` | 스캔 2분 · 동시 2건 · 선분석 · 대기 리마인더 4h |
-| `ISSUE_GIT_USER_NAME` / `ISSUE_GIT_USER_EMAIL` / `ISSUE_COMMENT_ON_ISSUE` / `ISSUE_CREATE_PR` | 커밋 작성자(MR·코멘트 서명 동일) · 이슈 코멘트 · Draft MR |
+| `ISSUE_GIT_USER_NAME` / `ISSUE_GIT_USER_EMAIL` / `ISSUE_COMMENT_ON_ISSUE` / `ISSUE_CREATE_PR` | 커밋 작성자(PR·코멘트 서명 동일) · 이슈 코멘트 · Draft PR |
 | `ISSUE_BRANCH_PREFIXES` | 브랜치 접두어(작업 유형, 기본 feature,fix,refactor,doc,hotfix) |
 | `ISSUE_AGENT_MODEL` / `ISSUE_AGENT_EFFORT` / `ISSUE_AGENT_FIX_TOOLS` / `ISSUE_AGENT_TEST_HINT` | 코딩용 모델·노력 초기값(관리 페이지 값이 우선) · 수정 단계 허용 명령 · 검증 명령 안내 |
-| `ISSUE_AGENT_TIMEOUT_MS` / `ISSUE_AGENT_MAX_TURNS` / `ISSUE_AGENT_FIX_TIMEOUT_MS` / `ISSUE_AGENT_FIX_MAX_TURNS` / `ISSUE_AGENT_IDLE_TIMEOUT_MS` | 분석 60분/80턴 · 개발 4시간/600턴 · 무응답 20분 |
+| `ISSUE_AGENT_TIMEOUT_MS` / `ISSUE_AGENT_MAX_TURNS` / `ISSUE_AGENT_FIX_TIMEOUT_MS` / `ISSUE_AGENT_FIX_MAX_TURNS` / `ISSUE_AGENT_IDLE_TIMEOUT_MS` | 분석 60분/80턴 · 개발 4시간/600턴 · 무응답 45분 |
 | `ISSUE_VERIFY_ENABLED` / `ISSUE_VERIFY_MAX_RETRIES` / `ISSUE_VERIFY_REVIEWER` / `ISSUE_VERIFY_MODEL` / `ISSUE_VERIFY_EFFORT` / `ISSUE_VERIFY_COMMANDS` / `ISSUE_VERIFY_REVIEWER_TIMEOUT_MS` | 검증 단계 · 자동 재수정 2회 · 독립 리뷰어 · 리뷰어 모델/노력 · 프로젝트별 검사 명령 · 리뷰어 상한 60분 |
 | `RESEARCH_ENABLED` / `RESEARCH_TIMEOUT_MS` / `RESEARCH_MAX_TURNS` / `RESEARCH_MODEL` / `RESEARCH_EFFORT` / `RESEARCH_VERIFY` / `RESEARCH_ATTACHMENT_KEEP_DAYS` | 질의 워크플로우 · 질문 1건 상한 30분/60턴 · 기본 모델/노력(비우면 기획 모델) · 2차 검증 기본값 · 첨부 이미지 보관 일수(기본 7) |
 | `MAINTAIN_ENABLED` / `MAINTAIN_REPO_DIR` / `MAINTAIN_MODEL` / `MAINTAIN_EFFORT` / `MAINTAIN_TIMEOUT_MS` / `MAINTAIN_MAX_TURNS` / `MAINTAIN_TOOLS` | 플랫폼 관리(렌치 버튼 채팅 창) · 소스 저장소 경로(비우면 실행 디렉터리가 소스 저장소일 때만 켜짐) · 기본 모델/노력(비우면 '개발') · 요청 1건 상한 2시간/300턴 · 허용 도구(`git push` 는 넣어도 금지) |
 | `PLATFORM_MESSENGER` / `PLATFORM_CODING_AGENT` | 포트 구현체 선택(기본 none / claude-cli) |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` / `TELEGRAM_API_URL` | Telegram 어댑터용(`PLATFORM_MESSENGER=telegram` 일 때). 봇 토큰(비밀값, 비어도 기동 — 설치 점검이 알림, 자식 프로세스에는 전달되지 않음) · 허용할 1:1 대화 id(정수) · Bot API 주소(기본 `https://api.telegram.org`, https 만 · userinfo·쿼리·`#` 불가) |
 | `BOT_JAVA_OPTS`(환경변수) | 봇 JVM 옵션. 기본 `-XX:+UseSerialGC -Xms32m -Xmx512m -XX:TieredStopAtLevel=1`(로컬 경량 운용) |
 | `ISSUE_WORK_DIR` | 에이전트 작업 디렉터리(clone·worktree·MCP 설정·스킬 파일). **이 저장소 밖 경로로 지정** — 안에 두면 에이전트 세션이 이 저장소의 CLAUDE.md 를 읽는다 |
 | `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` / `ADMIN_PORT` | PostgreSQL(`DB_URL` 을 **비우면 내장 DB**, 포트는 `DB_EMBEDDED_PORT` 기본 54329) · 관리 페이지 포트(8777) |
@@ -355,7 +380,7 @@ src/main/java/io/github/lib0823/devagent/
   boot/       Bootstrap(.env 틀·메신저 없음 모드·내장 DB·초기 스키마) · EmbeddedDb
   routine/    Routine · RoutineMapper · RoutineService(예약 질의: 1분 틱 → 질의 접수)
   config/     Gw/Platform/Claude/Issue/Mcp Properties(record)
-  messenger/  MessengerPort(포트: 자기 대화 받기·보내기) · MessengerService(알림 유형 켜고 끄기) · IncomingMessage/SelfInbox/SelfMessage · none/(메신저 없음 어댑터)
+  messenger/  MessengerPort(포트: 자기 대화 받기·보내기) · MessengerService(알림 유형 켜고 끄기) · IncomingMessage/SelfInbox/SelfMessage · none/(메신저 없음 어댑터) · telegram/(Telegram 어댑터)
   command/    MessengerCommandRouter(`이슈 …`·`질문 …` 분기) · MessengerReceiver(자기 대화 수신 루프)
   llm/        UsageService · ClaudeUsageMapper(토큰 사용량 기록)
   agent/      CodingAgent(포트) · claude/ClaudeCliAgent(claude -p, stream-json, 단계별 상한)
@@ -379,7 +404,10 @@ docs/                 images/
 - **중지/재시작**: 서버는 `systemctl`, 개발 PC 는 프로세스 종료 후 다시 실행. 플랫폼 > 시스템 > 재시작은 systemd 로 뜬 경우만 동작합니다. 재시작은 이슈 세션이 대기 상태일 때만(`GET /api/issues`).
 - **로그**: `logs/dev-agent.log`(10MB 롤링, 7일). 점검 API: `/api/agent/overview`.
 - `.env`(토큰·비밀번호), `work/`, `tools/`, `build/`, `logs/`, `pgdata/` 는 커밋 제외. 토큰은 코드·설정 파일·메모리에 적지 않습니다.
+- **토큰 가림(2.7.3)**: GitHub·Telegram 토큰은 설정 객체(`GitHubProperties`·`TelegramProperties`)를 문자열로 찍어도 `***` 로 가려집니다. Telegram 응답은 요청을 시작한 때부터 제한 시간 안에 본문까지 다 받지 못하면 끊습니다.
 
 ## 라이선스
 
 [MIT](LICENSE)
+
+서드파티: 에이전트 화면 Diff 문법 강조에 highlight.js 11.12.0(BSD-3-Clause)을 그대로 포함합니다 — 라이선스 원문은 `src/main/resources/static/vendor/highlight/LICENSE`.

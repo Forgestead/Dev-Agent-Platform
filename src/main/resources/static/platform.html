@@ -48,7 +48,7 @@
               <button class="btn" id="modelSaveBtn" onclick="saveModels()">저장</button>
             </div>
           </div>
-          <div class="sec" style="margin:14px 0 6px"><span>대상 프로젝트</span><span class="n" id="projCount">0</span></div>
+          <div class="sec proj-sec" style="margin:14px 0 6px"><span>대상 프로젝트</span><span class="n" id="projCount">0</span><span class="sp"></span><button class="btn sm" id="repoOpenBtn" onclick="repoOpen()" title="토큰이 접근할 수 있는 내 GitHub 저장소 목록에서 체크로 고릅니다">GitHub에서 고르기</button></div>
           <div id="projList" class="chips" style="margin-bottom:8px"></div>
           <div class="toolbar">
             <div class="field has-ico"><span class="ico" id="icPlus"></span><input id="projIn" placeholder="추가: owner/repo" autocomplete="off"></div>
@@ -121,6 +121,29 @@
     <div class="bc-btns"><button class="btn" onclick="bundleCancel()">취소</button><button class="btn primary" id="bcOk" onclick="bundleCommit()">가져오기</button></div>
   </div>
 </dialog>
+<dialog class="bundle-confirm repo-pick" id="repoDlg" aria-labelledby="rpTitle" oncancel="repoCancel()">
+  <div class="bc-head">
+    <h3 id="rpTitle">GitHub에서 대상 프로젝트 고르기</h3>
+    <div class="hint">토큰의 Repository access가 'All repositories'가 아니면 고른 저장소만 보입니다.</div>
+    <div class="rp-tools">
+      <input class="in" id="rpFilter" type="search" placeholder="이름 필터 (이 화면 안에서만)" autocomplete="off" aria-label="저장소 이름 필터" oninput="repoFilter()">
+      <button class="btn" id="rpRefresh" onclick="repoLoad(true)">새로고침</button>
+    </div>
+  </div>
+  <div class="bc-body rp-body">
+    <div id="rpStatus" role="status" aria-live="polite"></div>
+    <div id="rpList" class="rp-list"></div>
+    <div id="rpExtraBox" hidden>
+      <div class="rp-sub">목록에 없는 대상 <small>체크를 풀어야 대상에서 빠집니다</small></div>
+      <div id="rpExtra" class="rp-list"></div>
+    </div>
+  </div>
+  <div class="bc-foot">
+    <div class="rp-msg" id="rpMsg" role="status" aria-live="polite" hidden></div>
+    <div class="rp-bar"><span class="hint" id="rpCount"></span>
+      <div class="bc-btns"><button class="btn" onclick="repoCancel()">취소</button><button class="btn primary" id="rpSave" onclick="repoSave()">저장</button></div></div>
+  </div>
+</dialog>
 <script src="/ui.js"></script>
 <script src="/admin.js"></script>
 <script>
@@ -129,6 +152,9 @@ UI.pollAgentChip();
 loadSystem(); loadDoctor(false);
 loadPlatform(); UI.every(loadPlatform, 20000);
 loadModels(); loadProjects(); loadSkills(); loadMcpCustom();
+// 다른 탭(에이전트 「이슈 목록」 시작 등)에서 대상이 바뀌었을 수 있다(T-034) — 칩 목록만 다시 읽는다(열려 있는 「GitHub에서 고르기」 창의 체크 상태는 건드리지 않는다)
+UI.onShow(loadProjects);
+UI.onChange('projects', loadProjects);
 </script>
 </body>
 </html>

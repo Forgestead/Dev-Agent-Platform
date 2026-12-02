@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -54,7 +55,7 @@ public class MessengerService {
     public PortHealth.TestResult selfTest(String text) {
         long t0 = System.currentTimeMillis();
         if ("none".equals(port.provider())) {
-            return new PortHealth.TestResult(false, "메신저가 연결돼 있지 않습니다(메신저 어댑터를 추가하고 PLATFORM_MESSENGER 를 지정)", 0);
+            return new PortHealth.TestResult(false, "메신저가 연결돼 있지 않습니다(PLATFORM_MESSENGER=telegram 과 TELEGRAM_BOT_TOKEN·TELEGRAM_CHAT_ID 를 지정)", 0);
         }
         try {
             connect();
@@ -144,6 +145,33 @@ public class MessengerService {
     public void sendToSelf(String message) {
         log.info("[전송] SELF <- {}", preview(message));
         stats.track(() -> port.sendSelf(message));
+    }
+
+    // ---------------------------------------------------------------- 선택지(버튼) 위임 — 글·버튼 글자는 로그에 남기지 않는다(06 §4.2 규칙 9)
+
+    public boolean supportsChoices() {
+        return port.supportsChoices();
+    }
+
+    /** 글 + 버튼 줄. {@code rows} 가 비어 있으면 버튼 없는 글(로그에 본문을 남기지 않는 전송). */
+    public void sendToSelf(String message, List<List<Choice>> rows) {
+        log.info("[전송] SELF (길이 {}, 버튼 줄 {})", message == null ? 0 : message.length(), rows == null ? 0 : rows.size());
+        if (rows == null || rows.isEmpty()) {
+            stats.track(() -> port.sendSelf(message));
+            return;
+        }
+        stats.track(() -> port.sendSelf(message, rows));
+    }
+
+    /** 답장 입력 요청 글 전송. */
+    public void promptSelf(String message, String inputId) {
+        log.info("[전송] SELF (답장 입력 요청, 길이 {})", message == null ? 0 : message.length());
+        stats.track(() -> port.promptSelf(message, inputId));
+    }
+
+    /** 그 글의 버튼 줄을 지운다. */
+    public void clearChoices(String messageId) {
+        stats.track(() -> port.clearChoices(messageId));
     }
 
     private static String preview(String s) {

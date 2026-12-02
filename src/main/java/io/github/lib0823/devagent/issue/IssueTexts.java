@@ -74,6 +74,28 @@ public final class IssueTexts {
         return new String[] {String.valueOf(hits.get(0).getId()), m.group(3).strip()};
     }
 
+    /** 중단 대상 목록에서 사람이 읽는 상태 말(대기열 NEW·PREPARING·READY는 따로 구분). */
+    static String abortStateLabel(String state) {
+        return switch (state == null ? "" : state) {
+            case IssueSession.NEW -> "대기열";
+            case IssueSession.PREPARING -> "선분석 중";
+            case IssueSession.READY -> "선분석 완료";
+            case IssueSession.ANALYZING -> "분석 중";
+            case IssueSession.DESIGN_WAIT -> "설계 확인 대기";
+            case IssueSession.FIXING -> "수정 중";
+            case IssueSession.VERIFYING -> "검증 중";
+            case IssueSession.REVIEW_WAIT -> "리뷰 확인 대기";
+            case IssueSession.PUSHING -> "푸시 중";
+            default -> state == null ? "" : state;
+        };
+    }
+
+    /** 인자 없는 중단이 2건 이상일 때의 안내: 「중단할 대상을 지정하세요(예: 이슈 중단 shop#1)」 + `ref (상태)` 목록. */
+    static String abortChooseText(List<IssueSession> targets) {
+        return "중단할 대상을 지정하세요(예: 이슈 중단 " + targets.get(0).ref() + ") — 대상 " + targets.size() + "건: "
+                + targets.stream().map(t -> t.ref() + " (" + abortStateLabel(t.getState()) + ")").collect(java.util.stream.Collectors.joining(", "));
+    }
+
     /**
      * 자기방 메시지를 답변으로 해석한다. 인정: 명령 키워드(진행/승인/중단/diff/상태…), 「이슈 …」 명령, 「피드백: 문장」(접두어 뒤 문장을 피드백으로).
      * 그 외(스티커, 잡담, 접두어 없는 문장)는 null — 호출자가 무시한다.

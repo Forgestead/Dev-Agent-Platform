@@ -535,6 +535,39 @@ window.UI = (() => {
   document.addEventListener('visibilitychange', catchUp);
 
   /**
+   * 탭 복귀·변경 신호(T-034, 2.4.1): 처음 한 번만 읽는 데이터를 다른 탭에서 바꿨을 때 다시 읽게 한다. 새 폴링 없음.
+   *  - onShow(fn): 가려졌던 문서가 다시 보일 때(셸 탭 전환·브라우저 탭 복귀) 한 번. 처음 띄울 때는 부르지 않고, 두 계기가 겹쳐도 한 번.
+   *  - changed(kind) / onChange(kind, fn): 같은 출처의 다른 문서에 알린다(localStorage `da-changed`, storage 이벤트).
+   *    받는 문서가 지금 보일 때만 fn 을 부른다(가려진 문서는 onShow 가 다시 읽는다).
+   */
+  const CHANGE_KEY = 'da-changed', SHOW_DEDUPE_MS = 500, INITIAL_SHOW_MS = 3000;
+  const showFns = [], changeFns = {};
+  const loadedAt = Date.now();
+  let lastShow = 0, hiddenSeen = false, pending = false;   // pending: 가려진 동안 변경 신호를 받았다(쌓지 않고 플래그 하나)
+  // 콜백은 async 여도 거부를 삼킨다(처리되지 않은 rejection 방지)
+  const run = fn => { Promise.resolve().then(fn).catch(() => {}); };
+  function fireShow() {
+    const now = Date.now(), force = pending; pending = false;
+    if (!force && now - lastShow < SHOW_DEDUPE_MS) return;
+    lastShow = now; showFns.forEach(run);
+  }
+  function onShow(fn) { if (typeof fn === 'function') showFns.push(fn); }
+  function onChange(kind, fn) { if (typeof fn === 'function') (changeFns[kind] = changeFns[kind] || []).push(fn); }
+  function changed(kind) {
+    try { localStorage.setItem(CHANGE_KEY, kind + ':' + Date.now() + ':' + Math.random().toString(36).slice(2)); } catch (_) {}
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { hiddenSeen = true; return; }
+    if ((hiddenSeen || pending) && !asleep()) { hiddenSeen = false; fireShow(); }
+  });
+  window.addEventListener('storage', e => {
+    if (e.key !== CHANGE_KEY || !e.newValue) return;
+    if (asleep()) { pending = true; return; }   // 가려진 문서는 다음 표시 때 3초 규칙과 무관하게 onShow 가 다시 읽는다
+    const kind = e.newValue.split(':')[0];
+    (changeFns[kind] || []).forEach(run);
+  });
+
+  /**
    * 탭 전환(셸): 다섯 화면은 각각 별도 문서지만, 탭을 옮길 때 문서를 새로 읽지 않는다.
    * 처음 연 화면이 바탕 문서로 남고, 다른 탭은 화면 전체를 덮는 iframe 으로 한 번만 띄워 둔 뒤 보이기/숨기기만 한다
    * → 이동이 즉시 일어나고 각 탭의 선택·스크롤·실시간 로그가 그대로 남는다. 주소(경로·#)는 보이는 탭에 맞춰 바꾸므로
@@ -543,10 +576,17 @@ window.UI = (() => {
   const TABS = ['/home.html', '/agent.html', '/research.html', '/messenger.html', '/platform.html'];
   const embedded = (() => { try { return window.top !== window && !!window.top.UI && !!window.frameElement; } catch (_) { return false; } })();
   let inactive = embedded && window.frameElement.dataset.on !== '1';   // 이 문서가 다른 탭에 가려져 있는가
+  let revealed = !inactive;   // 한 번이라도 보인 적이 있는가(바탕 문서·처음부터 보이는 프레임은 true)
   function asleep() { return document.hidden || inactive; }
   function setActive(on) {
     const was = inactive; inactive = !on;
-    if (on && was) { catchUp(); swapIn(document.querySelector('.body'), 1); }
+    if (on && was) {
+      catchUp(); swapIn(document.querySelector('.body'), 1);
+      // 가려진 채 막 띄운 탭의 첫 표시는 화면의 첫 조회가 하는 중이라 건너뛴다(오래 미리 띄워 둔 것은 다시 읽는다)
+      const initial = !revealed && !pending && Date.now() - loadedAt < INITIAL_SHOW_MS;
+      revealed = true;
+      if (!initial) fireShow();
+    }
   }
   const H = { push: history.pushState.bind(history), replace: history.replaceState.bind(history) };
   const shell = { own: location.pathname, cur: location.pathname, frames: {}, ownHash: location.hash, ownTitle: document.title, pending: null };
@@ -762,6 +802,6 @@ window.UI = (() => {
     return k => { let v = m.get(k); if (v === undefined) { if (m.size >= max) m.clear(); m.set(k, v = fn(k)); } return v; };
   }
 
-  const api = { $, esc, fmt, hhmm, ago, dur, num, KOR, cls, isActive, I, toast, every, asleep, go, nav, _active: setActive, _sync: sync, _warm: warm, set, memo, swapOut, swapIn, splitter, topbar, setAgentChip, pollAgentChip, toggleTheme, applyTheme, startUsageBattery, renderBattery, maintOpen };
+  const api = { $, esc, fmt, hhmm, ago, dur, num, KOR, cls, isActive, I, toast, every, asleep, onShow, onChange, changed, go, nav, _active: setActive, _sync: sync, _warm: warm, set, memo, swapOut, swapIn, splitter, topbar, setAgentChip, pollAgentChip, toggleTheme, applyTheme, startUsageBattery, renderBattery, maintOpen };
   return api;
 })();

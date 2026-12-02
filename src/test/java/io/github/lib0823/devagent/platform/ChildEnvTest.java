@@ -43,6 +43,13 @@ class ChildEnvTest {
     }
 
     @Test
+    void removesTelegramBotToken() {
+        Map<String, String> env = new HashMap<>(Map.of("TELEGRAM_BOT_TOKEN", "111111:fake", "telegram_bot_token", "x", "TELEGRAM_CHAT_ID", "1", "PATH", "/bin"));
+        ChildEnv.scrub(env);
+        assertEquals(Map.of("TELEGRAM_CHAT_ID", "1", "PATH", "/bin"), env);
+    }
+
+    @Test
     void removesSpringRelaxedDatasourceNames() {
         Map<String, String> env = new HashMap<>(Map.of(
                 "SPRING_DATASOURCE_URL", "u", "SPRING_DATASOURCE_USERNAME", "n",

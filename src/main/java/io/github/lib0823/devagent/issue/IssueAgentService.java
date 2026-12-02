@@ -91,6 +91,10 @@ public class IssueAgentService {
     private final AtomicBoolean prefetchBusy = new AtomicBoolean(false);
     /** 중단 요청된 세션(HTTP/스케줄러 스레드가 표시, 워커가 Claude 실패를 중단으로 해석). */
     private final Set<Long> abortRequested = ConcurrentHashMap.newKeySet();
+    /** 지금 {@link #preAnalyze} 안에 있는 세션 — 선분석 중단 표시를 남겨도 되는지(끝나는 쪽이 지울 것인지) 판단한다. */
+    private final Set<Long> preAnalyzing = ConcurrentHashMap.newKeySet();
+    /** 대기열 즉시 중단의 재시도 상한(NEW→PREPARING 선점 같은 경합에서 새 상태로 다시 시도, 무한 반복 방지). */
+    private static final int ABORT_QUEUED_ATTEMPTS = 3;
     /** 세션별 마지막 확인 리마인더 시각(메모리; 재기동 시 초기화되어 다시 한 번 알림). */
     private final Map<Long, Long> lastRemindAt = new ConcurrentHashMap<>();
     /** 자기방 무시 안내를 보낸 "세션id:상태" — 대기 단계당 1회만 안내. */
@@ -329,6 +333,49 @@ public class IssueAgentService {
         return waitGenerations.getOrDefault(id, 0L);
     }
 
+    /** 확인 대기 알림(06 §4.2 ④): 지금 대기 상태·세대를 실어 메신저 선택지를 붙인다(버튼을 못 그리면 글만). */
+    private void notifyWait(IssueSession s, String text) {
+        notifier.sendWait(text, s.getId(), s.ref(), s.getState(), waitGeneration(s.getId()));
+    }
+
+    /**
+     * 메신저 버튼용: 세션이 버튼을 만든 때의 대기 상태·세대 그대로이면 {@code null}, 아니면 지금 상태(지난 버튼 안내용).
+     * 세대는 상태 조회보다 먼저 읽는다({@link #deliverReply} 와 같은 이유).
+     */
+    public String staleWaitState(long sessionId, String expectedState, long expectedGeneration) {
+        long generation = waitGeneration(sessionId);
+        IssueSession s = sessions.find(sessionId);
+        if (s == null) {
+            return "없음";
+        }
+        if (!s.isWaiting() || !s.getState().equals(expectedState)) {
+            return s.getState();
+        }
+        return generation == expectedGeneration ? null : s.getState() + "(새 결과)";
+    }
+
+    /**
+     * 메신저 버튼·답장 입력이 만든 답변을 그 세션·그 대기 세대에 전달한다 — 새 처리 경로가 아니라 {@link #dispatchReply} 와 같이
+     * 세션 직렬 체인 → {@code handleReply} 로 보낸다(대상 지정 불필요). 대기 상태·세대가 다르면 적용하지 않고 지금 상태를 돌려준다.
+     * 앱 로그에는 답변 글을 남기지 않는다(대시보드 이벤트만).
+     *
+     * @return 전달했으면 null, 아니면 지금 상태
+     */
+    public String replyFromChoice(long sessionId, String expectedState, long expectedGeneration, String reply) {
+        String stale = staleWaitState(sessionId, expectedState, expectedGeneration);
+        if (stale != null) {
+            return stale;
+        }
+        events.emit(sessionId, IssueEvent.REPLY, "메신저 버튼 답변: " + abbreviate(reply, 200), reply);
+        submit(sessionId, () -> handleReply(sessionId, reply, expectedState, expectedGeneration, null));
+        return null;
+    }
+
+    /** 메신저 이슈 고르기(06 §4.2 ②): 대상 프로젝트의 열린 이슈 최근 {@code limit}건. 대상 프로젝트가 아니면 빈 목록. 조회 실패는 예외. */
+    public List<GitHubClient.Issue> openIssuesForPick(String project, int limit) {
+        return projectReg.projects().contains(project) ? github.recentOpenIssues(project, limit) : List.of();
+    }
+
     /** 확인 대기가 길어진 세션을 상기시킨다(스케줄러가 주기적으로 호출). */
     public void remindWaiting() {
         if (!props.enabled()) {
@@ -354,7 +401,7 @@ public class IssueAgentService {
         IssueSession next = nextSession();
         String what = IssueSession.DESIGN_WAIT.equals(s.getState()) ? "설계안 확인" : "변경 내용 리뷰";
         events.emit(s.getId(), IssueEvent.INFO, "확인 대기 " + hours + "시간 경과 — 리마인더 발송");
-        notifier.sendSelf(PFX + "⏰ " + s.ref() + " " + what + "을 " + hours + "시간째 기다리고 있습니다."
+        notifyWait(s, PFX + "⏰ " + s.ref() + " " + what + "을 " + hours + "시간째 기다리고 있습니다."
                 + (next != null ? " 뒤에 " + next.ref() + " 이(가) 대기 중입니다." : "")
                 + "\n답변: 진행 / 중단 / 피드백: …  (대시보드 :8777/agent.html#s=" + s.getId() + ")");
     }
@@ -430,22 +477,27 @@ public class IssueAgentService {
             out.put("result", "이슈 에이전트가 비활성 상태입니다 (ISSUE_ENABLED=false).");
             return out;
         }
-        String resolved = projectReg.resolveProject(project == null ? "" : project.strip());
-        if (resolved == null) {
-            out.put("result", "대상 프로젝트에서 '" + project + "' 를 찾지 못했습니다.");
+        Located loc = locate(project);
+        if (loc.failure() != null) {
+            out.put("result", loc.failure());
             return out;
         }
         try {
-            GitHubClient.Project p = projectReg.project(resolved);
+            // 대상이면 캐시된 저장소 정보로 정규 경로를, 아니면 내 저장소 목록의 경로를 그대로 쓴다(projectCache 에 남기지 않는다)
+            String path = loc.target() ? projectReg.project(loc.path()).path() : loc.path();
             List<Map<String, Object>> list = new ArrayList<>();
-            for (GitHubClient.Issue is : github.recentOpenIssues(p.path(), 50)) {
+            for (GitHubClient.Issue is : github.recentOpenIssues(path, 50)) {
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("iid", is.iid());
                 m.put("title", is.title());
                 m.put("labels", is.labels());
                 m.put("author", is.author());
                 m.put("webUrl", is.webUrl());
-                IssueSession s = sessions.findByIssue(p.path(), is.iid());
+                String blocked = untrustedReason(is);
+                if (blocked != null) {
+                    m.put("blocked", blocked);
+                }
+                IssueSession s = sessions.findByIssue(path, is.iid());
                 if (s != null) {
                     m.put("sessionId", s.getId());
                     m.put("state", s.getState());
@@ -454,14 +506,141 @@ public class IssueAgentService {
                 list.add(m);
             }
             out.put("ok", true);
-            out.put("project", p.path());
+            out.put("project", path);
+            out.put("target", loc.target());
+            out.put("archived", loc.archived());
             out.put("label", props.label());
             out.put("issues", list);
         } catch (RuntimeException e) {
-            log.warn("GitHub 이슈 목록 조회 실패 project={}: {}", resolved, e.toString());
+            log.warn("GitHub 이슈 목록 조회 실패 project={}: {}", loc.path(), e.toString());
             out.put("result", "이슈 목록 조회 실패: " + e.getMessage());
         }
         return out;
+    }
+
+    /** 이슈 목록·시작이 다루는 저장소 판정 결과. failure 가 null 이 아니면 대상도 내 저장소도 아니다. */
+    private record Located(String path, boolean target, boolean archived, String failure) {
+    }
+
+    /**
+     * project 가 대상 프로젝트이면 그 경로, 아니면 내 저장소 목록(60초 캐시)에서 찾은 정규 경로. 둘 다 아니거나 목록을 못 읽으면 failure.
+     * 목록에 없는 저장소(다른 사람·조직)는 여기서 끊어 GitHub 이슈 조회를 하지 않는다.
+     */
+    private Located locate(String project) {
+        String p = project == null ? "" : project.strip();
+        String resolved = projectReg.resolveProject(p);
+        if (resolved != null) {
+            return new Located(resolved, true, false, null);
+        }
+        if (!validRepoPath(p)) {
+            return new Located(null, false, false, "대상 프로젝트에서 '" + p + "' 를 찾지 못했습니다. 저장소는 owner/repo 형식이어야 합니다.");
+        }
+        IssueProjects.OwnRepo own = projectReg.findOwnRepo(p);
+        if (!own.found()) {
+            return new Located(null, false, false, own.failure());
+        }
+        return new Located(own.path(), false, own.archived(), null);
+    }
+
+    private static boolean validRepoPath(String p) {
+        try {
+            GitHubClient.ownerRepo(p);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /**
+     * 에이전트 화면 「이슈 목록」의 시작·다시 시작(T-032). 순서: ① 대상/내 저장소 판정 ② 보관 저장소 거부(대상 아닐 때)
+     * ③ 이슈 조회(없음·닫힘·PR)·신뢰 작성자·진행 중 세션 확인 — 여기까지 실패하면 대상 목록을 바꾸지 않는다 ④ 대상이 아니면 추가
+     * (addProject 와 같은 검사) ⑤ 수동 시작. 추가 뒤 스캔은 ⑤가 끝난 다음에 건다: 스캔이 먼저 같은 이슈를 집으면 ⑤가
+     * 「이미 진행 중」으로 실패하므로 추가(스캔 보류) → 수동 시작 → 스캔 순서로 하고, 스캔은 기존 세션이 있으면 건너뛴다.
+     * 반환: ok(큐에 넣었음)/result/added(이번에 대상에 추가했음)/ref.
+     */
+    public Map<String, Object> startIssue(String project, long number) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", false);
+        out.put("added", false);
+        out.put("result", checkAndStart(project, number, out));
+        return out;
+    }
+
+    private String checkAndStart(String project, long number, Map<String, Object> out) {
+        if (!props.enabled()) {
+            return "이슈 에이전트가 비활성 상태입니다 (ISSUE_ENABLED=false).";
+        }
+        if (number <= 0) {
+            return "이슈 번호는 양의 정수여야 합니다.";
+        }
+        Located loc = locate(project);
+        if (loc.failure() != null) {
+            return loc.failure();
+        }
+        if (!loc.target() && loc.archived()) {
+            return loc.path() + " 는 보관(archived)된 저장소라 대상 프로젝트로 추가하지 않습니다.";
+        }
+        String ref = loc.path() + "#" + number;
+        GitHubClient.Issue is;
+        try {
+            is = github.issue(loc.path(), number);
+        } catch (RuntimeException e) {
+            log.warn("GitHub 이슈 조회 실패 ref={}: {}", ref, e.toString());
+            return "이슈 조회 실패: " + e.getMessage();
+        }
+        String why = rejectionReason(loc.path(), ref, is);
+        if (why != null) {
+            return why;
+        }
+        boolean added = false;
+        if (!loc.target()) {
+            IssueProjects.AddResult ar = projectReg.addProjectChecked(loc.path(), false);
+            if (!ar.present()) {
+                return ar.message();
+            }
+            added = ar.added();
+        }
+        return startAfterAdd(loc.path(), is, ref, added, out);
+    }
+
+    /** ③의 이슈 단위 검사: 닫힘·신뢰 작성자·진행 중 세션. 통과하면 null. */
+    private String rejectionReason(String path, String ref, GitHubClient.Issue is) {
+        if (is.isClosed()) {
+            return ref + " 는 닫힌 이슈입니다.";
+        }
+        String untrusted = untrustedReason(is);
+        if (untrusted != null) {
+            return ref + " 는 처리하지 않습니다: " + untrusted;
+        }
+        IssueSession existing = sessions.findByIssue(path, is.iid());
+        if (existing != null && existing.isActive()) {
+            return existing.ref() + " 는 이미 진행 중입니다 (상태 " + existing.getState() + ").";
+        }
+        return null;
+    }
+
+    /** ⑤ 수동 시작과 그 뒤 스캔. 추가(added)는 시작이 실패해도 남으므로 문구로 알린다. */
+    private String startAfterAdd(String path, GitHubClient.Issue is, String ref, boolean added, Map<String, Object> out) {
+        out.put("added", added);
+        out.put("ref", ref);
+        try {
+            IssueSession queued = sessions.findByIssue(path, is.iid());
+            if (queued != null && IssueSession.NEW.equals(queued.getState())) {
+                // ④~⑤ 사이 주기 스캔이 같은 이슈를 먼저 큐에 넣었다 — 이미 의도한 결과이므로 성공으로 알린다
+                out.put("ok", true);
+                return (added ? path + " 를 대상 프로젝트에 추가했습니다. " : "") + ref + " 는 이미 큐에 있습니다.";
+            }
+            StartResult r = enqueueManual(projectReg.project(path), is, ref);
+            out.put("ok", r.ok());
+            return (added ? path + " 를 대상 프로젝트에 추가했습니다. " : "") + r.message();
+        } catch (RuntimeException e) {
+            log.warn("이슈 시작 실패 ref={}: {}", ref, e.toString());
+            return (added ? path + " 는 대상 프로젝트에 추가했지만 " : "") + "시작하지 못했습니다: " + e.getMessage();
+        } finally {
+            if (added) {
+                submit(this::scan);
+            }
+        }
     }
 
     /**
@@ -543,19 +722,18 @@ public class IssueAgentService {
             }
         }
         if (ABORT.contains(key) || r.startsWith("중단 ")) {
-            List<IssueSession> active = sessions.findActiveAll();
-            if (active.isEmpty()) {
+            List<IssueSession> targets = sessions.findAbortable();   // 대기열(NEW·PREPARING·READY) 포함
+            if (targets.isEmpty()) {
                 return "진행 중인 이슈가 없습니다.";
             }
-            String[] split = r.startsWith("중단 ") ? splitSessionRef(r.substring(3), active) : null;
+            String[] split = r.startsWith("중단 ") ? splitSessionRef(r.substring(3), targets) : null;
             if (split != null) {
                 return requestAbort(Long.parseLong(split[0]), "사용자 요청");
             }
-            if (active.size() == 1) {
-                return requestAbort(active.get(0).getId(), "사용자 요청");
+            if (targets.size() == 1) {
+                return requestAbort(targets.get(0).getId(), "사용자 요청");
             }
-            return "진행 중인 이슈가 " + active.size() + "건입니다. 「중단 shop#1」처럼 대상을 지정하세요: "
-                    + active.stream().map(IssueSession::ref).collect(Collectors.joining(", "));
+            return abortChooseText(targets);
         }
         return startManual(r);
     }
@@ -568,7 +746,7 @@ public class IssueAgentService {
                 • 이슈 <owner/repo#123 | repo#123 | 이슈 URL> — 해당 이슈 수동 시작
                 • 이슈 스캔 — 라벨 이슈 즉시 스캔
                 • 이슈 프로젝트 [추가|삭제 owner/repo] — 대상 프로젝트 보기/추가/삭제
-                • 이슈 중단 — 진행 중 세션 중단
+                • 이슈 중단 [repo#n] — 진행 중·대기열 세션 중단
                 확인 대기 중 자기방 답변: 진행 / 중단 / diff / 상태 / 피드백: (문장) — 그 외 메시지는 무시(대시보드에선 접두어 없이 피드백)""";
     }
 
@@ -597,39 +775,45 @@ public class IssueAgentService {
             if (why != null) {
                 return p.path() + "#" + iid + " 는 처리하지 않습니다: " + why;
             }
-            IssueSession existing = sessions.findByIssue(p.path(), iid);
-            if (existing != null) {
-                if (existing.isActive()) {
-                    return existing.ref() + " 는 이미 진행 중입니다 (상태 " + existing.getState() + ").";
-                }
-                // 종료된 세션 재시작: 상태만 NEW 로 되돌린다
-                existing.setState(IssueSession.NEW);
-                existing.setClaudeSessionId(null);
-                existing.setBranchName(null);
-                existing.setDesignText(null);
-                existing.setChangeSummary(null);
-                existing.setCommitSha(null);
-                existing.setPrUrl(null);
-                existing.setLastError(null);
-                existing.setFeedbackRounds(0);
-                existing.setIssueTitle(is.title());
-                sessions.update(existing);
-                events.clear(existing.getId());
-                events.emit(existing.getId(), IssueEvent.INFO, "수동 재시작 (이슈 " + spec.strip() + ")");
-            } else {
-                IssueSession ns = newSession(p, is);
-                sessions.insertIgnore(ns);
-                if (ns.getId() > 0) {
-                    events.emit(ns.getId(), IssueEvent.INFO, "수동 시작 (이슈 " + spec.strip() + ")");
-                }
-            }
-            submit(this::startNextIfIdle);
-            int active = activeCount();
-            return p.path() + "#" + iid + " (" + is.title() + ") 를 큐에 넣었습니다."
-                    + (active >= concurrency ? " 현재 " + active + "건 진행 중(동시 " + concurrency + "건)이라 자리가 나면 시작합니다." : " 곧 분석을 시작합니다.");
+            return enqueueManual(p, is, spec.strip()).message();
         } catch (RuntimeException e) {
             return "이슈 조회 실패: " + e.getMessage();
         }
+    }
+
+    /** 수동 시작의 결과. ok=이슈를 큐에 넣었음(문구 정규식 없이 호출측이 구조로 판정). */
+    private record StartResult(boolean ok, String message) {
+    }
+
+    /**
+     * 이미 검사를 통과한 이슈를 큐에 넣는다. 종료된 세션이 있으면 처음부터 다시(NEW), 진행 중이면 거부, 없으면 새로 만든다.
+     * 메신저 {@code 이슈 owner/repo#n} 명령(startManual)과 화면 시작(startIssue)이 함께 쓴다.
+     */
+    private StartResult enqueueManual(GitHubClient.Project p, GitHubClient.Issue is, String spec) {
+        IssueSession existing = sessions.findByIssue(p.path(), is.iid());
+        if (existing != null) {
+            if (existing.isActive()) {
+                return new StartResult(false, existing.ref() + " 는 이미 진행 중입니다 (상태 " + existing.getState() + ").");
+            }
+            // 종료된 세션 재시작: 종료 상태일 때만 바꾸는 조건부 갱신(겹친 요청·그 사이 시작된 세션을 덮어쓰지 않는다)
+            String from = existing.getState();
+            if (sessions.restartIfFinished(existing.getId(), is.title()) == 0) {
+                return new StartResult(false, existing.ref() + " 는 이미 진행 중입니다 (다른 요청이 먼저 시작했습니다).");
+            }
+            events.clear(existing.getId());
+            events.emit(existing.getId(), IssueEvent.INFO, "수동 재시작 (이슈 " + spec + ")");
+            events.emit(existing.getId(), IssueEvent.STATE, from + " → " + IssueSession.NEW, IssueSession.NEW);
+        } else {
+            IssueSession ns = newSession(p, is);
+            sessions.insertIgnore(ns);
+            if (ns.getId() > 0) {
+                events.emit(ns.getId(), IssueEvent.INFO, "수동 시작 (이슈 " + spec + ")");
+            }
+        }
+        submit(this::startNextIfIdle);
+        int active = activeCount();
+        return new StartResult(true, p.path() + "#" + is.iid() + " (" + is.title() + ") 를 큐에 넣었습니다."
+                + (active >= concurrency ? " 현재 " + active + "건 진행 중(동시 " + concurrency + "건)이라 자리가 나면 시작합니다." : " 곧 분석을 시작합니다."));
     }
 
     public String statusText() {
@@ -735,12 +919,16 @@ public class IssueAgentService {
         final long id = next.getId();
         prefetchWorker.submit(() -> {
             prefetchBusy.set(true);
+            boolean abortedMidway = false;
             try {
-                preAnalyze(id);
+                abortedMidway = preAnalyze(id);
             } catch (RuntimeException e) {
                 log.error("선분석 작업 오류: {}", e.toString(), e);
             } finally {
                 prefetchBusy.set(false);
+            }
+            if (abortedMidway) {
+                prefetchIfPossible();                 // 중단으로 비워진 선분석 자리 — 다음 스캔·사용자 동작을 기다리지 않고 다음 건
             }
         });
     }
@@ -756,7 +944,7 @@ public class IssueAgentService {
             CodingAgent.Result r = analyzeCore(s, "분석");
             s.setDesignText(r.text());
             toWait(s, IssueSession.DESIGN_WAIT);
-            notifier.sendSelf(designMessage(s, r.text()));
+            notifyWait(s, designMessage(s, r.text()));
         } catch (CodingAgent.UsageLimitException e) {
             // 한도: 실패가 아니라 큐로 되돌려 리셋 뒤 다시 분석한다
             notifier.notifyLimit(e);
@@ -767,14 +955,31 @@ public class IssueAgentService {
         }
     }
 
-    /** 선분석(prefetch 워커). 성공하면 READY, 실패하면 FAILED(메시지 발송). */
-    private void preAnalyze(long id) {
-        if (sessions.findReady() != null || sessions.findPreparing() != null) {
-            return;                                   // 선분석은 1건만 앞서 간다(제출 시점과 실행 시점 사이 변화 재확인)
+    /**
+     * 선분석(prefetch 워커). 성공하면 READY, 실패하면 FAILED(메시지 발송).
+     * 반환: 중단되어 끝났으면 true(호출측이 다음 선분석을 건다). 선점한 경우 끝날 때 이 세션의 중단 표시를 지운다(성공·실패·중단 모두).
+     */
+    private boolean preAnalyze(long id) {
+        preAnalyzing.add(id);                         // 선점 전에 등록 — 중단 표시를 남겨도 되는지의 기준
+        boolean claimed = false;
+        try {
+            if (sessions.findReady() != null || sessions.findPreparing() != null) {
+                return false;                         // 선분석은 1건만 앞서 간다(제출 시점과 실행 시점 사이 변화 재확인)
+            }
+            if (sessions.claimState(id, IssueSession.NEW, IssueSession.PREPARING) != 1) {
+                return false;
+            }
+            claimed = true;
+            return runPreAnalysis(id);
+        } finally {
+            preAnalyzing.remove(id);                  // 먼저 등록 해제 → 그 뒤 표시 제거(markPreAnalysisAbort 의 확인 순서와 맞물림)
+            if (claimed) {
+                abortRequested.remove(id);            // 남은 표시가 같은 id 의 수동 재시작을 막지 않게
+            }
         }
-        if (sessions.claimState(id, IssueSession.NEW, IssueSession.PREPARING) != 1) {
-            return;
-        }
+    }
+
+    private boolean runPreAnalysis(long id) {
         IssueSession s = sessions.find(id);
         events.emit(id, IssueEvent.STATE, IssueSession.NEW + " → " + IssueSession.PREPARING, IssueSession.PREPARING);
         log.info("이슈 {} 선분석 시작", s.ref());
@@ -785,7 +990,7 @@ public class IssueAgentService {
             if (sessions.updateIf(s, IssueSession.PREPARING) != 1) {      // 그 사이 중단됐으면(ABORTED) 덮어쓰지 않는다
                 log.info("이슈 {} 선분석 결과 폐기(상태가 PREPARING 이 아님)", s.ref());
                 git.cleanup(s.getProjectPath(), s.getIssueNumber());
-                return;
+                return true;
             }
             events.emit(id, IssueEvent.STATE, IssueSession.PREPARING + " → " + IssueSession.READY, IssueSession.READY);
             notifier.sendSelf(PFX + "다음 이슈 선분석 완료: " + s.ref() + " — " + s.getIssueTitle()
@@ -794,19 +999,23 @@ public class IssueAgentService {
             IssueSession now = sessions.find(id);
             if (abortRequested.contains(id) || now == null || !IssueSession.PREPARING.equals(now.getState())) {
                 log.info("이슈 {} 선분석 종료(중단됨): {}", s.ref(), e.getMessage());
-                return;                               // 중단 처리는 메인 워커의 abort() 가 담당
+                if (now != null && IssueSession.ABORTED.equals(now.getState())) {
+                    git.cleanup(s.getProjectPath(), s.getIssueNumber());   // 즉시 중단이 정리한 뒤에 만들어진 작업트리가 남지 않게
+                }
+                return true;                        // 중단 정리는 abortQueued(또는 워커 abort)가 담당
             }
             if (e instanceof CodingAgent.UsageLimitException le) {
                 notifier.notifyLimit(le);
                 if (sessions.claimState(id, IssueSession.PREPARING, IssueSession.NEW) == 1) {
                     events.emit(id, IssueEvent.STATE, IssueSession.PREPARING + " → " + IssueSession.NEW + " (사용량 한도, 리셋 후 재시도)", IssueSession.NEW);
                 }
-                return;
+                return false;
             }
             fail(s, "선분석 단계", e);
-            return;
+            return false;
         }
         startNextIfIdle();                            // 메인이 비어 있으면 즉시 제시
+        return false;
     }
 
     /** READY 세션을 사용자에게 제시(DESIGN_WAIT). */
@@ -818,7 +1027,7 @@ public class IssueAgentService {
         s.setState(IssueSession.READY);               // transition 로그용 from 상태
         toWait(s, IssueSession.DESIGN_WAIT);
         events.emit(id, IssueEvent.INFO, "선분석 결과 제시 — 사용자 확인 대기");
-        notifier.sendSelf(designMessage(s, s.getDesignText()));
+        notifyWait(s, designMessage(s, s.getDesignText()));
         prefetchIfPossible();
     }
 
@@ -834,30 +1043,43 @@ public class IssueAgentService {
         // 컨벤션: 작업 유형과 관계없이 항상 저장소 기본 브랜치 기준으로 작업트리를 만든다(브랜치 {유형}/{이슈번호}, PR 대상도 기본 브랜치).
         String base = p.defaultBranch();
         s.setBaseBranch(base);
-        sessions.update(s);
+        saveIfStateUnchanged(s);
         events.emit(id, IssueEvent.GIT, "소스 준비: fetch → origin/" + base + " 기준 세션 worktree 생성 (이슈 #" + s.getIssueNumber() + ")");
         git.prepare(p.path(), p.httpUrl(), base, s.getIssueNumber());
         refs.ensureReferences(s, is.description());
         List<String> notes = safeNotes(p.path(), s.getIssueNumber());
 
         s.setClaudeSessionId(UUID.randomUUID().toString());
-        sessions.update(s);                           // 실행 중에도 DB 의 세션 id 로 runInfo(실행 중 모델)를 찾을 수 있게 바로 저장
+        saveIfStateUnchanged(s);                      // 실행 중에도 DB 의 세션 id 로 runInfo·중단 kill 이 찾을 수 있게 바로 저장
+        if (abortRequested.contains(id)) {
+            throw new IllegalStateException("중단 요청됨");   // 세션 id 저장 전에 온 중단 — 프로세스를 띄우지 않는다
+        }
         CodingAgent.Result r = runClaude(s, label, false, props.agent().analyzeTools(), prompts.analyzePrompt(is, notes));
         if (r.error()) {
             throw new IllegalStateException(label + " 실패: " + abbreviate(r.text(), 300));
         }
-        applyWorkType(s, r.text(), null);
+        applyWorkType(s, r.text(), null);             // 값만 정한다(저장 없음) — 저장은 아래 조건부 한 번뿐
+        saveIfStateUnchanged(s);                      // 끝난 사이 중단(ABORTED)됐으면 상태를 되살리지 않고 멈춘다
         return r;
     }
 
-    /** 분석/재설계 결과의 "## 작업 유형" 으로 유형을 정한다. 사용자가 피드백으로 지정한 유형(forcedType)이 있으면 그것이 우선. */
+    /** 분석 도중 저장: DB 상태가 메모리와 같을 때만 쓴다. 다르면(대기열 즉시 중단 등) 덮어쓰지 않고 예외로 분석을 끝낸다. */
+    private void saveIfStateUnchanged(IssueSession s) {
+        if (sessions.updateIf(s, s.getState()) != 1) {
+            throw new IllegalStateException("세션 상태가 바뀌어 분석을 멈춥니다(중단됨)");
+        }
+    }
+
+    /**
+     * 분석/재설계 결과의 "## 작업 유형" 으로 유형을 정한다. 사용자가 피드백으로 지정한 유형(forcedType)이 있으면 그것이 우선.
+     * 세션 객체의 값만 바꾸고 저장하지 않는다 — 저장은 호출부가 한다(선분석 경로는 조건부 저장, 상태를 되살리지 않게).
+     */
     private void applyWorkType(IssueSession s, String design, String forcedType) {
         String type = forcedType != null ? forcedType : parseWorkType(design, conv().prefixesOr());
         if (type == null) {
             type = s.getWorkType() != null ? s.getWorkType() : "fix";
         }
         s.setWorkType(type);
-        sessions.update(s);
         events.emit(s.getId(), IssueEvent.INFO, "작업 유형 " + type + " → 브랜치 " + git.branchName(type, s.getIssueNumber())
                 + " (" + projectReg.project(s.getProjectPath()).defaultBranch() + " 기준, PR → 같은 브랜치)");
     }
@@ -915,6 +1137,18 @@ public class IssueAgentService {
         if (s == null || !s.isActive()) {
             return "진행 중인 이슈가 아닙니다.";
         }
+        for (int attempt = 1; ; attempt++) {
+            if (abortQueued(s, reason)) {             // 대기열은 워커 자리를 기다리지 않고 바로 끝낸다
+                return s.ref() + " 중단 요청을 접수했습니다.";
+            }
+            s = sessions.find(id);                    // 그 사이 상태가 바뀌었으면 최신 값으로 다시 본다
+            if (s == null || !s.isActive()) {
+                return "진행 중인 이슈가 아닙니다.";
+            }
+            if (!isQueuedState(s.getState()) || attempt >= ABORT_QUEUED_ATTEMPTS) {
+                break;                                // 대기열이 아니게 됐다(선점되어 작업 중) — 작업 중 경로
+            }                                         // 아직 대기열(NEW→PREPARING 선점 등 경합)이면 새 상태로 다시 시도
+        }
         abortRequested.add(id);
         boolean killed = agent.kill(s.getClaudeSessionId());
         String reviewer = reviewerSessions.get(id);
@@ -926,6 +1160,62 @@ public class IssueAgentService {
         }
         submit(id, () -> abort(id, reason));
         return s.ref() + " 중단 요청을 접수했습니다." + (killed ? " (실행 중이던 작업을 종료합니다)" : "");
+    }
+
+    /**
+     * 대기열(NEW·PREPARING·READY) 세션을 호출 스레드에서 즉시 ABORTED 로 만든다(조건부 상태 바꾸기 — 선분석·제시와 경합해도 한쪽만 이김).
+     * 상태가 그 사이 바뀌었으면 false(호출측이 작업 중 경로로 넘긴다). PREPARING 이면 선분석 Claude 프로세스도 종료한다.
+     */
+    private boolean abortQueued(IssueSession s, String reason) {
+        String from = s.getState();
+        if (!isQueuedState(from)) {
+            return false;
+        }
+        long id = s.getId();
+        boolean preparing = IssueSession.PREPARING.equals(from);
+        if (preparing) {
+            markPreAnalysisAbort(id);                 // 상태를 바꾸기 전에 표시 — 선분석의 실패·종료 분기가 중단으로 읽는다
+        }
+        if (sessions.claimState(id, from, IssueSession.ABORTED) != 1) {
+            if (preparing) {
+                abortRequested.remove(id);            // 중단이 성립하지 않았다 — 표시를 남기지 않는다
+            }
+            return false;
+        }
+        events.emit(id, IssueEvent.STATE, from + " → " + IssueSession.ABORTED, IssueSession.ABORTED);
+        IssueSession cur = sessions.find(id);
+        if (cur == null) {
+            log.warn("이슈 세션 {} 중단 직후 조회 실패 — 정리·알림 생략", id);
+            return true;
+        }
+        if (preparing && agent.kill(cur.getClaudeSessionId())) {
+            events.emit(id, IssueEvent.INFO, "중단 요청 — 실행 중인 선분석 Claude 프로세스 종료");
+        }
+        cur.setLastError(reason);
+        if (sessions.updateIf(cur, IssueSession.ABORTED) != 1) {
+            log.warn("이슈 세션 {} 중단 사유 저장 실패(상태가 ABORTED 가 아님)", cur.ref());
+            events.emit(id, IssueEvent.INFO, "중단 사유 저장 생략 — 상태가 그 사이 바뀜");
+        }
+        git.cleanup(cur.getProjectPath(), cur.getIssueNumber());
+        events.emit(id, IssueEvent.INFO, "중단 (" + reason + ") — 세션 작업트리 제거");
+        notifier.sendSelf(PFX + "중단됨 " + cur.ref() + " (" + reason + "). 작업트리를 정리했습니다. 다시 시작: 이슈 " + cur.ref());
+        startNextIfIdle();
+        return true;
+    }
+
+    private static boolean isQueuedState(String state) {
+        return IssueSession.NEW.equals(state) || IssueSession.PREPARING.equals(state) || IssueSession.READY.equals(state);
+    }
+
+    /**
+     * 선분석 중단 표시. 선분석이 실제로 돌고 있을 때만 남긴다(끝나는 쪽 finally 가 지운다) — 돌고 있지 않은데 남으면
+     * 같은 id 의 수동 재시작을 막으므로, 표시한 뒤 돌고 있지 않음이 확인되면 바로 지운다.
+     */
+    private void markPreAnalysisAbort(long id) {
+        abortRequested.add(id);
+        if (!preAnalyzing.contains(id)) {
+            abortRequested.remove(id);
+        }
     }
 
     /** note: 「진행」과 함께 온 코멘트(없으면 null) — {@link #injectReply(String, Long, String)} 참고. */
@@ -1018,8 +1308,9 @@ public class IssueAgentService {
         // 사용자가 피드백에서 "작업 유형: refactor" 처럼 직접 지정하면 그것이 우선, 아니면 설계안
         String forced = parseWorkType("## 작업 유형\n" + feedbackTypeLine(feedback), conv().prefixesOr());
         applyWorkType(s, r.text(), forced);
+        sessions.update(s);                           // 재설계 경로: 이전과 같이 호출부가 저장(상태는 곧 toWait 가 갱신)
         toWait(s, IssueSession.DESIGN_WAIT);
-        notifier.sendSelf(PFX + "설계안(수정 " + s.getFeedbackRounds() + ") " + s.ref() + "\n\n" + r.text() + "\n\n" + branchPlan(s) + "\n\n" + askDesign());
+        notifyWait(s, PFX + "설계안(수정 " + s.getFeedbackRounds() + ") " + s.ref() + "\n\n" + r.text() + "\n\n" + branchPlan(s) + "\n\n" + askDesign());
     }
 
     private void fix(IssueSession s, String feedback) {
@@ -1071,7 +1362,7 @@ public class IssueAgentService {
             // 아직 아무것도 못 고쳤으면 설계 확인 대기로 되돌려 리셋 뒤 「진행」으로 다시 시작할 수 있게
             events.emit(s.getId(), IssueEvent.ERROR, e.getMessage() + " — 변경 없음, 설계 확인 대기로 되돌립니다", String.valueOf(e));
             toWait(s, IssueSession.DESIGN_WAIT);
-            notifier.sendSelf(PFX + "사용량 한도로 수정을 시작하지 못했습니다 " + s.ref() + ". 리셋(" + usage.limitUntilText() + ") 후 「진행」으로 다시 시작하세요.");
+            notifyWait(s, PFX + "사용량 한도로 수정을 시작하지 못했습니다 " + s.ref() + ". 리셋(" + usage.limitUntilText() + ") 후 「진행」으로 다시 시작하세요.");
             return;
         }
         afterFix(s, r);
@@ -1270,7 +1561,7 @@ public class IssueAgentService {
                     + (reason.isBlank() || reason.equals(review.strip()) ? "" : "\n리뷰어 근거: " + abbreviate(reason.strip(), 600))
                     + "\n자세한 검사 결과: " + dashboardUrl(s) + " (검증 탭)";
         }
-        notifier.sendSelf(PFX + "수정 완료 " + s.ref() + "\n\n" + s.getChangeSummary()
+        notifyWait(s, PFX + "수정 완료 " + s.ref() + "\n\n" + s.getChangeSummary()
                 + verifyBlock
                 + "\n\n## git diff --stat\n" + (stat.isBlank() ? "(변경 없음)" : stat.strip())
                 + "\n\n" + askReview());
@@ -1280,7 +1571,7 @@ public class IssueAgentService {
         Path dir = dirOf(s);
         if (!git.hasChanges(dir)) {
             toWait(s, IssueSession.REVIEW_WAIT);
-            notifier.sendSelf(PFX + "작업트리에 변경이 없어 푸시할 내용이 없습니다. 피드백을 주시거나 '중단'해 주세요.");
+            notifyWait(s, PFX + "작업트리에 변경이 없어 푸시할 내용이 없습니다. 피드백을 주시거나 '중단'해 주세요.");
             return;
         }
         transition(s, IssueSession.PUSHING);
@@ -1303,7 +1594,7 @@ public class IssueAgentService {
             // 푸시 실패(네트워크/권한)는 세션을 죽이지 않는다 — 변경은 작업트리에 그대로 있으니 리뷰 대기로 돌아가 다시 시도할 수 있게
             events.emit(s.getId(), IssueEvent.ERROR, "푸시 실패: " + abbreviate(e.getMessage(), 300), String.valueOf(e));
             toWait(s, IssueSession.REVIEW_WAIT);
-            notifier.sendSelf(PFX + "⚠️ 푸시 실패 " + s.ref() + "\n" + abbreviate(e.getMessage(), 500)
+            notifyWait(s, PFX + "⚠️ 푸시 실패 " + s.ref() + "\n" + abbreviate(e.getMessage(), 500)
                     + "\n변경은 보존되어 있습니다. 「진행」으로 다시 시도하거나 「중단」해 주세요.");
             return;
         }
@@ -1423,14 +1714,26 @@ public class IssueAgentService {
         CodingAgent.Result r;
         try {
             r = agent.run(dirOf(s), s.getClaudeSessionId(), resume, tools,
-                    prompts.systemPrompt(s), prompt, (kind, message, detail) -> events.emit(id, kind, message, detail),
-                    fixStage);
+                    prompts.systemPrompt(s), prompt, (kind, message, detail) -> {
+                        events.emit(id, kind, message, detail);
+                        killIfAbortRequested(id, s.getClaudeSessionId());
+                    }, fixStage);
         } finally {
             refs.guardReferences(id);                      // 타임아웃·실패로 끝나도 참고 저장소는 되돌린다
         }
         events.emit(id, IssueEvent.CLAUDE, String.format("■ %s 완료 · %d턴 · 도구 %d회 · %s · %ds%s", label, r.turns(),
                 r.toolCalls(), r.tokens(), r.elapsedMs() / 1000, r.error() ? " · 오류" : ""), r.text());
         return r;
+    }
+
+    /**
+     * 중단 요청이 프로세스 생성 전(kill 이 찾을 프로세스가 아직 없을 때)에 왔다면, 프로세스가 뜬 뒤 첫 활동에서 바로 종료한다.
+     * 프로세스가 이미 중단 표시를 받은 뒤 뜨는 경우의 안전망이다(이미 죽였다면 kill 은 false 를 돌려줄 뿐).
+     */
+    private void killIfAbortRequested(long id, String claudeSessionId) {
+        if (abortRequested.contains(id) && agent.kill(claudeSessionId)) {
+            events.emit(id, IssueEvent.INFO, "중단 요청 — 뒤늦게 뜬 Claude 프로세스 종료");
+        }
     }
 
     // ---------------------------------------------------------------- 모니터 조회
@@ -1581,6 +1884,14 @@ public class IssueAgentService {
 
     public String removeProject(String path) {
         return projectReg.removeProject(path);
+    }
+
+    public Map<String, Object> repoList(boolean refresh) {
+        return projectReg.repoList(refresh);
+    }
+
+    public Map<String, Object> setProjects(List<String> paths) {
+        return projectReg.setProjects(paths);
     }
 
     // ---------------------------------------------------------------- 유틸

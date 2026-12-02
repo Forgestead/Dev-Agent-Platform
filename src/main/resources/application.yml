@@ -37,10 +37,10 @@ server:
       min-spare: 2
 
 # 플랫폼 어댑터 선택(포트-어댑터). 값에 해당하는 구현체 빈만 뜬다 — 새 메신저/LLM 은 포트를 구현한 빈을 추가하고 여기 값만 바꾼다.
-#   messenger    : MessengerPort  구현체 (none | 직접 추가한 어댑터: slack 등)
+#   messenger    : MessengerPort  구현체 (none | telegram | 직접 추가한 어댑터: slack 등)
 #   coding-agent : CodingAgent 구현체 (claude-cli | 추후 claude-api …) — 이슈 분석/수정/검증, 질의
 platform:
-  messenger: ${PLATFORM_MESSENGER:none}   # none(메신저 없이 화면만) | 추가한 MessengerPort 어댑터 이름
+  messenger: ${PLATFORM_MESSENGER:none}   # none(메신저 없이 화면만) | telegram | 추가한 MessengerPort 어댑터 이름
   coding-agent: ${PLATFORM_CODING_AGENT:claude-cli}
   # 운영 알림(M6)
   ops:
@@ -65,11 +65,17 @@ mcp:
   enabled: ${MCP_ENABLED:true}               # 사용자 정의 MCP 기능 전체(테이블 준비·설정 파일 생성)
   agent-enabled: ${MCP_AGENT_ENABLED:true}   # 이슈 에이전트(분석/수정) 실행에 붙일지
 
-# GitHub 연동(이슈·PR·git 인증). 토큰은 fine-grained PAT(개인 계정의 대상 저장소만) — 서버 .env 의 GITHUB_TOKEN 에만 둔다. 비어도 기동된다(설치 점검이 알려 줌)
+# GitHub 연동(이슈·PR·git 인증). 토큰은 fine-grained PAT("All repositories" — 앱은 대상 프로젝트로 고른 저장소만 처리) — 서버 .env 의 GITHUB_TOKEN 에만 둔다. 비어도 기동된다(설치 점검이 알려 줌)
 github:
   token: ${GITHUB_TOKEN:}
   api-url: ${GITHUB_API_URL:https://api.github.com}   # https 만 허용(시험용 localhost·127.0.0.1 http 는 허용하되 설치 점검이 경고)
   trusted-authors-only: ${GITHUB_TRUSTED_AUTHORS_ONLY:true}   # 이슈 본문·코멘트 작성자가 OWNER/MEMBER/COLLABORATOR 일 때만 처리·프롬프트 반영
+
+# Telegram 메신저 어댑터(platform.messenger=telegram 일 때만 쓰임). 토큰·대화 id 는 .env 에만. 둘 다 비어도 기동된다(설치 점검이 알려 줌)
+telegram:
+  bot-token: ${TELEGRAM_BOT_TOKEN:}
+  chat-id: ${TELEGRAM_CHAT_ID:}      # 봇과의 1:1 대화 id(정수). 비었거나 숫자가 아니면 어떤 글도 명령이 되지 않는다
+  api-url: ${TELEGRAM_API_URL:https://api.telegram.org}   # https 만 허용(시험용 localhost·127.0.0.1 http 예외)
 
 issue:
   enabled: ${ISSUE_ENABLED:false}

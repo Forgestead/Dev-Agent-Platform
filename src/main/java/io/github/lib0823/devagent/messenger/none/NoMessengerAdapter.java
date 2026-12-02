@@ -30,7 +30,7 @@ public class NoMessengerAdapter implements MessengerPort {
 
     @Override
     public PortHealth health() {
-        return PortHealth.of(PROVIDER, PortHealth.WARN, "메신저 미연결 — 알림·확인은 화면에서만. MessengerPort 어댑터를 추가하면 연결");
+        return PortHealth.of(PROVIDER, PortHealth.WARN, "메신저 미연결 — 알림·확인은 화면에서만. PLATFORM_MESSENGER=telegram 과 TELEGRAM_BOT_TOKEN·TELEGRAM_CHAT_ID 를 넣으면 연결");
     }
 
     @Override

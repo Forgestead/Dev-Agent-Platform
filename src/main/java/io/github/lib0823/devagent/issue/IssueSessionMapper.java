@@ -117,6 +117,10 @@ public interface IssueSessionMapper {
             + "ORDER BY created_at ASC")
     List<IssueSession> findActiveAll();
 
+    /** 중단 대상: 종료되지 않은 세션 전부(작업 중·확인 대기·대기열 NEW/PREPARING/READY). 오래된 순. findActiveAll 과 달리 대기열을 포함한다. */
+    @Select("SELECT " + COLS + " FROM issue_session WHERE state NOT IN ('DONE','ABORTED','FAILED') ORDER BY created_at ASC")
+    List<IssueSession> findAbortable();
+
     /** 사용자 확인을 기다리는 세션 전부. 오래된 순. */
     @Select("SELECT " + COLS + " FROM issue_session WHERE state IN ('DESIGN_WAIT','REVIEW_WAIT') ORDER BY created_at ASC")
     List<IssueSession> findWaiting();
@@ -144,6 +148,18 @@ public interface IssueSessionMapper {
     /** 상태 선점(원자적): 메인 워커와 선분석 워커가 같은 NEW 세션을 동시에 집지 않도록 한다. 반환 1이면 선점 성공. */
     @Update("UPDATE issue_session SET state = #{to}, updated_at = now() WHERE id = #{id} AND state = #{from}")
     int claimState(@Param("id") long id, @Param("from") String from, @Param("to") String to);
+
+    /**
+     * 종료된 세션(DONE/ABORTED/FAILED)의 수동 재시작(원자적): 종료 상태일 때만 NEW 로 되돌리고 작업 결과 필드를 비운다.
+     * 반환 0 이면 그 사이 다른 요청이 이미 재시작했거나 진행 중이라는 뜻 — 호출측은 아무것도 지우지 않고 거부한다.
+     */
+    @Update("""
+            UPDATE issue_session SET
+                state = 'NEW', claude_session_id = NULL, branch_name = NULL, design_text = NULL, change_summary = NULL,
+                commit_sha = NULL, pr_url = NULL, last_error = NULL, feedback_rounds = 0, issue_title = #{title}, updated_at = now()
+            WHERE id = #{id} AND state IN ('DONE', 'ABORTED', 'FAILED')
+            """)
+    int restartIfFinished(@Param("id") long id, @Param("title") String title);
 
     @Select("SELECT " + COLS + " FROM issue_session ORDER BY updated_at DESC LIMIT #{limit}")
     List<IssueSession> recent(@Param("limit") int limit);
