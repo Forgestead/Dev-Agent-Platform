@@ -38,13 +38,15 @@ jobs:
           test -n "$APP_HOME" && test -n "$STATUS_URL" || { echo "::error::저장소 Variables DEPLOY_APP_HOME / DEPLOY_STATUS_URL 이 없습니다"; exit 1; }
           test -f "$APP_HOME/dev-agent.jar" || { echo "::error::$APP_HOME/dev-agent.jar 가 없습니다"; exit 1; }
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
           cache: gradle
+          # 서버의 ~/.m2 는 root 소유라 쓸 수 없다 → 설정 파일을 작업 임시 폴더에 둔다
+          settings-path: ${{ runner.temp }}/m2
 
       - name: Build & test
         run: ./gradlew --no-daemon test bootJar
