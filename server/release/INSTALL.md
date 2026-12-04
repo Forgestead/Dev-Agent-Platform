@@ -112,8 +112,13 @@ macOS·Windows 는 아직 서비스 등록 파일을 주지 않습니다. 직접
 ## 7. 새 버전으로 바꾸기
 
 1. 앱을 끕니다. 서비스면 `sudo systemctl stop dev-agent` 입니다.
-2. 실행 파일을 새 것으로 바꿉니다. 이름은 그대로 둡니다.
-3. 다시 실행합니다.
+2. 실행 파일을 새 것으로 바꿉니다. 이름은 그대로 둡니다. 받은 파일은 처음 설치 때처럼 실행 권한을 주고, macOS 면 격리 표시도 지웁니다.
+   ```sh
+   mv ~/Downloads/dev-agent-linux-x64 ./dev-agent   # 받은 파일 이름에 맞게
+   chmod +x ./dev-agent
+   xattr -d com.apple.quarantine ./dev-agent        # macOS 만
+   ```
+3. 다시 실행합니다. 서비스면 `sudo systemctl start dev-agent` 입니다.
 
 DB 는 새 버전이 처음 뜰 때 알아서 올립니다. 올리기 전 사본은 `dev-agent.db.before-upgrade` 에 남습니다.
 
