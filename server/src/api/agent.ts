@@ -65,3 +65,8 @@ export interface AgentOverview {
   /** 최근 세션(`limit` 개) */
   readonly sessions: readonly IssueSessionView[];
 }
+
+/** `POST /api/issues-create` — 화면에서 이슈 등록(리서치의 「이슈로 등록」). 받지 않거나 GitHub 등록이 실패하면 이유. */
+export type CreateIssueResult =
+  | { readonly ok: true; readonly ref: string; readonly url: string; readonly result: string }
+  | { readonly ok: false; readonly result: string };

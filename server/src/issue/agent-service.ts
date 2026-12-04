@@ -2,6 +2,7 @@ import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { AgentTimeoutError, type CodingAgent, type RunInfo, type RunResult, tokensText, UsageLimitError } from '../agent/coding-agent.ts';
+import type { CreateIssueResult } from '../api/agent.ts';
 import type { IssueConfig } from '../config/issue.ts';
 import { log } from '../log.ts';
 import { type Alerts, errorText } from '../ops/alerts.ts';
@@ -192,13 +193,6 @@ export interface StartIssueResult {
   added: boolean;
   result: string;
   ref?: string;
-}
-
-export interface CreateIssueResult {
-  ok: boolean;
-  ref?: string;
-  url?: string;
-  result: string;
 }
 
 /** 이슈 목록·시작이 다루는 저장소 판정. `failure` 가 있으면 대상도 내 저장소도 아니다. */

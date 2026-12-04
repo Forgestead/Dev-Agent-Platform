@@ -1,5 +1,7 @@
 import type { Hono } from 'hono';
 
+import type { AttachResult, ResearchBranches, ResearchSubmitResult } from '../api/research.ts';
+import type { ResultText } from '../api/settings.ts';
 import { InputError } from '../platform/input-error.ts';
 import { MAX_BYTES, contentType } from '../research/attachments.ts';
 import type { ResearchService } from '../research/service.ts';
@@ -18,7 +20,7 @@ function messageOf(e: unknown): string {
 }
 
 /**
- * 질의(리서치) 탭 API. 경로·요청·응답은 Java `ResearchController` 와 같다 — 지금 화면(`research.html`)이 그대로 부른다.
+ * 질의(리서치) 탭 API. 경로·요청·응답은 Java `ResearchController` 와 같다 — 응답 모양은 화면과 함께 쓰는 `api/research.ts`·`api/lists.ts`.
  * 이벤트 스트림은 에이전트 화면과 같은 `/api/agent/stream`(세션 id = `EVENT_BASE` + 질의 id), 이벤트 본문은 `/api/agent/events/{id}`.
  *
  * 고정 경로(`options`·`branches`·`attach`)를 `/api/research/:id` 보다 먼저 건다.
@@ -34,9 +36,9 @@ export function researchRoutes(service: ResearchService): (app: Hono) => void {
       const params = await Params.of(c.req.raw);
       const project = params.required('project');
       try {
-        return c.json(await service.branches(project, params.text('q')));
+        return c.json((await service.branches(project, params.text('q'))) satisfies ResearchBranches);
       } catch (e) {
-        return c.json({ error: messageOf(e), branches: [] });
+        return c.json({ error: messageOf(e), branches: [] } satisfies ResearchBranches);
       }
     });
 
@@ -58,10 +60,10 @@ export function researchRoutes(service: ResearchService): (app: Hono) => void {
           kind: params.text('kind'),
           attachments: csv(params.text('attachments')),
         });
-        return c.json({ ok: true, id: j.id, rootId: j.rootId, result: `#${j.id} 접수` });
+        return c.json({ ok: true, id: j.id, rootId: j.rootId, result: `#${j.id} 접수` } satisfies ResearchSubmitResult);
       } catch (e) {
         if (e instanceof InputError) {
-          return c.json({ ok: false, result: e.message });
+          return c.json({ ok: false, result: e.message } satisfies ResearchSubmitResult);
         }
         throw e;
       }
@@ -72,14 +74,14 @@ export function researchRoutes(service: ResearchService): (app: Hono) => void {
       // 큰 본문은 읽기 전에 거른다(크기를 알려 준 경우). 알려 주지 않았으면 읽은 뒤 `stage` 가 거른다.
       const declared = Number(c.req.header('content-length') ?? '0');
       if (declared > MAX_BYTES) {
-        return c.json({ ok: false, result: `이미지가 너무 큽니다(${MAX_BYTES / (1024 * 1024)}MB 이내).` });
+        return c.json({ ok: false, result: `이미지가 너무 큽니다(${MAX_BYTES / (1024 * 1024)}MB 이내).` } satisfies AttachResult);
       }
       try {
         const data = new Uint8Array(await c.req.arrayBuffer());
-        return c.json({ name: service.stageAttachment(data), ok: true });
+        return c.json({ name: service.stageAttachment(data), ok: true } satisfies AttachResult);
       } catch (e) {
         if (e instanceof InputError) {
-          return c.json({ ok: false, result: e.message });
+          return c.json({ ok: false, result: e.message } satisfies AttachResult);
         }
         throw e;
       }
@@ -108,7 +110,7 @@ export function researchRoutes(service: ResearchService): (app: Hono) => void {
       });
     });
 
-    app.post('/api/research/:id/abort', (c) => c.json({ result: service.abort(pathId(c.req.param('id'))) }));
+    app.post('/api/research/:id/abort', (c) => c.json({ result: service.abort(pathId(c.req.param('id'))) } satisfies ResultText));
 
     /** 결과 문서를 .md 파일로 내려받기(항목 1건). */
     app.get('/api/research/:id/download', (c) => {

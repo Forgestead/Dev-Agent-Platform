@@ -1,3 +1,4 @@
+import { RESEARCH_EVENT_BASE, type ResearchJobView } from '../api/research.ts';
 import type { researchJob } from '../db/schema.ts';
 
 /**
@@ -20,8 +21,8 @@ export const KIND_ISSUE = 'issue';
 export const MODELS: readonly string[] = ['fable', 'opus', 'sonnet', 'haiku'];
 export const EFFORTS: readonly string[] = ['low', 'medium', 'high'];
 
-/** 이벤트의 세션 id 공간 분리: 질의 id + 10억(이슈 세션의 이벤트와 같은 테이블·같은 스트림을 쓴다). */
-export const EVENT_BASE = 1_000_000_000;
+/** 이벤트의 세션 id 공간 분리: 질의 id + 10억(이슈 세션의 이벤트와 같은 테이블·같은 스트림을 쓴다 — 화면과 같은 값). */
+export const EVENT_BASE = RESEARCH_EVENT_BASE;
 
 export function eventId(jobId: number): number {
   return EVENT_BASE + jobId;
@@ -43,14 +44,11 @@ export function projectList(projects: string | null | undefined): string[] {
     .filter((s) => s !== '');
 }
 
-/** 화면에 내려가는 모양(시각은 ISO 문자열, 파생 값 `active` 포함 — Java 의 JSON 과 같다). */
-export interface ResearchJobView extends Omit<ResearchJob, 'createdAt' | 'startedAt' | 'finishedAt' | 'updatedAt'> {
-  readonly createdAt: string;
-  readonly startedAt: string | null;
-  readonly finishedAt: string | null;
-  readonly updatedAt: string;
-  readonly active: boolean;
-}
+/** 화면에 내려가는 모양(화면과 함께 쓴다 — `api/research.ts`). DB 에 열을 더하면 그 파일에도 더한다(아래 확인이 잡는다). */
+export type { ResearchJobView } from '../api/research.ts';
+type MissingInView = Exclude<keyof ResearchJob, keyof ResearchJobView>;
+/** 화면 계약에 빠진 열이 있으면 여기서 형 오류가 난다. */
+export const VIEW_HAS_ALL_COLUMNS: [MissingInView] extends [never] ? true : never = true;
 
 export function jobView(job: ResearchJob): ResearchJobView {
   return {

@@ -1,6 +1,8 @@
 import type { Hono } from 'hono';
 
+import type { ActionResult } from '../api/common.ts';
 import type { RoutineList } from '../api/lists.ts';
+import type { RoutineRunResult } from '../api/research.ts';
 import { InputError } from '../platform/input-error.ts';
 import { DAYS, dayList, nextRun, projectList } from '../routine/routine.ts';
 import type { RoutineService } from '../routine/routine-service.ts';
@@ -56,10 +58,10 @@ export function routineRoutes(service: RoutineService, now: () => number = Date.
       };
       try {
         const saved = service.save(id, input);
-        return c.json({ ok: true, result: `루틴 '${saved.name}' 저장` });
+        return c.json({ ok: true, result: `루틴 '${saved.name}' 저장` } satisfies ActionResult);
       } catch (e) {
         if (e instanceof InputError) {
-          return c.json({ ok: false, result: e.message });
+          return c.json({ ok: false, result: e.message } satisfies ActionResult);
         }
         throw e;
       }
@@ -68,7 +70,7 @@ export function routineRoutes(service: RoutineService, now: () => number = Date.
     app.post('/api/routines/delete', async (c) => {
       const id = (await Params.of(c.req.raw)).requiredInt('id');
       const removed = service.delete(id);
-      return c.json({ ok: removed, result: removed ? '루틴을 삭제했습니다' : `루틴 #${id} 이 없습니다` });
+      return c.json({ ok: removed, result: removed ? '루틴을 삭제했습니다' : `루틴 #${id} 이 없습니다` } satisfies ActionResult);
     });
 
     /** 지금 한 번 실행 — 접수된 질의 id 를 돌려준다. */
@@ -76,10 +78,10 @@ export function routineRoutes(service: RoutineService, now: () => number = Date.
       const id = (await Params.of(c.req.raw)).requiredInt('id');
       try {
         const job = await service.runNow(id);
-        return c.json({ ok: true, result: `질의 #${job.id} 로 접수했습니다`, jobId: job.id });
+        return c.json({ ok: true, result: `질의 #${job.id} 로 접수했습니다`, jobId: job.id } satisfies RoutineRunResult);
       } catch (e) {
         if (e instanceof InputError) {
-          return c.json({ ok: false, result: e.message });
+          return c.json({ ok: false, result: e.message } satisfies RoutineRunResult);
         }
         throw e;
       }

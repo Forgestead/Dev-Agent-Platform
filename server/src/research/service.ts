@@ -1,8 +1,9 @@
 import type { ResearchOverview } from '../api/lists.ts';
+import type { ResearchBranches, ResearchOptions, ResearchThread } from '../api/research.ts';
 import { type CodingAgent, type Overrides, type RunResult, UsageLimitError, inputTotal, isSessionMissing, tokensText } from '../agent/coding-agent.ts';
 import type { IssueConfig } from '../config/issue.ts';
 import type { ResearchConfig } from '../config/research.ts';
-import { CLAUDE, ERROR, GIT, INFO, type IssueEventBus, type IssueEventView, STATE } from '../issue/event-bus.ts';
+import { CLAUDE, ERROR, GIT, INFO, type IssueEventBus, STATE } from '../issue/event-bus.ts';
 import type { GitRunner } from '../issue/git-runner.ts';
 import type { GitHubClient, Project } from '../issue/github-client.ts';
 import { parseVerdict } from '../issue/verify.ts';
@@ -21,7 +22,6 @@ import {
   NEW,
   RUNNING,
   type ResearchJob,
-  type ResearchJobView,
   eventId,
   isActive,
   isIssueDraft,
@@ -109,13 +109,6 @@ export interface ResearchServiceDeps {
   readonly channel?: ResearchChannel;
   readonly newId?: () => string;
   readonly now?: () => number;
-}
-
-export interface ThreadView {
-  readonly rootId: number;
-  readonly items: ResearchJobView[];
-  readonly eventIds: number[];
-  readonly events: IssueEventView[];
 }
 
 export class ResearchService {
@@ -269,7 +262,7 @@ export class ResearchService {
   }
 
   /** 브랜치 선택용: 프로젝트의 기본 브랜치와 브랜치 목록(최근 갱신 순). 대상 프로젝트만 조회한다. */
-  async branches(project: string | null | undefined, search: string | null | undefined): Promise<{ project: string; defaultBranch: string; branches: string[] }> {
+  async branches(project: string | null | undefined, search: string | null | undefined): Promise<Extract<ResearchBranches, { project: string }>> {
     const ps = await this.normalizeProjects([splitEntry(project).path], false);
     if (ps.length === 0) {
       throw new InputError('프로젝트를 지정하세요.');
@@ -817,7 +810,7 @@ export class ResearchService {
   }
 
   /** 스레드 상세: 첫 질문과 후속 항목 전부(결과 본문 포함) + 이벤트(모든 항목, id 순). 없으면 null. */
-  thread(anyId: number, afterEventId: number, limit: number): ThreadView | null {
+  thread(anyId: number, afterEventId: number, limit: number): ResearchThread | null {
     const { jobs, events } = this.#d;
     const j = jobs.find(anyId);
     if (j === null) {
@@ -832,7 +825,7 @@ export class ResearchService {
     return this.#d.jobs.find(id);
   }
 
-  options(): Record<string, unknown> {
+  options(): ResearchOptions {
     const { config, projects } = this.#d;
     const m = this.#d.models();
     return {
