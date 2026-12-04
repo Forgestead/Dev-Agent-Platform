@@ -515,6 +515,30 @@ describe('되돌리기', () => {
     );
   });
 
+  test('세션에 닿지 못한 차례가 사이에 끼어도 되돌렸다는 참고를 붙인다', async () => {
+    h = workspaceHarness();
+    const w = await h.register('paper');
+    writeFileSync(join(w.path, 'a.md'), 'old');
+    h.agent.script.push((req) => {
+      writeFileSync(join(req.cwd, 'a.md'), 'new');
+      return Promise.resolve(result('고쳤습니다'));
+    });
+    const t = h.service.submit(w.id, '고쳐 줘', null, null);
+    await h.settle();
+    await h.service.revert(t.id);
+    // 되돌린 뒤 시작 전에 끝난 차례(중단·폴더 없음): 세션은 이 차례를 보지 못했다
+    const skipped = h.store.insert({ workspaceId: w.id, threadId: t.threadId, question: '멈춘 것', model: null, origin: null });
+    skipped.state = ABORTED;
+    skipped.lastError = '사용자 중단(시작 전)';
+    skipped.finishedAt = new Date(Date.UTC(2030, 0, 1));
+    h.store.update(skipped);
+
+    h.agent.script.push(result('다시 봤습니다'));
+    h.service.submit(w.id, '이어서', t.threadId, null);
+    await h.settle();
+    expect(h.agent.requests[1]!.prompt).toStartWith('(참고: 사용자가 화면에서 앞선 요청의 파일 변경을 요청 전 상태로 되돌렸습니다 — 「고쳐 줘」');
+  });
+
   test('되돌리는 동안에는 새 요청·다른 되돌리기를 받지 않고, 요청을 처리하는 중에는 되돌리지 않는다', async () => {
     h = workspaceHarness();
     const w = await h.register('paper');

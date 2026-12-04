@@ -901,9 +901,11 @@ export class WorkspaceService {
   /** 이 대화에서, 세션이 마지막으로 돈 뒤에 사용자가 되돌린 차례들(요청 앞부분). 세션에 알려 줄 것이 없으면 빈 목록. */
   #revertedSince(t: WorkspaceTurn): string[] {
     const thread = this.#d.store.findThread(t.threadId);
+    // 세션이 마지막으로 돈 때: 실제로 시작한 차례만 본다(`lastSession` 과 같은 기준). 시작 전에 끝난 차례(중단·폴더 없음)를
+    // 넣으면 그 뒤의 되돌리기만 남고, 그 앞의 되돌리기는 세션이 듣지 못한 채 빠진다
     let lastRun: number | null = null;
     for (const x of thread) {
-      if (x.id < t.id && x.finishedAt !== null) {
+      if (x.id < t.id && x.startedAt !== null && x.finishedAt !== null) {
         lastRun = x.finishedAt.getTime();
       }
     }
