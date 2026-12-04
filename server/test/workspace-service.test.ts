@@ -394,11 +394,16 @@ describe('중단', () => {
     h.service.submit(a.id, '하나', null, null);
     const queued = h.service.submit(b.id, '둘', null, null);
     await run.started;
-    expect(h.service.abort(queued.id)).toBe('중단을 요청했습니다. 그때까지 고친 내용은 폴더에 남습니다.');
+    expect(h.service.abort(queued.id)).toBe('중단했습니다.');
+    // 빈자리가 나기 전에 바로 닫혀, 그 작업 공간에 새 요청을 보낼 수 있다
+    expect([h.turn(queued.id).state, h.turn(queued.id).lastError]).toEqual([ABORTED, '사용자 중단(시작 전)']);
+    h.agent.script.push(result('셋 끝'));
+    const next = h.service.submit(b.id, '셋', null, null);
     run.finish(result('끝'));
     await h.settle();
     expect([h.turn(queued.id).state, h.turn(queued.id).lastError]).toEqual([ABORTED, '사용자 중단(시작 전)']);
-    expect(h.agent.requests).toHaveLength(1);
+    expect(h.turn(next.id).state).toBe(DONE);
+    expect(h.agent.requests.map((r) => r.prompt)).toEqual(['하나', '셋']);
     expect(h.service.abort(queued.id)).toBe('이미 끝난 요청입니다 (ABORTED).');
     expect(h.service.abort(999)).toBe('요청을 찾을 수 없습니다: #999');
   });

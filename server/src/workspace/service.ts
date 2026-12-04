@@ -992,6 +992,14 @@ export class WorkspaceService {
       events.emit(eventId(id), STATE, '→ ABORTED', ABORTED);
       return '중단했습니다.';
     }
+    if (t.state === NEW) {
+      // 빈자리를 기다리며 줄 서 있는 차례: 바로 닫는다(남겨 두면 차례가 올 때까지 그 작업 공간에 새 요청을 못 보낸다).
+      // 시작 전이라 `#finish` 는 await 없이 DB 까지 쓴다 — 줄의 `#runTurn` 은 NEW 가 아닌 것을 보고 그냥 끝낸다
+      this.#finish(t, store.findWorkspace(t.workspaceId), ABORTED, null, '사용자 중단(시작 전)').catch((e: unknown) =>
+        log.warn(`작업 공간 요청 #${id} 중단 기록 오류: ${String(e)}`),
+      );
+      return '중단했습니다.';
+    }
     this.#abortRequested.add(id);
     approvals.close(id); // 확인을 기다리던 실행은 거부로 풀어 준다
     if (t.claudeSessionId !== null && agent.kill(t.claudeSessionId)) {
