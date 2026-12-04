@@ -108,9 +108,13 @@ async function saveFromPlatform(scope: Scope, page: Page, selected: string[]): P
 
 async function expectNoAccountName(page: Page): Promise<void> {
   const account = os.userInfo().username.toLowerCase();
+  // The name leaks through paths (/Users/<name>/…, /home/<name>/…, C:\\Users\\<name>\\…). Matching the bare word would
+  // collide with page vocabulary when the account has a common name (CI's account is "runner" — agent.html has a .runner class).
+  const escaped = account.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const inPath = new RegExp(`[\\\\/]${escaped}(?:[\\\\/"'<\\s]|$)`);
   for (const frame of page.frames()) {
     const text = await frame.evaluate(() => document.documentElement.innerHTML);
-    expect(text.toLowerCase()).not.toContain(account);
+    expect(text.toLowerCase()).not.toMatch(inPath);
   }
 }
 
