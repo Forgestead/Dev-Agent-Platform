@@ -12,7 +12,7 @@ const REPO_ROOT = path.resolve(process.cwd(), '..');
 const FIVE = ['demo-user/alpha', 'demo-user/bravo', 'demo-user/charlie', 'demo-user/delta', 'demo-user/echo'];
 const EMPTY_TEXT = '대상 프로젝트가 없습니다';
 // Agent and research are old documents in frames of the web app (iframe.tabframe, title = its path);
-// platform and messenger are React screens drawn in the page itself.
+// home, platform and messenger are React screens drawn in the page itself.
 // Initial show of a hidden-created frame is skipped within 3 s of load (ui.js INITIAL_SHOW_MS).
 const PAST_INITIAL_MS = 3300;
 
@@ -274,7 +274,7 @@ test('TC-032 ⑤⑥ 가려진 동안 요청 0, 보일 때 1회 · 홈 오가기�
   expect(countOf(m, '/research.html', '/api/research/options')).toBe(1);
 
   // Home round trip: no symptom text, no extra target reads from the hidden documents.
-  const home = frameOf(page, '/home.html');
+  const home = page;
   await goTab(research, '홈');
   await expect(home.getByRole('heading', { name: /이슈 에이전트/ })).toBeVisible();
   await expect(home.getByText(EMPTY_TEXT)).toHaveCount(0);

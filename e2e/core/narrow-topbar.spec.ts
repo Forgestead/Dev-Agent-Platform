@@ -87,7 +87,7 @@ for (const width of [768, 1440]) {
   test(`TC-024 ${width}px: 상단바 기존 모양 유지(탭 이름 보임, 한 줄)`, { tag: ['@core'] }, async ({ page }, testInfo) => {
     const errors = collectConsoleErrors(page);
     await page.setViewportSize({ width, height: 900 });
-    for (const s of [SCREENS[0], SCREENS[4]]) {
+    for (const s of [SCREENS[1], SCREENS[0]]) {
       const ui = await openScreen(page, s.path);
       await expect(ui.getByText(s.marker).first()).toBeVisible();
       const tabs = ui.locator('nav.nav a');

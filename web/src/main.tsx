@@ -1,5 +1,5 @@
 import '../../server/static/ui.css';
-import '../../server/static/admin.css';
+import './styles/screens.css';
 
 import { screenOf } from '@api/screens.ts';
 import { StrictMode } from 'react';
@@ -10,7 +10,8 @@ import { type HostApi, installHost, shell } from './shell/shell.ts';
 import { installSelectPopup } from './ui/select-popup.ts';
 
 /**
- * 화면 앱 진입점. 공통 디자인 시스템(`ui.css`·`admin.css`)은 옛 화면과 같은 파일을 그대로 묶는다 — 옛 화면을 다 옮기면 이쪽으로 옮긴다.
+ * 화면 앱 진입점. 공통 디자인 시스템 `ui.css` 는 옛 화면과 같은 파일을 그대로 묶는다(옛 화면을 다 옮기면 이쪽으로 옮긴다).
+ * 화면 공통 스타일은 `styles/screens.css`.
  *
  * 다른 Dev Agent 창의 틀 안에 이 앱이 열렸으면(옛 화면 안에서 새 주소로 이동한 경우) 바깥 셸에 그 탭을 열게 하고 그리지 않는다 —
  * 셸 안에 셸이 겹치지 않게.
