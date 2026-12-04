@@ -71,6 +71,8 @@ export interface MaintainServiceDeps {
   readonly now?: () => number;
   /** 지금 도는 프로그램(「재시작 적용」 판정 — 시험에서 바꿔 끼운다). 기본은 이 프로세스. */
   readonly program?: RunningProgram;
+  /** 종료 코드 10 으로 끝나면 다시 띄워 주는 감시자가 있는가(없으면 「재시작」이 거부되니 버튼을 띄우지 않는다). */
+  readonly supervised?: boolean;
 }
 
 /** 저장소 찾기 결과: 저장소 경로 또는 꺼진 이유. */
@@ -528,12 +530,13 @@ export class MaintainService {
     } catch (e) {
       m.error = abbreviate(messageOf(e), 300);
     }
-    // 지금 떠 있는 프로세스보다 나중에 만든 빌드(실행 파일·소스)가 있으면 다시 띄워야 반영된다 → 창에 「재시작 적용」
+    // 띄운 뒤 프로그램(실행 파일·소스)이 바뀌었으면 다시 띄워야 반영된다 → 창에 「재시작 적용」.
+    // 감시자 없이 띄웠으면(bun run dev·실행 파일 직접) 「재시작」이 거부되니 띄우지 않는다
     const program = this.#d.program ?? thisProgram();
     const built = program.builtAt();
     if (built !== null) {
       m.builtAt = Math.round(built);
-      m.restartNeeded = built > program.startedAt;
+      m.restartNeeded = this.#d.supervised === true && program.changed();
     }
     return m;
   }

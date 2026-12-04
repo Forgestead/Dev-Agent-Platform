@@ -3,7 +3,7 @@ import { isWindows } from '../platform/os.ts';
 /**
  * 플랫폼 관리 세션의 시스템 프롬프트. 저장소 규칙(CLAUDE.md)은 작업 디렉터리에서 Claude Code 가 스스로 읽으므로 여기에는 이 세션만의
  * 약속을 적는다. Java `MaintainPrompts` 를 옮기면서 TypeScript 백엔드에 맞게 고쳤다: 떠 있는 플랫폼은 `server/` 를 Bun 으로
- * 실행한 것이고(빌드한 jar 가 아니다), 확인 명령은 `bun --cwd server …`, 화면의 「재시작 적용」 버튼은 아직 없다.
+ * 실행한 것이고(빌드한 jar 가 아니다), 확인 명령은 `bun --cwd server …`. 「재시작 적용」은 띄운 뒤 프로그램이 바뀌었고 감시자가 있을 때만 뜬다.
  */
 export function systemPrompt(repoDir: string, port: number, windows: boolean = isWindows()): string {
   const api = `http://127.0.0.1:${port}`;

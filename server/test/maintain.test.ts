@@ -84,9 +84,11 @@ interface Harness {
   repo: string;
   usage: { limited: boolean };
   log(turnId: number): string[];
+  /** 시계를 앞으로(상태는 3초 기억한다) */
+  advance(ms: number): void;
 }
 
-function harness(env: Record<string, string> = {}, repoDir?: string, gitFn?: GitFn, program?: RunningProgram): Harness {
+function harness(env: Record<string, string> = {}, repoDir?: string, gitFn?: GitFn, program?: RunningProgram, supervised = true): Harness {
   const base = tmp();
   const repo = repoDir ?? sourceRepo(base);
   database = openMemoryDatabase();
@@ -113,6 +115,7 @@ function harness(env: Record<string, string> = {}, repoDir?: string, gitFn?: Git
     now,
     ...(gitFn === undefined ? {} : { git: gitFn }),
     ...(program === undefined ? {} : { program }),
+    supervised,
   });
   return {
     service,
@@ -123,6 +126,9 @@ function harness(env: Record<string, string> = {}, repoDir?: string, gitFn?: Git
     repo,
     usage,
     log: (turnId) => events.events(eventId(turnId), 0, 1000).map((e) => `${e.kind} ${e.message}`),
+    advance: (ms) => {
+      clock += ms;
+    },
   };
 }
 
@@ -379,19 +385,24 @@ describe('플랫폼 관리: 현황·저장소 상태·푸시', () => {
     expect(await h.service.push()).toEqual({ ok: false, result: '브랜치에 있지 않습니다(detached HEAD). 터미널에서 확인하세요.' });
   });
 
-  test('「재시작 적용」: 지금 프로세스보다 나중에 만든 빌드가 있으면 restartNeeded', async () => {
-    const program = { startedAt: 1_000, built: 900 as number | null, builtAt: () => program.built };
+  test('「재시작 적용」: 감시자가 있고 띄운 뒤 프로그램이 바뀌었으면 restartNeeded', async () => {
+    const program = { startedAt: 1_000, built: 900 as number | null, moved: false, builtAt: () => program.built, changed: () => program.moved };
     const h = harness({}, undefined, undefined, program);
     expect(await h.service.status()).toMatchObject({ builtAt: 900, restartNeeded: false });
-    program.built = 2_000; // 플랫폼 관리 세션이 bun run build 로 새 실행 파일을 만들었다
-    await Bun.sleep(0);
-    const h2 = harness({}, undefined, undefined, program); // 상태는 3초 기억하므로 새로 만든다
-    expect(await h2.service.status()).toMatchObject({ builtAt: 2_000, restartNeeded: true });
+    program.moved = true; // 플랫폼 관리 세션이 새 실행 파일을 만들어 넣었다(옛 시각으로 넣어도 바뀐 것은 안다)
+    h.advance(10_000); // 상태는 3초 기억한다
+    expect(await h.service.status()).toMatchObject({ builtAt: 900, restartNeeded: true });
     program.built = null; // 알 수 없으면 버튼을 띄우지 않는다
-    const h3 = harness({}, undefined, undefined, program);
-    const st = await h3.service.status();
+    h.advance(10_000);
+    const st = await h.service.status();
     expect(st.restartNeeded).toBeUndefined();
     expect(st.builtAt).toBeUndefined();
+  });
+
+  test('「재시작 적용」: 감시자 없이 띄웠으면(bun run dev) 바뀌어도 띄우지 않는다 — 「재시작」이 거부된다', async () => {
+    const program = { startedAt: 1_000, builtAt: () => 2_000, changed: () => true };
+    const h = harness({}, undefined, undefined, program, false);
+    expect(await h.service.status()).toMatchObject({ builtAt: 2_000, restartNeeded: false });
   });
 
   test('원격 브랜치를 지웠으면([gone]) 올릴 커밋이 있으니 다시 올린다', async () => {
