@@ -3,7 +3,10 @@
 # Runs the TypeScript backend (server/) from source with Bun. QA_BIN=<built executable> runs that instead
 # (for example server/dist/dev-agent after `bun run build` in server/).
 # QA_HOME: run directory (keep it outside e2e/test-results — Playwright wipes that folder on start).
-# The DB (dev-agent.db) is wiped and re-seeded on every start (seed/issue-sessions.ts).
+# The DB (dev-agent.db) is wiped on every start. QA_SEED=1 then seeds issue sessions (seed/issue-sessions.ts) —
+# the task specs need them (T-041), the core specs need an empty DB (empty states), so run them apart:
+#   core:  start-app.sh            → npx playwright test core
+#   tasks: QA_SEED=1 start-app.sh  → npx playwright test tasks
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 HOME_DIR=${QA_HOME:-$REPO/e2e/test-results/qa-home}
@@ -24,7 +27,9 @@ mkdir -p "$HOME_DIR"
 HOME_DIR=$(cd "$HOME_DIR" && pwd)
 rm -f "$HOME_DIR"/dev-agent.db "$HOME_DIR"/dev-agent.db-wal "$HOME_DIR"/dev-agent.db-shm "$HOME_DIR"/dev-agent.db.before-*
 # Issue sessions and events the task specs need (one review-wait session with a PR for T-041 …).
-(cd "$REPO/e2e" && bun --no-env-file seed/issue-sessions.ts "$HOME_DIR")
+if [ "${QA_SEED:-}" = "1" ]; then
+  (cd "$REPO/e2e" && bun --no-env-file seed/issue-sessions.ts "$HOME_DIR")
+fi
 cd "$HOME_DIR"
 export ADMIN_PORT=$PORT MAINTAIN_ENABLED=false
 # The issue agent is on without a GitHub token: the screens show the token hint instead of the "agent off" state.
