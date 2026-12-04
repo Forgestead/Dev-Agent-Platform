@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { AgentError, type RunRequest, type RunResult, UsageLimitError } from '../src/agent/coding-agent.ts';
@@ -198,6 +198,41 @@ describe('질의 실행', () => {
     await expect(h.service.submit({ question: '이어서', parentId: queued.id })).rejects.toThrow('이 스레드는 이어갈 세션이 없습니다');
   });
 
+  test('첫 질문이 Claude 에 닿지 못한 스레드: 후속 질문은 새 세션으로 처음부터 묻고, 다음 질문은 그 세션을 잇는다', async () => {
+    h = researchHarness();
+    h.git.failing.set('prepareReference', new Error('git fetch 실패'));
+    const root = await h.service.submit({ question: '목록', projects: ['batch'] });
+    await h.settle();
+    expect([h.job(root.id).state, h.job(root.id).claudeSessionId]).toEqual([FAILED, 'sid-1']);
+    h.git.failing.delete('prepareReference');
+
+    h.agent.script.push(new AgentError('claude(agent) 실패 (exit=1): No conversation found with session ID: sid-1'), result(DOC));
+    const next = await h.service.submit({ question: '이어서', parentId: root.id });
+    await h.settle();
+    const [first, again] = h.agent.requests;
+    expect([first!.sessionId, first!.resume]).toEqual(['sid-1', true]);
+    expect([again!.sessionId, again!.resume]).toEqual(['sid-2', false]);
+    expect(again!.prompt).toStartWith('다음 질문에 대해');
+    expect(h.log(next.id)).toContain('INFO 이전 대화 세션을 찾지 못해 새 세션으로 시작합니다(앞선 대화 맥락 없음)');
+    expect([h.job(next.id).state, h.job(next.id).claudeSessionId]).toEqual([DONE, 'sid-2']);
+    expect(h.job(root.id).claudeSessionId).toBe('sid-2');
+
+    h.agent.script.push(result(DOC));
+    const third = await h.service.submit({ question: '하나 더', parentId: root.id });
+    await h.settle();
+    expect([h.agent.requests[2]!.sessionId, h.agent.requests[2]!.resume]).toEqual(['sid-2', true]);
+    expect(h.job(third.id).state).toBe(DONE);
+  });
+
+  test('세션이 없다는 오류가 아니거나 첫 질문이면 다시 시도하지 않는다', async () => {
+    h = researchHarness();
+    h.agent.script.push(new AgentError('claude(agent) 실패 (exit=1): No conversation found with session ID: sid-1'));
+    const j = await h.service.submit({ question: '목록', projects: ['batch'] });
+    await h.settle();
+    expect(h.job(j.id).state).toBe(FAILED);
+    expect(h.agent.requests).toHaveLength(1);
+  });
+
   test('이슈 초안: 요청 글이 이슈 틀을 쓴다', async () => {
     h = researchHarness();
     h.agent.script.push(result('# 로그인 오류 수정\n## 배경\n…'));
@@ -222,6 +257,23 @@ describe('질의 실행', () => {
     expect(h.agent.requests[0]!.prompt).toContain(`- ${join(h.attachRoot, String(j.id), '2.png').replaceAll('\\', '/')}`);
     expect(h.log(j.id)).toContain('INFO 첨부 이미지 2개');
     expect(h.service.attachmentFile(j.id, '../1.png')).toBeNull();
+  });
+
+  test('첨부를 옮기지 못하면 접수하지 않는다(질의가 대기열에 남지 않는다)', async () => {
+    h = researchHarness();
+    const a = h.service.stageAttachment(png());
+    mkdirSync(h.attachRoot, { recursive: true });
+    writeFileSync(join(h.attachRoot, '1'), 'x'); // 질의 #1 의 첨부 폴더 자리를 파일이 막는다
+    await expect(h.service.submit({ question: '이 화면', projects: ['batch'], attachments: [a] })).rejects.toThrow('첨부 저장 실패');
+    expect(h.jobs.find(1)).toBeNull();
+    h.service.tick();
+    await h.settle();
+    expect(h.agent.requests).toHaveLength(0);
+    // 다시 올리면 받는다(다음 번호, 막던 파일과 무관)
+    h.agent.script.push(result(DOC));
+    const j = await h.service.submit({ question: '이 화면', projects: ['batch'], attachments: [h.service.stageAttachment(png())] });
+    await h.settle();
+    expect(h.job(j.id).state).toBe(DONE);
   });
 
   test('한 번에 하나씩, 접수한 순서대로 돌린다', async () => {
@@ -434,6 +486,7 @@ describe('중단', () => {
     await run.started;
     expect(h.service.abort(b.id)).toBe(`#${b.id} 중단 요청을 접수했습니다.`);
     expect([h.job(b.id).state, h.job(b.id).lastError]).toEqual([ABORTED, '사용자 중단(대기열)']);
+    expect(h.log(b.id)).toContain(`STATE NEW → ABORTED`);
     run.finish(result(DOC));
     await h.settle();
     expect(h.job(a.id).state).toBe(DONE);
@@ -531,13 +584,30 @@ describe('기동 정리', () => {
     expect(h.job(waiting.id).state).toBe(DONE);
   });
 
-  test('꺼져 있으면 아무것도 하지 않는다', async () => {
+  test('꺼져 있으면 대기열을 돌리지 않는다. 실행 중이던 질의는 그래도 닫는다', async () => {
     h = researchHarness({ env: { RESEARCH_ENABLED: 'false' } });
-    const j = h.jobs.insert({ parentId: null, rootId: 0, question: '질의', projects: 'acme/batch', model: 'opus', effort: 'high', claudeSessionId: null, notify: false, requester: null, verify: false, kind: 'doc' });
+    const insert = (question: string) =>
+      h.jobs.insert({ parentId: null, rootId: 0, question, projects: 'acme/batch', model: 'opus', effort: 'high', claudeSessionId: null, notify: false, requester: null, verify: false, kind: 'doc' });
+    const j = insert('질의');
+    const stuck = insert('멈춘 질의');
+    stuck.state = RUNNING;
+    h.jobs.update(stuck);
     h.service.start();
     h.service.tick();
     await h.settle();
     expect(h.job(j.id).state).toBe(NEW);
+    expect([h.job(stuck.id).state, h.job(stuck.id).lastError]).toEqual([FAILED, '봇 재기동으로 중단됨']);
+    expect(h.agent.requests).toHaveLength(0);
+  });
+
+  test('이 프로세스가 돌리지 않는 RUNNING 질의(기동 정리 전에 남은 것)도 중단하면 닫힌다', async () => {
+    h = researchHarness();
+    const stuck = h.jobs.insert({ parentId: null, rootId: 0, question: '멈춘 질의', projects: 'acme/batch', model: 'opus', effort: 'high', claudeSessionId: 'old', notify: false, requester: null, verify: false, kind: 'doc' });
+    stuck.state = RUNNING;
+    h.jobs.update(stuck);
+    expect(h.service.abort(stuck.id)).toBe(`#${stuck.id} 중단 요청을 접수했습니다.`);
+    expect([h.job(stuck.id).state, h.job(stuck.id).lastError]).toEqual([ABORTED, '사용자 중단']);
+    expect(h.log(stuck.id)).toContain('STATE RUNNING → ABORTED');
   });
 });
 

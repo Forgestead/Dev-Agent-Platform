@@ -101,7 +101,7 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     // 첨부는 작업 디렉터리 아래(저장소 밖)
     attachments: new ResearchAttachments(resolve(config.home, config.issue.workDir, 'research-attach')),
   });
-  const routines = new RoutineService(new RoutineStore(db), research);
+  const routines = new RoutineService(new RoutineStore(db), research, notifications);
   const researchScheduler = new ResearchScheduler(research, routines);
 
   return {

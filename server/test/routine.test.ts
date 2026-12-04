@@ -124,7 +124,7 @@ describe('루틴 실행기', () => {
     h = researchHarness({ env, projects: ['grp/batch', 'grp/api'] });
     wall = at(10, 8, 0);
     store = new RoutineStore(h.database.db, () => wall.getTime());
-    service = new RoutineService(store, h.service, () => wall.getTime());
+    service = new RoutineService(store, h.service, h.notifications, () => wall.getTime());
     const config = loadConfig({}, new Map(), tmpdir());
     handler = createHandler(config, { routes: [routineRoutes(service, () => wall.getTime())] });
   }
@@ -172,6 +172,14 @@ describe('루틴 실행기', () => {
     const r = store.findAll()[0]!;
     expect([r.lastJobId, r.lastRunAt]).toEqual([null, at(16, 9, 1)]);
     expect(h.jobs.findRoots(10)).toHaveLength(0);
+    // 지켜보는 사람이 없으니 알림함에 남긴다
+    const n = h.notifications.recent()[0]!;
+    expect([n.kind, n.level, n.title, n.link]).toEqual(['research', 'err', "루틴 '없는 프로젝트' 접수 실패", '/research.html']);
+    expect(n.body).toContain('gone/repo');
+    // 다음 틱에는 되풀이하지 않는다
+    wall = at(16, 9, 2);
+    await service.tick();
+    expect(h.notifications.recent()).toHaveLength(1);
   });
 
   test('질의가 꺼져 있으면 돌지 않는다', async () => {

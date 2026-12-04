@@ -116,6 +116,11 @@ export class AgentError extends Error {
   }
 }
 
+/** 이어 쓸 세션이 없다는 엔진 오류인가(첫 실행이 Claude 에 닿기 전에 끝났거나 세션 파일이 정리됐다). */
+export function isSessionMissing(e: unknown): boolean {
+  return e instanceof AgentError && e.message.toLowerCase().includes('no conversation found');
+}
+
 /** 실행 시간 상한(`idle=false`) 또는 무응답 상한(`idle=true`, `limitMs` 는 그 순간 잰 무응답 시간)을 넘겨 중단했다. */
 export class AgentTimeoutError extends AgentError {
   readonly idle: boolean;
