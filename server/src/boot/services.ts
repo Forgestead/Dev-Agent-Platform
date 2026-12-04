@@ -10,6 +10,7 @@ import { issueRoutes } from '../http/issue-routes.ts';
 import { maintainRoutes } from '../http/maintain-routes.ts';
 import { mcpRoutes } from '../http/mcp-routes.ts';
 import { notificationRoutes } from '../http/notification-routes.ts';
+import { NO_MESSENGER_STATUS, platformRoutes } from '../http/platform-routes.ts';
 import { researchRoutes } from '../http/research-routes.ts';
 import { routineRoutes } from '../http/routine-routes.ts';
 import { skillRoutes } from '../http/skill-routes.ts';
@@ -177,6 +178,8 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
       skillRoutes(skills),
       mcpRoutes(mcp),
       notificationRoutes(notifications),
+      // 연동 카드: 메신저는 옮기기 전이라 「메신저 없음」
+      platformRoutes({ messenger: NO_MESSENGER_STATUS, agent, models: () => agentConfig.models() }),
       maintainRoutes(maintain),
       agentSettingsRoutes(agentConfig),
       // 구성 묶음: 계정·토큰은 넣지 않는다. MCP 서버는 저장 검증을 그대로 타 비밀 헤더가 든 묶음은 거부된다
