@@ -146,14 +146,16 @@ LLM 호출은 전부 **Claude Code CLI(headless)** 다. 코딩은 저장소 work
   - 전환 동안 Java 쪽에는 버그 수정만 한다. 고친 것은 `server/` 에도 반영한다.
   - 기능을 옮길 때 그 기능의 단위 테스트도 함께 옮긴다(테스트가 그 기능의 명세다).
   - 옮긴 기능의 설명은 이 절에 적고, Java 를 지울 때 문서 전체를 새 구조로 다시 쓴다.
-- **실행**: `server/` 에서 `bun install` 뒤 `bun run dev`(포트는 `ADMIN_PORT`, 기본 8777 — Java 앱과 겹치니 함께 띄울 때는 바꾼다). 홈은 실행한 현재 디렉터리다. 화면은 Java 쪽 정적 파일(`src/main/resources/static`)을 그대로 내준다(`DEV_AGENT_STATIC_DIR` 로 바꿀 수 있다). 빌드한 실행 파일에는 아직 화면이 들어 있지 않다(릴리스 작업에서 넣는다).
+- **실행**: `server/` 에서 `bun install` 뒤 `bun run dev`(포트는 `ADMIN_PORT`, 기본 8777 — Java 앱과 겹치니 함께 띄울 때는 바꾼다). 홈은 실행한 현재 디렉터리다. 화면은 Java 쪽 정적 파일(`src/main/resources/static`)을 그대로 내준다(`DEV_AGENT_STATIC_DIR` 로 바꿀 수 있다). 빌드한 실행 파일에는 아직 화면이 들어 있지 않다(릴리스 작업에서 넣는다 — 그때까지 실행 파일은 `DEV_AGENT_STATIC_DIR` 를 줘야 화면이 뜬다). Bun 버전은 `server/.bun-version` 한 곳에서 정하고(CI 가 이 파일을 읽는다) `@types/bun` 도 같은 번호로 고정한다.
 - **확인**: `bun test`(Vitest 가 아니다 — `bun:sqlite` 같은 Bun 내장 모듈을 쓰기 때문), `bun run typecheck`, `bun run build`, `dist/dev-agent --check`(빈 포트로 띄워 상태 API 를 스스로 불러 보고 끝낸다).
 - **지금 옮겨진 것(뼈대)**: 설정 읽기, 접근 보호, 정적 파일, `GET /api/system/status`, OS·자식 프로세스 환경 정리.
 - **구조와 지킬 것**
   - `http/app.ts` 의 `createHandler` 가 접근 보호(`http/access-control.ts` 의 `checkAccess` — Java `AccessControlFilter` 와 같은 규칙)를 **라우터 앞**에 둔다. 경로 표기(`/api;x/…`·`/%61pi/…`)와 무관하게 모든 요청이 지나가게 하려는 것이니 Hono 미들웨어로 옮기지 말 것. 새 라우트에 Origin 확인을 따로 넣지 않고, Origin 없는 호출까지 막을 라우트만 `fromPage(req)` 를 쓴다.
-  - 자식 프로세스를 띄우는 코드는 환경을 `platform/child-env.ts` 의 `cleanEnv()` 로 만든다(비밀 변수 제거, 새 비밀 설정 키는 `SECRET_KEYS` 에 추가). `test/child-env.test.ts` 가 `Bun.spawn`·`node:child_process` 를 쓰는 파일에 `cleanEnv` 가 있는지 확인한다.
+  - 자식 프로세스를 띄우는 코드는 환경을 `platform/child-env.ts` 의 `cleanEnv()` 로 만든다(비밀 변수 제거, 새 비밀 설정 키는 `SECRET_KEYS` 에 추가). `test/child-env.test.ts` 가 Bun 의 spawn·셸(`$`)·`child_process`·Claude Agent SDK 를 쓰는 파일에 `cleanEnv` 가 있는지 확인한다 — 파일에 그 이름이 있는지만 보므로, 호출마다 환경을 넘겼는지는 리뷰에서 본다(Agent SDK 는 `env` 를 주지 않으면 `process.env` 를 통째로 넘긴다).
   - OS 차이는 `platform/os.ts`(`viaShell`·`shellLine`)로 — `cmd /c` 를 직접 쓰지 말 것.
-  - 설정은 `config/config.ts` 의 `loadConfig` 한 곳에서 읽는다(OS 환경변수 → `.env`). 필수 설정에 기본값 없는 자리를 만들지 않는다.
+  - 설정은 `config/config.ts` 의 `loadConfig` 한 곳에서 읽는다(OS 환경변수 → `.env`). 필수 설정에 기본값 없는 자리를 만들지 않는다. `server/` 에만 있는 설정 키(지금은 `DEV_AGENT_STATIC_DIR`)는 이 절에만 적고, `.env.example`·README 표에는 Java 를 지울 때 옮긴다(그 두 문서는 지금 실행되는 Java 앱 기준이다).
+  - 정적 파일은 `http/static.ts` 의 `serveStatic` 이 링크를 푼 실제 경로로 폴더 안인지 다시 확인한다. `resolveInside` 는 경로 글자만 보니, 다른 곳(작업 공간 파일 조회 등)에서 쓸 때도 실제 경로 확인을 함께 넣는다.
+  - `.env` 읽기는 Java 와 한 가지가 다르다: 따옴표로 감싼 값 안의 ` #` 을 주석으로 자르지 않는다(Java `Bootstrap.readEnv` 는 `"a #b"` 를 `"a` 로 읽는다 — Java 쪽은 아직 고치지 않았다).
   - `/api/system/status` 의 `busy`·`setup`·`db` 는 기능 모듈이 `StatusSources` 로 보탠다. 모듈을 옮길 때 연결한다(연결 전에는 0·빈 목록·`none`).
 - **Bun 의 자동 `.env` 읽기는 끈다**: 값 안의 `$이름` 을 환경변수로 풀어 버린다(`B=pa$HOME` → `pa/Users/…`, 실측) → 토큰·비밀번호가 조용히 바뀐다. `.env` 는 `config/env.ts` 의 `readEnvFile`(Java `Bootstrap.readEnv` 와 같은 규칙)이 읽고, 실행 스크립트는 `--no-env-file`, 빌드는 `--no-compile-autoload-dotenv` 를 붙인다. `bun run src/main.ts` 를 플래그 없이 직접 돌리지 말 것.
 - **실행 파일 크기**: Claude Code 실행 파일을 내장하면 456MB 가 된다(그 파일 하나가 410MB, 실측). 내장하지 않고 사용자가 설치한 Claude Code 를 가리킨다(`pathToClaudeCodeExecutable`) — 62~95MB.
