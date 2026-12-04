@@ -1,6 +1,7 @@
 import '../../server/static/ui.css';
 import '../../server/static/admin.css';
 
+import { screenOf } from '@api/screens.ts';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
@@ -28,6 +29,16 @@ function outerShell(): HostApi | null {
 const outer = outerShell();
 if (outer !== null) {
   outer.go(location.pathname + location.hash);
+  // 이 틀은 원래 띄우던 옛 문서로 되돌린다(틀의 title 이 그 주소다) — 그대로 두면 그 탭이 빈 채로 남는다
+  try {
+    const own = window.frameElement?.getAttribute('title');
+    if (own) {
+      const t = screenOf(location.pathname);
+      location.replace(own + (t !== null && t.page === own ? location.hash : ''));
+    }
+  } catch {
+    // 바깥 문서에 닿지 못한다 — 그대로 둔다
+  }
 } else {
   installHost();
   const root = document.getElementById('root');

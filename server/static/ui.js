@@ -615,11 +615,12 @@ window.UI = (() => {
     try { if (embedded) { host.go(url); return true; } } catch (_) {}
     return false;
   }
+  const SCREEN_PATHS = TABS.map(p => p.replace(/\.html$/, ''));   // 화면 앱 주소(/agent) — 이 링크도 탭 이동으로 받는다
   const tabLink = e => {
     const a = e.target instanceof Element ? e.target.closest('a[href]') : null;
     if (!a || a.target === '_blank' || a.hasAttribute('download')) return null;
     const u = new URL(a.href, location.href);
-    return u.origin === location.origin && TABS.includes(u.pathname) ? u : null;
+    return u.origin === location.origin && (TABS.includes(u.pathname) || SCREEN_PATHS.includes(u.pathname)) ? u : null;
   };
   document.addEventListener('click', e => {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;

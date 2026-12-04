@@ -67,3 +67,45 @@ test('TC-006 옛 화면 주소는 화면 앱의 같은 화면으로 열린다(# 
   await expect(page).toHaveURL(/\/home$/);
   expect(errors).toEqual([]);
 });
+
+test('TC-006 옛 화면에서 단축키로 React 화면에 오면 단축키가 그 화면의 상단바로 간다', { tag: ['@core'] }, async ({ page }) => {
+  const errors = collectConsoleErrors(page);
+  const agent = await openScreen(page, '/agent');
+  await expect(agent.getByText('세션을 선택하세요').first()).toBeVisible();
+  // Focus sits inside the agent frame; Alt+5 is handled by the old document and moves the app to the messenger tab.
+  await agent.locator('body').click({ position: { x: 5, y: 200 } });
+  await page.keyboard.press('Alt+5');
+  await expect(page).toHaveURL(/\/messenger$/);
+  await expect(page.getByText('메신저 알림').first()).toBeVisible();
+  // The next shortcut reaches the app's top bar, not the hidden agent document.
+  await page.keyboard.press('Alt+N');
+  await expect(page.locator('#noticePanel')).toBeVisible();
+  await expect(agent.locator('#noticePanel')).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#noticePanel')).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test('TC-006 옛 화면의 틀이 화면 앱 주소로 이동해도 셸이 겹치지 않고 그 탭이 살아 있다', { tag: ['@core'] }, async ({ page }) => {
+  const errors = collectConsoleErrors(page);
+  const agent = await openScreen(page, '/agent');
+  await expect(agent.getByText('세션을 선택하세요').first()).toBeVisible();
+  // A link inside an old document to a new-style address: the app opens that tab, the frame goes back to its own document.
+  await agent.evaluate(() => {
+    const a = document.createElement('a');
+    a.href = '/research#r=1';
+    a.textContent = 'go';
+    document.body.appendChild(a);
+    a.click();
+  });
+  await expect(page).toHaveURL(/\/research#r=1$/);
+  const research = await screenFrame(page, '/research');
+  await expect(research.getByText('아직 스레드가 없습니다').first()).toBeVisible();
+  // Direct navigation of the frame (not a caught link) to an app address: no shell inside the shell.
+  await research.evaluate(() => location.assign('/agent'));
+  await expect(page).toHaveURL(/\/agent$/);
+  const back = await screenFrame(page, '/agent');
+  await expect(back.getByText('세션을 선택하세요').first()).toBeVisible();
+  expect(await page.locator('iframe.tabframe').evaluateAll((fs) => fs.map((f) => new URL((f as HTMLIFrameElement).contentWindow!.location.href).pathname))).not.toContain('/agent');
+  expect(errors).toEqual([]);
+});

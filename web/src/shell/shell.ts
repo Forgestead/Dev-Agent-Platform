@@ -160,12 +160,19 @@ function show(t: Target, pop: boolean): void {
     history.pushState(null, '', url);
   }
   notices.setPage(id);
-  if (t.screen.legacy) {
-    try {
+  try {
+    if (t.screen.legacy) {
       frameWindow(id)?.focus();
-    } catch {
-      // 무시
+    } else {
+      // React 화면: 초점을 바탕 문서로 되돌린다 — 가려진 틀에 남아 있으면 단축키(Alt+N·Alt+M)가 보이지 않는 옛 문서로 간다
+      const active = document.activeElement;
+      if (active instanceof HTMLIFrameElement) {
+        active.blur();
+      }
+      window.focus();
     }
+  } catch {
+    // 무시
   }
 }
 
