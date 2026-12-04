@@ -90,7 +90,7 @@ Move-Item $HOME\Downloads\dev-agent-windows-x64.exe .\dev-agent.exe
 
 - 옛 판의 `.env` 는 키 이름이 같아서 그대로 쓸 수 있습니다. `DB_*` 줄은 더 쓰지 않습니다.
 - `ISSUE_WORK_DIR` 를 옛 판과 같은 곳으로 두면 첨부·되돌리기 지점·세션을 이어서 씁니다.
-- 새 판을 이미 한 번 띄웠다면 `--replace` 를 붙입니다. 지금 데이터의 사본(`dev-agent.db.before-import`)을 떠 둔 뒤 바꿉니다.
+- 새 판을 이미 한 번 띄웠다면 `--replace` 를 붙입니다. 지금 데이터의 사본(`dev-agent.db.before-import-<시각>`)을 떠 둔 뒤 바꿉니다.
 
 ## 6. 서비스로 띄우기 (Linux, systemd)
 
