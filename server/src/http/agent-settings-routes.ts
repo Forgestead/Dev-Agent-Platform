@@ -26,18 +26,14 @@ export function agentSettingsRoutes(agent: AgentSettings): (app: Hono) => void {
 
     /** 서브 에이전트 허용 토글(다음 Claude 실행부터). */
     app.post('/api/agent-subagents', async (c) => {
-      const params = await Params.of(c.req.raw);
-      params.required('on');
-      const on = params.bool('on', false);
+      const on = (await Params.of(c.req.raw)).requiredBool('on');
       agent.setSubagents(on);
       return c.json({ result: on ? '서브 에이전트 허용 — 병렬로 토큰을 많이 쓸 수 있습니다 (다음 실행부터)' : '서브 에이전트 금지 (다음 실행부터)' });
     });
 
     /** 팀 에이전트(실험 기능) 허용/금지. 서브 에이전트와 별개 — 서브는 두고 팀만 끌 수 있다. */
     app.post('/api/agent-teams', async (c) => {
-      const params = await Params.of(c.req.raw);
-      params.required('on');
-      const on = params.bool('on', false);
+      const on = (await Params.of(c.req.raw)).requiredBool('on');
       agent.setTeams(on);
       return c.json({ result: on ? '팀 에이전트 허용 — 팀원 세션이 병렬로 토큰을 씁니다 (다음 실행부터)' : '팀 에이전트 금지 (다음 실행부터)' });
     });

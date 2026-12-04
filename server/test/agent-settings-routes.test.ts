@@ -69,5 +69,11 @@ describe('에이전트 설정 화면 API', () => {
     expect((await call('POST', '/api/agent-teams', { on: 'true' })).body.result).toStartWith('팀 에이전트 허용');
     expect(agent.teams()).toBe(true);
     expect((await call('POST', '/api/agent-teams', {})).status).toBe(400);
+    // 빈 값은 「끔」으로 읽지 않고 거부한다(Java @RequestParam boolean 과 같다)
+    expect((await call('POST', '/api/agent-subagents', { on: '' })).status).toBe(400);
+    expect(agent.subagents()).toBe(false); // 앞에서 끈 그대로(바뀌지 않았다)
+    expect((await call('POST', '/api/agent-subagents', { on: 'true' })).status).toBe(200);
+    expect((await call('POST', '/api/agent-subagents', { on: ' ' })).status).toBe(400);
+    expect(agent.subagents()).toBe(true);
   });
 });

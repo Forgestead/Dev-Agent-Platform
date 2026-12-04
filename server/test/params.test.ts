@@ -52,6 +52,8 @@ describe('요청 파라미터', () => {
     expect(p.bool('off', true)).toBe(false);
     expect(p.bool('none', true)).toBe(true);
     expect(() => p.bool('what', true)).toThrow('참·거짓이 아닙니다: what');
+    expect(p.requiredBool('on')).toBe(true);
+    expect(() => p.requiredBool('none')).toThrow('필수 값이 없습니다: none');
     expect(pathId('12')).toBe(12);
     expect(() => pathId('1e3')).toThrow('정수가 아닙니다: id');
     expect(() => pathId(undefined)).toThrow(ParamError);
