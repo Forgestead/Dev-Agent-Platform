@@ -116,6 +116,9 @@ jobs:
           # 서드파티 목록은 모든 실행 파일에 같다
           cp artifacts/dev-agent-linux-x64/THIRD_PARTY_NOTICES.md out/
           cp server/release/INSTALL.md server/release/dev-agent.service out/
+          # 이 제품의 라이선스(Apache-2.0)와 NOTICE — Apache-2.0 은 배포할 때 함께 주어야 한다
+          cp LICENSE out/LICENSE.txt
+          cp NOTICE out/NOTICE.txt
           (cd out && sha256sum dev-agent-* > SHA256SUMS.txt)
           ls -la out
           cat out/SHA256SUMS.txt
