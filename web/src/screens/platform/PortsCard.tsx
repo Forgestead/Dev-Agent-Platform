@@ -54,7 +54,8 @@ export function detailValue(k: string, v: unknown): string {
 export function PortsCard({ reload }: { readonly reload: number }) {
   const [ports, setPorts] = useState<readonly PortEntry[] | null | 'failed'>(null);
   const [results, setResults] = useState<Readonly<Record<string, TestResult>>>({});
-  const [testing, setTesting] = useState<string | null>(null);
+  // 시험 중인 포트(포트마다 따로 — 하나가 먼저 끝나도 다른 버튼을 풀지 않게)
+  const [testing, setTesting] = useState<ReadonlySet<string>>(new Set());
   const load = async () => {
     try {
       setPorts((await api.platform()).ports);
@@ -70,7 +71,7 @@ export function PortsCard({ reload }: { readonly reload: number }) {
   }, [reload]);
 
   const test = async (port: string) => {
-    setTesting(port);
+    setTesting((prev) => new Set(prev).add(port));
     let r: TestResult;
     try {
       r = await api.platformTest(port);
@@ -80,7 +81,11 @@ export function PortsCard({ reload }: { readonly reload: number }) {
       toast('테스트 실패', 'err');
     }
     setResults((prev) => ({ ...prev, [port]: r }));
-    setTesting(null);
+    setTesting((prev) => {
+      const next = new Set(prev);
+      next.delete(port);
+      return next;
+    });
     void load();
   };
 
@@ -119,8 +124,8 @@ export function PortsCard({ reload }: { readonly reload: number }) {
                     {x.provider}
                   </span>
                   <span className="sp" style={{ flex: 1 }} />
-                  <button type="button" className="btn sm" id={`platBtn-${x.port}`} title={x.testHint} disabled={testing === x.port} onClick={() => void test(x.port)}>
-                    {testing === x.port ? '확인 중…' : '테스트'}
+                  <button type="button" className="btn sm" id={`platBtn-${x.port}`} title={x.testHint} disabled={testing.has(x.port)} onClick={() => void test(x.port)}>
+                    {testing.has(x.port) ? '확인 중…' : '테스트'}
                   </button>
                 </div>
                 <div className="sum" title={x.role}>

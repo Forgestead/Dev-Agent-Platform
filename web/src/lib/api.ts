@@ -1,5 +1,6 @@
 import type { AgentOverview } from '@api/agent.ts';
 import type { ActionResult, MessengerNotify, NotificationList, SystemStatus } from '@api/common.ts';
+import type { ResearchOverview, RoutineList, WorkspaceOverview, WorkspaceThreadRow } from '@api/lists.ts';
 import type { MaintainOverview, MaintainStatus, MaintainSubmit, MaintainThread } from '@api/maintain.ts';
 import type { PlatformInfo, TestResult } from '@api/platform.ts';
 import type {
@@ -77,7 +78,18 @@ export const api = {
   doctor: (refresh: boolean) => getJson<DoctorReport>(`/api/system/doctor?refresh=${refresh}`),
   notifications: () => getJson<NotificationList>('/api/notifications'),
   usage: () => getJson<UsageSummary>('/api/usage'),
-  agentOverview: () => getJson<AgentOverview>('/api/agent/overview?limit=1'),
+  agentOverview: (limit = 1) => getJson<AgentOverview>(`/api/agent/overview?limit=${limit}`),
+  issues: {
+    /** 확인 대기 세션에 답한다(진행·피드백 — 자기방 답과 같은 길) */
+    reply: (text: string, sessionId: number) => postForm<ResultText>('/api/issues-reply', { text, sessionId }),
+    abort: (sessionId: number) => postForm<ResultText>(`/api/agent/sessions/${sessionId}/abort`),
+    /** 수동 시작·스캔 등 메신저 `이슈 …` 명령과 같은 글 */
+    command: (cmd: string) => postForm<ResultText>('/api/issues-command', { cmd }),
+  },
+  research: (limit: number) => getJson<ResearchOverview>(`/api/research?limit=${limit}`),
+  routines: () => getJson<RoutineList>('/api/routines'),
+  workspaces: () => getJson<WorkspaceOverview>('/api/workspaces'),
+  workspacesRecent: (limit: number) => getJson<WorkspaceThreadRow[]>(`/api/workspaces/recent?limit=${limit}`),
   platform: () => getJson<PlatformInfo>('/api/platform'),
   platformTest: (port: string) => postForm<TestResult>('/api/platform/test', { port }),
   agentModels: () => getJson<AgentModelsInfo>('/api/agent-models'),

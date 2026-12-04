@@ -60,6 +60,42 @@ export function useOnShow(fn: () => unknown): void {
   }, [asleep]);
 }
 
+/**
+ * 다시 보일 때 한 번 + 보이는 동안 받은 변경 신호마다 다시 읽는다(옛 `UI.onShow` + `UI.onChange` 를 함께 건 것과 같다).
+ * 가려진 동안 받은 신호는 따로 세지 않는다 — 다시 보일 때 어차피 한 번 읽으므로 두 번 읽지 않는다.
+ */
+export function useRefresh(kinds: readonly string[], fn: () => unknown): void {
+  const asleep = useAsleep();
+  const asleepRef = useRef(asleep);
+  asleepRef.current = asleep;
+  const fnRef = useRef(fn);
+  fnRef.current = fn;
+  const key = kinds.join(',');
+  useOnShow(() => fnRef.current());
+  useEffect(() => {
+    const wanted = new Set(key.split(','));
+    const hit = (k: string | null) => {
+      if (k !== null && wanted.has(k) && !asleepRef.current) {
+        Promise.resolve()
+          .then(() => fnRef.current())
+          .catch(() => {});
+      }
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === CHANGE_KEY) {
+        hit(kindOf(e.newValue));
+      }
+    };
+    const onLocal: Listener = (k) => hit(k);
+    window.addEventListener('storage', onStorage);
+    local.add(onLocal);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      local.delete(onLocal);
+    };
+  }, [key]);
+}
+
 /** 다른 화면이 `changed(kind)` 를 알리면 부른다(가려져 있으면 다음에 보일 때 한 번). */
 export function useOnChange(kind: string, fn: () => unknown): void {
   const asleep = useAsleep();

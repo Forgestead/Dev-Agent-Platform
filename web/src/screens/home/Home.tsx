@@ -5,7 +5,7 @@ import type { PlatformInfo } from '@api/platform.ts';
 import type { UsageSummary } from '@api/usage.ts';
 import { useState } from 'react';
 
-import { getJson } from '../../lib/api.ts';
+import { api } from '../../lib/api.ts';
 import { useEvery } from '../../lib/awake.tsx';
 import { ago, fmt, kfmt } from '../../lib/format.ts';
 import type { ScreenProps } from '../../shell/react-screens.tsx';
@@ -33,9 +33,10 @@ const SRC_KO: Readonly<Record<string, string>> = {
   workspace: '작업 공간',
 };
 
-const quiet = async <T,>(url: string): Promise<T | null> => {
+/** 실패하면 null(그 칸만 비운다). */
+const quiet = async <T,>(call: () => Promise<T>): Promise<T | null> => {
   try {
-    return await getJson<T>(url);
+    return await call();
   } catch {
     return null;
   }
@@ -52,25 +53,23 @@ interface Rest {
 
 export function Home(_props: ScreenProps) {
   const [ov, setOv] = useState<AgentOverview | null>(null);
-  const [ovFailed, setOvFailed] = useState(false);
   const [rest, setRest] = useState<Rest | null>(null);
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const loadOverview = async () => {
-    const d = await quiet<AgentOverview>('/api/agent/overview?limit=40');
-    setOvFailed(d === null);
+    const d = await quiet(() => api.agentOverview(40));
     if (d !== null) {
       setOv(d);
     }
   };
   const loadRest = async () => {
     const [research, usage, platform, routines, workspaces, recent, st] = await Promise.all([
-      quiet<ResearchOverview>('/api/research?limit=30'),
-      quiet<unknown>('/api/usage'),
-      quiet<PlatformInfo>('/api/platform'),
-      quiet<RoutineList>('/api/routines'),
-      quiet<WorkspaceOverview>('/api/workspaces'),
-      quiet<WorkspaceThreadRow[]>('/api/workspaces/recent?limit=6'),
-      quiet<SystemStatus>('/api/system/status'),
+      quiet(() => api.research(30)),
+      quiet<unknown>(() => api.usage()),
+      quiet(() => api.platform()),
+      quiet(() => api.routines()),
+      quiet(() => api.workspaces()),
+      quiet(() => api.workspacesRecent(6)),
+      quiet(() => api.status()),
     ]);
     setRest({ research, usage: isUsageSummary(usage) ? usage : null, platform, routines, workspaces, recent });
     if (st !== null) {
@@ -154,7 +153,7 @@ export function Home(_props: ScreenProps) {
       </div>
       <div className="grid home">
         <div className="col">
-          <IssueCard ov={ov} failed={ovFailed} reload={() => void loadOverview()} />
+          <IssueCard ov={ov} reload={() => void loadOverview()} />
           <ResearchCard rest={rest} />
           <WorkspaceCard rest={rest} data={data} />
         </div>
