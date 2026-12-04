@@ -22,7 +22,6 @@ export interface NewSession {
   readonly state: string;
 }
 
-/** 화면에 내려가는 세션 모양(시각은 ISO 문자열, 파생 값 포함 — Java 의 JSON 과 같다). */
 /** 화면에 내려가는 세션 모양(화면과 함께 쓴다 — `api/agent.ts`). DB 에 열을 더하면 그 파일에도 더한다(아래 확인이 잡는다). */
 export type { IssueSessionView } from '../api/agent.ts';
 type MissingInView = Exclude<keyof IssueSession, keyof IssueSessionView>;

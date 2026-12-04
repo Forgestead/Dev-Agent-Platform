@@ -2,11 +2,11 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import type { WorkspaceOverview } from '../src/api/lists.ts';
 import { AgentError, AgentTimeoutError, type AskDecision, type RunRequest, type RunResult, UsageLimitError } from '../src/agent/coding-agent.ts';
 import { READ_TOOLS } from '../src/workspace/service.ts';
 import { ABORTED, ASK, DONE, FAILED, NEW, ORIGIN_MESSENGER, RUNNING } from '../src/workspace/workspace.ts';
 import { result } from './support/issue-harness.ts';
-import type { WorkspaceOverview } from '../src/api/lists.ts';
 import { type WorkspaceHarness, workspaceHarness } from './support/workspace-harness.ts';
 
 let h: WorkspaceHarness;
@@ -15,13 +15,13 @@ afterEach(() => {
   h?.close();
 });
 
-/** 밖에서 풀어 주는 에이전트 단계(겹침 시험용). */
 /** 켜진 설치의 개요로 좁힌다(꺼져 있으면 시험 실패). */
 function on(ov: WorkspaceOverview): Extract<WorkspaceOverview, { enabled: true }> {
   expect(ov.enabled).toBe(true);
   return ov as Extract<WorkspaceOverview, { enabled: true }>;
 }
 
+/** 밖에서 풀어 주는 에이전트 단계(겹침 시험용). */
 function held(): { step: (request: RunRequest) => Promise<RunResult>; started: Promise<RunRequest>; finish(r: RunResult): void; fail(e: Error): void } {
   let finish!: (r: RunResult) => void;
   let fail!: (e: Error) => void;
