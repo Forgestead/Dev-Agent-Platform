@@ -1,0 +1,100 @@
+/* 플랫폼 화면(옛 admin.css 의 플랫폼 부분 — 다른 화면과 겹치지 않게 .scr-platform 아래로) */
+  /* agent models */
+  .scr-platform .models { display: flex; flex-direction: column; gap: 8px; }
+  .scr-platform .mrow { display: grid; grid-template-columns: 120px 1fr 1fr; gap: 8px; align-items: center; }
+  .scr-platform .mrow .ml { font-size: 13px; font-weight: 600; } .scr-platform .mrow .ml small { display: block; font-weight: 500; color: var(--muted); font-size: 11.5px; }
+  .scr-platform select.in.sel { height: 34px; padding: 0 10px; }
+
+  .scr-platform .plat { padding: 10px 2px; border-bottom: 1px solid var(--line); }
+  .scr-platform .plat:last-child { border-bottom: none; }
+  .scr-platform .plat .r1 { display: flex; align-items: center; gap: 8px; }
+  .scr-platform .plat .r1 b { font-size: 13.5px; }
+  .scr-platform .plat .prov { font-family: var(--mono); font-size: 11.5px; color: var(--text2); background: var(--surface2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px; }
+  .scr-platform .plat .sum { font-size: 12.5px; color: var(--text2); margin-top: 4px; word-break: break-word; }
+  .scr-platform .plat .det { font-size: 11.5px; color: var(--muted); margin-top: 3px; display: flex; flex-wrap: wrap; gap: 2px 12px; }
+  .scr-platform .plat .det b { font-weight: 600; color: var(--text2); }
+  .scr-platform .plat .res { font-size: 12px; margin-top: 5px; word-break: break-word; }
+  .scr-platform .plat .res.ok { color: var(--ok); } .scr-platform .plat .res.err { color: var(--err); }
+  .scr-platform .det-line { font-size: 12.5px; color: var(--text2); display: flex; flex-wrap: wrap; gap: 4px 14px; }
+  .scr-platform .det-line b { font-weight: 600; color: var(--muted); margin-right: 4px; }
+  .scr-platform .doc { padding: 8px 2px; border-bottom: 1px solid var(--line); }
+  .scr-platform .doc:last-child { border-bottom: none; }
+  .scr-platform .doc .r1 { display: flex; align-items: center; gap: 8px; }
+  .scr-platform .doc .r1 b { font-size: 13px; white-space: nowrap; }
+  .scr-platform .doc .r1 .dd { flex: 1; min-width: 0; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+  .scr-platform .doc .d { font-size: 12px; color: var(--text2); margin-top: 3px; word-break: break-word; }
+  .scr-platform .doc .h { font-size: 12px; color: var(--warn); margin-top: 3px; word-break: break-word; }
+  .scr-platform .crud .it { padding: 9px 2px; border-bottom: 1px solid var(--line); }
+  .scr-platform .crud .it:last-child { border-bottom: none; }
+  .scr-platform .crud .it .r1 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .scr-platform .crud .it .r1 b { font-size: 13.5px; font-family: var(--mono); }
+  .scr-platform .crud .it .d { font-size: 12.5px; color: var(--text2); margin-top: 3px; word-break: break-word; }
+  .scr-platform .crud .it .m { font-size: 11.5px; color: var(--muted); margin-top: 2px; word-break: break-all; }
+  .scr-platform .crud .it.off { opacity: .55; }
+  .scr-platform .frm { display: none; flex-direction: column; gap: 8px; margin-top: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface2); }
+  .scr-platform .frm.open { display: flex; }
+  .scr-platform .frm label.l { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+  .scr-platform .frm .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .scr-platform .frm textarea.in { min-height: 60px; font-family: var(--mono); font-size: 12.5px; }
+  .scr-platform .frm textarea.body { min-height: 180px; }
+  .scr-platform .frm .chk { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12.5px; color: var(--text2); }
+  .scr-platform .frm .chk label { display: inline-flex; gap: 5px; align-items: center; cursor: pointer; }
+  .scr-platform .frm .acts { display: flex; gap: 8px; align-items: center; }
+
+  /* 플랫폼 화면: 2열 폭에서는 셋째 열(운영 MCP · 연동)을 아래에 가로로 펼쳐 한쪽만 길어지지 않게 */
+  @media (min-width: 1001px) and (max-width: 1439px) {
+    .scr-platform .pgrid > .col:nth-child(3) { grid-column: 1 / -1; flex-direction: row; align-items: flex-start; }
+    .scr-platform .pgrid > .col:nth-child(3) > .card { flex: 1; }
+  }
+
+/* 구성 묶음 가져오기 확인 창(#bundleDlg, T-025) */
+.scr-platform dialog.bundle-confirm { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 0; border-radius: 16px; border: 1px solid var(--line2); background: var(--surface); color: var(--text); overflow: hidden; box-shadow: 0 24px 60px -16px rgba(0,0,0,.6); }
+.scr-platform dialog.bundle-confirm[open] { display: flex; flex-direction: column; }
+.scr-platform dialog.bundle-confirm::backdrop { background: rgba(0,0,0,.5); }
+.scr-platform dialog.bundle-confirm [hidden] { display: none !important; }
+.scr-platform .bundle-confirm .bc-head { padding: 18px 20px 4px; }
+.scr-platform .bundle-confirm .bc-head h3 { margin: 0 0 4px; font-size: 16px; }
+.scr-platform .bundle-confirm .bc-body { padding: 10px 20px; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.scr-platform .bundle-confirm .bc-list { display: flex; flex-direction: column; gap: 8px; }
+.scr-platform .bundle-confirm .bc-it { border: 1px solid var(--line2); border-radius: 10px; padding: 10px 12px; background: var(--surface2); min-width: 0; }
+.scr-platform .bundle-confirm .bc-nm { font-weight: 600; font-size: 13px; overflow-wrap: anywhere; }
+.scr-platform .bundle-confirm .bc-cmd { margin: 6px 0 0; font-family: var(--mono); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all; }
+.scr-platform .bundle-confirm .bc-foot { padding: 12px 20px 16px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
+.scr-platform .bundle-confirm .bc-ack { display: flex; align-items: center; gap: 10px; font-size: 13px; min-height: 44px; cursor: pointer; }
+.scr-platform .bundle-confirm .bc-ack input { width: 20px; height: 20px; flex: none; }
+.scr-platform .bundle-confirm .bc-btns { display: flex; justify-content: flex-end; gap: 8px; }
+.scr-platform .bundle-confirm .bc-btns .btn { min-height: 44px; }
+.scr-platform .bundle-confirm .bc-btns .btn:disabled { opacity: .45; cursor: not-allowed; }
+
+/* 대상 프로젝트 카드 머리: 개수 배지를 제목 옆에, 버튼은 오른쪽 끝(T-029 R6) */
+.scr-platform .sec.proj-sec { justify-content: flex-start; }
+.scr-platform .sec.proj-sec .sp { flex: 1; }
+
+/* GitHub 저장소 고르기 창(#repoDlg, T-029) — bundle-confirm 창 모양을 재사용 */
+.scr-platform dialog.repo-pick { height: min(720px, calc(100vh - 48px)); }
+.scr-platform .repo-pick .bc-head { padding-bottom: 8px; }
+.scr-platform .repo-pick .rp-tools { display: flex; gap: 8px; margin-top: 10px; }
+.scr-platform .repo-pick .rp-tools .in { flex: 1; min-width: 0; min-height: 44px; }
+.scr-platform .repo-pick .rp-tools .btn { min-height: 44px; }
+.scr-platform .repo-pick .rp-body { flex: 1; gap: 8px; }
+.scr-platform .repo-pick .rp-list { display: flex; flex-direction: column; gap: 6px; }
+.scr-platform .repo-pick .rp-row { display: grid; grid-template-columns: 24px minmax(0,1fr); column-gap: 10px; align-items: center; min-height: 44px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface2); cursor: pointer; min-width: 0; }
+.scr-platform .repo-pick .rp-row:hover { background: var(--raised); }
+.scr-platform .repo-pick .rp-row.off { opacity: .6; cursor: not-allowed; }
+.scr-platform .repo-pick .rp-row input { width: 20px; height: 20px; margin: 0; }
+.scr-platform .repo-pick .rp-nm { font-weight: 600; font-size: 13px; overflow-wrap: anywhere; word-break: break-all; min-width: 0; }
+.scr-platform .repo-pick .rp-nm a { color: inherit; }
+.scr-platform .repo-pick .rp-meta { grid-column: 2; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: 12px; color: var(--muted); min-width: 0; }
+.scr-platform .repo-pick .rp-sub { font-size: 12.5px; font-weight: 600; margin: 8px 0 2px; }
+.scr-platform .repo-pick .rp-sub small { font-weight: 400; color: var(--muted); margin-left: 6px; }
+.scr-platform .repo-pick .rp-skel { height: 44px; border-radius: 10px; background: var(--surface2); animation: rpPulse 1.2s ease-in-out infinite; }
+@keyframes rpPulse { 50% { opacity: .5; } }
+.scr-platform .repo-pick .rp-msg { font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere; word-break: break-all; max-height: 96px; overflow-y: auto; }
+.scr-platform .repo-pick .rp-msg.err { color: var(--err); } .scr-platform .repo-pick .rp-msg.ok { color: var(--ok); }
+.scr-platform .repo-pick .rp-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.scr-platform .repo-pick .rp-bar .bc-btns { margin-left: auto; }
+.scr-platform .repo-pick .rp-bar .hint.over { color: var(--err); font-weight: 600; }
+@media (min-width: 768px) { .scr-platform .repo-pick .rp-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; } .scr-platform .repo-pick .rp-nm { flex: 1 1 200px; } .scr-platform .repo-pick .rp-meta { flex: 0 1 auto; } }
+@media (max-width: 600px) {
+  .scr-platform dialog.repo-pick { width: calc(100vw - 16px); max-width: none; height: 90vh; max-height: 90vh; }
+}

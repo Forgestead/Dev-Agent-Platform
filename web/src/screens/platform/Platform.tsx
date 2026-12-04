@@ -6,6 +6,7 @@ import { McpCard } from './McpCard.tsx';
 import { PortsCard } from './PortsCard.tsx';
 import { SkillsCard } from './SkillsCard.tsx';
 import { SystemCard } from './SystemCard.tsx';
+import './platform.css';
 
 /**
  * 플랫폼 화면: 시스템(설치 점검·구성 묶음·재시작) · 에이전트 설정(모델·대상 프로젝트)/스킬 · MCP 서버/연동 세 열.

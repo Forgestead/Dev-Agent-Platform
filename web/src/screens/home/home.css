@@ -34,3 +34,32 @@
 .scr-home .rrow .rp { font-family: var(--mono); font-size: 11px; color: var(--text2); flex: none; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scr-home .rrow .rq { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scr-home .rrow .rw { font-size: 11.5px; color: var(--muted); flex: none; }
+
+/* 옛 admin.css 의 홈 부분 */
+  /* stats */
+  .scr-home .stats.hero { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .scr-home .stat .v .badge { vertical-align: 2px; }
+
+  /* 리서치·작업 공간 행 */
+  .scr-home .rrow { border-radius: 10px; }
+  .scr-home .rrow:hover { background: var(--surface2); }
+
+  /* issue agent card */
+  .scr-home .active { border-radius: 12px; padding: 1px; background: var(--line); margin-bottom: 12px; }
+  .scr-home .active.wait { background: linear-gradient(135deg, color-mix(in srgb, var(--warn) 70%, transparent), color-mix(in srgb, var(--accent) 60%, transparent)); }
+  .scr-home .active.run { background: linear-gradient(135deg, color-mix(in srgb, var(--run) 60%, transparent), color-mix(in srgb, var(--accent) 50%, transparent)); }
+  .scr-home .active .in { background: var(--surface); border-radius: 11px; padding: 14px 16px; }
+  .scr-home .active .ref { font-family: var(--mono); font-size: 12px; color: var(--text2); display: flex; align-items: center; gap: 8px; }
+  .scr-home .active .ttl { font-size: 14px; font-weight: 600; margin: 6px 0 10px; line-height: 1.45; }
+  .scr-home .dots { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; }
+  .scr-home .dots i { height: 6px; flex: 1; border-radius: 3px; background: var(--raised); }
+  .scr-home .dots i.d { background: var(--ok); } .scr-home .dots i.c { background: var(--accent); animation: blink 1.2s infinite; } .scr-home .dots i.w { background: var(--warn); }
+  .scr-home .dots span { font-size: 11.5px; color: var(--muted); font-family: var(--mono); white-space: nowrap; }
+  .scr-home .sess { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; cursor: pointer; text-decoration: none !important; color: inherit; }
+  .scr-home .sess:hover { background: var(--surface2); }
+  .scr-home .sess .ref { font-family: var(--mono); font-size: 11.5px; color: var(--text2); flex: none; }
+  .scr-home .sess .ttl { flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .scr-home .sess .when { font-size: 11.5px; color: var(--muted); flex: none; }
+
+  .scr-home .setup { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 12px; background: var(--warnbg); color: var(--text); font-size: 13px; margin-bottom: 14px; }
+  .scr-home .setup a { margin-left: auto; white-space: nowrap; }
