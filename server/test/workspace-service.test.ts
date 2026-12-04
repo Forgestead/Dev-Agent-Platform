@@ -93,6 +93,11 @@ describe('등록', () => {
     const kept = await h.service.save(legacy.id, { name: '새 이름', path: legacy.path, mcp: '', skills: '' });
     expect([kept.name, kept.mcpServers, kept.opsMcp, kept.skills]).toEqual(['새 이름', 'db', true, 'a,b']);
     expect(h.service.overview()).toMatchObject({ mcpServers: [], skills: [] });
+
+    // 고른 목록이 없는 옛 행(NULL + ops_mcp = 「등록된 서버 전부」)은 NULL 그대로 — 빈 목록('')은 「싣지 않음」이라 뜻이 바뀐다
+    h.store.updateWorkspace(legacy.id, { name: '새 이름', path: legacy.path, mode: 'bypass', opsMcp: true, mcpServers: null, skills: null });
+    const all = await h.service.save(legacy.id, { name: '또 새 이름', path: legacy.path, mcp: '', skills: '' });
+    expect([all.name, all.mcpServers, all.opsMcp, all.skills]).toEqual(['또 새 이름', null, true, null]);
   });
 
   test('요청을 처리하는 중에는 폴더·권한을 바꿀 수 없다(이름은 된다)', async () => {

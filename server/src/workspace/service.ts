@@ -379,30 +379,32 @@ export class WorkspaceService {
         throw new InputError('되돌리는 중입니다. 끝난 뒤 바꾸세요.');
       }
     }
-    // 고른 MCP 서버·스킬: 지금 등록돼 있는 이름만 남긴다. 목록이 아직 없으면(그 기능을 옮기기 전) 기존 선택을 그대로 둔다
-    let mcpCsv: string | null;
+    // 고른 MCP 서버·스킬: 지금 등록돼 있는 이름만 남긴다. 목록이 아직 없으면(그 기능을 옮기기 전) 기존 선택을 **그대로** 둔다 —
+    // 고른 목록이 없는 옛 행(mcp_servers NULL + ops_mcp = 「등록된 서버 전부」)도 NULL 그대로 둬야 뜻이 바뀌지 않는다
+    let mcp: { mcpServers: string | null; opsMcp: boolean };
     let skillCsv: string | null;
-    if (catalog === null || catalog === undefined) {
-      mcpCsv = w?.mcpServers ?? '';
-      skillCsv = w?.skills ?? '';
+    const keep = catalog === null || catalog === undefined;
+    if (keep) {
+      mcp = w === null ? { mcpServers: '', opsMcp: false } : { mcpServers: w.mcpServers, opsMcp: w.opsMcp };
+      skillCsv = w === null ? '' : w.skills;
     } else {
       const knownMcp = new Set(catalog.mcpServers().map((x) => x.name));
-      mcpCsv = names(input.mcp)
+      const csv = names(input.mcp)
         .filter((x) => knownMcp.has(x))
         .join(',');
+      mcp = { mcpServers: csv, opsMcp: csv !== '' };
       const knownSkills = new Set(catalog.skills().map((x) => x.name));
       skillCsv = names(input.skills)
         .filter((x) => knownSkills.has(x))
         .join(',');
     }
-    const allMcp = catalog?.mcpNames() ?? [];
     if (w !== null && store.findActiveIn(w.id).length > 0) {
-      const sameMcp = names(mcpCsv).join(',') === mcpList(w, allMcp).join(',');
+      const sameMcp = keep || names(mcp.mcpServers).join(',') === mcpList(w, catalog.mcpNames()).join(',');
       if (!samePath(w.path, real) || m !== w.mode || !sameMcp) {
         throw new InputError('요청을 처리하는 중에는 폴더·권한·MCP 를 바꿀 수 없습니다. 끝난 뒤 바꾸세요.');
       }
     }
-    const values = { name: n, path: real, mode: m, mcpServers: mcpCsv, opsMcp: mcpCsv !== '', skills: skillCsv };
+    const values = { name: n, path: real, mode: m, mcpServers: mcp.mcpServers, opsMcp: mcp.opsMcp, skills: skillCsv };
     if (w === null) {
       const saved = store.insertWorkspace(values);
       log.info(`작업 공간 등록 #${saved.id} ${saved.name} (${saved.path}, ${saved.mode})`);
