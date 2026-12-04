@@ -399,8 +399,9 @@ export class ClaudeSdkAgent implements CodingAgent {
       throw failure(child, streamError, stream.lastMessage);
     }
     if (isSessionMissing(raw, child.stderr)) {
-      // 이어 쓸 세션이 없다. 부르는 쪽이 이 글(`no conversation found`)을 보고 새 세션으로 다시 실행한다
-      throw failure(child, new Error(errorsOf(raw)), stream.lastMessage);
+      // 이어 쓸 세션이 없다. 부르는 쪽이 이 글(`no conversation found`)을 보고 새 세션으로 다시 실행한다 →
+      // stderr 에 다른 글(훅 출력·경고)이 있어도 result 의 오류 글이 빠지지 않게 앞에 둔다
+      throw failure(child, null, stream.lastMessage, errorsOf(raw));
     }
 
     const result = parseResult(raw, stream.toolCalls, elapsed);
@@ -535,18 +536,20 @@ function errorsOf(result: StreamMessage): string {
 /**
  * 결과 없이 끝난 실행의 오류. 글의 틀(`claude(agent) 실패 (exit=N): <stderr> / 마지막 출력: …`)은 부르는 쪽이 본다.
  */
-function failure(child: ChildState, streamError: unknown, lastMessage: string): AgentError {
+function failure(child: ChildState, streamError: unknown, lastMessage: string, resultErrors = ''): AgentError {
   const reason = streamError instanceof Error ? streamError.message : streamError == null ? '' : String(streamError);
   if (child.pid === undefined) {
     return new AgentError(`claude(agent) 실행 실패: ${reason || 'Claude Code 를 띄우지 못했습니다.'}`);
   }
   const stderr = child.stderr.trim();
+  // result 가 알려 준 오류가 먼저다. stderr 가 같은 글을 담고 있으면 한 번만 싣는다
+  const detail = resultErrors === '' ? stderr || reason : stderr === '' || stderr.includes(resultErrors) ? resultErrors : `${resultErrors} / ${stderr}`;
   const last = abbreviate(lastMessage, 400);
   if (child.exitCode === 0) {
-    return new AgentError(`claude(agent) result 이벤트 없음: ${abbreviate(stderr || reason, 400)} / 마지막 출력: ${last}`);
+    return new AgentError(`claude(agent) result 이벤트 없음: ${abbreviate(detail, 400)} / 마지막 출력: ${last}`);
   }
   const exit = child.exitCode ?? child.signal ?? '알 수 없음';
-  return new AgentError(`claude(agent) 실패 (exit=${exit}): ${abbreviate(stderr || reason, 800)} / 마지막 출력: ${last}`);
+  return new AgentError(`claude(agent) 실패 (exit=${exit}): ${abbreviate(detail, 800)} / 마지막 출력: ${last}`);
 }
 
 /** 프로세스가 끝나기를 잠깐 기다린다(띄운 적이 없거나 이미 끝났으면 바로). */

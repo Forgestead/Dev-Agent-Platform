@@ -599,6 +599,19 @@ describe('결과 없이 끝난 실행', () => {
     expect(e.rows()).toHaveLength(0);
   });
 
+  test('이어 쓸 세션이 없을 때 stderr 에 다른 글이 있어도 알아보는 글이 빠지지 않는다', async () => {
+    const e = engine(async function* (call) {
+      const child = call.spawn();
+      child.stderr.write('[hook] 사용자 훅의 경고\n');
+      yield result({ subtype: 'error_during_execution', is_error: true, result: undefined, num_turns: 0, errors: [`No conversation found with session ID: ${SESSION}`] });
+      child.exit(1);
+      throw new Error('Claude Code returned an error result');
+    });
+    const error = (await e.agent.run(request({ resume: true })).catch((x: unknown) => x)) as Error;
+    expect(error).toBeInstanceOf(AgentError);
+    expect(error.message).toStartWith(`claude(agent) 실패 (exit=1): No conversation found with session ID: ${SESSION} / [hook] 사용자 훅의 경고`);
+  });
+
   test('0 으로 끝났는데 결과가 없다', async () => {
     const e = engine(async function* (call) {
       const child = call.spawn();
