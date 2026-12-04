@@ -4,12 +4,12 @@ import { join } from 'node:path';
 
 import { ENV_FILE, ensureEnvFile } from './boot/env-template.ts';
 import { findLegacyKeys, legacyHints } from './boot/legacy-env.ts';
+import { createServices } from './boot/services.ts';
 import { loadConfig } from './config/config.ts';
 import { readEnvFile } from './config/env.ts';
 import { type AppDatabase, openDatabase } from './db/database.ts';
 import { createHandler, type Handler } from './http/app.ts';
 import { log } from './log.ts';
-import { NO_SOURCES } from './system/status.ts';
 
 /**
  * 진입점. 작업 디렉터리(홈)는 실행한 현재 디렉터리다.
@@ -44,10 +44,14 @@ async function main(): Promise<void> {
   const database = openOrExit(home);
 
   // 접근 보호가 믿는 Origin 은 실제로 연 포트로 정한다(`--check` 는 빈 포트를 받는다).
-  const status = { ...NO_SOURCES, db: () => 'embedded' };
-  listener.serve(createHandler({ ...config, port: listener.port }, { status }));
+  const live = { ...config, port: listener.port };
+  const services = createServices(live, database);
+  // 기동 정리(작업 중이던 세션 닫기)를 끝낸 뒤에 요청을 받는다 — 그 전의 요청은 503
+  await services.start();
+  listener.serve(createHandler(live, { status: services.status, routes: services.routes }));
 
   const shutdown = async (code: number): Promise<never> => {
+    services.stop();
     await listener.server.stop(true);
     database.close();
     process.exit(code);
