@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react';
 
+import { Home } from '../screens/home/Home.tsx';
 import { Messenger } from '../screens/Messenger.tsx';
 import { Platform } from '../screens/platform/Platform.tsx';
 
@@ -10,12 +11,14 @@ export interface ScreenProps {
 }
 
 export const REACT_SCREENS: Readonly<Record<string, ComponentType<ScreenProps>>> = {
+  home: Home,
   messenger: Messenger,
   platform: Platform,
 };
 
 /** 상단바 브랜드 아래 작은 글(옛 화면의 `UI.topbar(…, 부제)` 와 같은 값) */
 export const SUBTITLES: Readonly<Record<string, string>> = {
+  home: '홈',
   messenger: '메신저',
   platform: '플랫폼',
 };
