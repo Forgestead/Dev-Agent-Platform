@@ -130,6 +130,11 @@ function open(sel: HTMLSelectElement): void {
   (q ?? list).focus({ preventScroll: true });
 }
 
+/** 열린 목록을 닫는다(화면을 옮길 때 — 가려진 화면의 선택 상자 목록이 떠 있지 않게). */
+export function closeSelectPopup(): void {
+  close(false);
+}
+
 let installed = false;
 
 export function installSelectPopup(): void {
