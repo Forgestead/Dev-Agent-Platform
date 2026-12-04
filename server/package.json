@@ -8,7 +8,7 @@
     "check": "bun --no-env-file run src/main.ts --check",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "build": "bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig src/main.ts --outfile dist/dev-agent",
+    "build": "bun --no-env-file scripts/build.ts",
     "db:generate": "bun --no-env-file scripts/db-generate.ts",
     "engine:smoke": "bun --no-env-file scripts/engine-smoke.ts",
     "issue:smoke": "bun --no-env-file scripts/issue-smoke.ts",

@@ -10,6 +10,7 @@ import { loadConfig } from './config/config.ts';
 import { readEnvFile } from './config/env.ts';
 import { type AppDatabase, openDatabase } from './db/database.ts';
 import { createHandler } from './http/app.ts';
+import { embeddedStatic } from './http/embedded-static.ts';
 import { runImport } from './importer/cli.ts';
 import { type Listener, PortInUseError, listen } from './http/listen.ts';
 import { systemRoutes } from './http/system-routes.ts';
@@ -77,7 +78,7 @@ async function main(): Promise<void> {
   process.on('SIGTERM', () => void shutdown(0));
 
   log.info(`Dev Agent ${config.version} — http://127.0.0.1:${listener.port}/ (홈: ${home})`);
-  if (config.staticDir === null) {
+  if (config.staticDir === null && embeddedStatic() === null) {
     log.warn('화면 파일 폴더를 찾지 못했습니다. API 만 동작합니다.');
   }
 }
@@ -103,7 +104,10 @@ function listenOrExit(port: number): Listener {
   }
 }
 
-/** 띄운 서버의 상태 API 를 불러 응답을 찍는다. 받지 못하면 이유를 찍고 false. */
+/**
+ * 띄운 서버의 상태 API 를 불러 응답을 찍고, 첫 화면(`/` → 홈)이 HTML 로 뜨는지 본다(릴리스 실행 파일은 화면을 안에 넣었다).
+ * 하나라도 받지 못하면 이유를 찍고 false.
+ */
 async function selfCheck(port: number): Promise<boolean> {
   // 프록시 환경변수가 있으면 Bun 의 fetch 는 루프백 요청도 프록시로 보낸다(실측) → 이 주소는 건너뛰게 한다
   for (const key of ['NO_PROXY', 'no_proxy']) {
@@ -112,7 +116,18 @@ async function selfCheck(port: number): Promise<boolean> {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/api/system/status`);
     console.log(await res.text());
-    return res.ok;
+    if (!res.ok) {
+      return false;
+    }
+    const home = await fetch(`http://127.0.0.1:${port}/`);
+    const type = home.headers.get('content-type') ?? '';
+    const page = await home.text();
+    if (!home.ok || !type.startsWith('text/html') || !page.includes('<html')) {
+      log.error(`첫 화면이 뜨지 않습니다(${home.status} ${type}). 화면 파일을 넣지 않은 빌드이거나 화면 폴더를 찾지 못했습니다.`);
+      return false;
+    }
+    console.log(`화면: ${new URL(home.url).pathname} (${page.length}자)`);
+    return true;
   } catch (e) {
     log.error(`상태 API 를 부르지 못했습니다: ${(e as Error).message}`);
     return false;
