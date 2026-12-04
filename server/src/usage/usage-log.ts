@@ -25,6 +25,15 @@ export interface LimitState {
   readonly text: string;
 }
 
+/** 화면에 내려 주는 한도 상태. */
+export interface LimitInfo {
+  readonly active: boolean;
+  readonly until: string | null;
+  readonly untilText: string | null;
+  readonly lastHitAt: string | null;
+  readonly message: string | null;
+}
+
 /** 엔진이 사용량을 알리는 곳. 엔진은 이 모양만 안다. */
 export interface UsageSink {
   /** 실행 한 번의 토큰 수를 남긴다. 실패해도 예외를 던지지 않는다. */
@@ -92,6 +101,28 @@ export class UsageLog implements UsageSink {
   /** 마지막으로 걸린 한도(리셋이 지났어도 남아 있다). */
   limit(): LimitState | null {
     return this.#limit;
+  }
+
+  /** 한도가 풀리는 시각을 이 PC 의 시간대로 `14:20`. 한도에 걸린 적이 없으면 null. */
+  limitUntilText(): string | null {
+    if (this.#limit === null) {
+      return null;
+    }
+    const at = this.#limit.until;
+    const two = (n: number) => String(n).padStart(2, '0');
+    return `${two(at.getHours())}:${two(at.getMinutes())}`;
+  }
+
+  /** 화면에 내려 주는 한도 상태(에이전트 화면의 한도 띠·상단 배터리). */
+  limitInfo(): LimitInfo {
+    const limit = this.#limit;
+    return {
+      active: this.isLimited(),
+      until: limit === null ? null : limit.until.toISOString(),
+      untilText: this.limitUntilText(),
+      lastHitAt: limit === null ? null : limit.hitAt.toISOString(),
+      message: limit === null ? null : limit.text,
+    };
   }
 
   /** 마지막으로 받은 구독 한도 정보. */
