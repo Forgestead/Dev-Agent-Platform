@@ -1,7 +1,7 @@
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
-import { APP_DIR } from '../src/api/screens.ts';
+import { APP_DIR, SCREENS } from '../src/api/screens.ts';
 import { APP_INDEX } from '../src/http/screens.ts';
 import { bundledPackages, noticesText, packageNotice, uniqueNotices, vendorNotices, webNotices } from './notices.ts';
 
@@ -23,12 +23,17 @@ const BUILD_DIR = join(SERVER_DIR, '.build');
 
 /**
  * 실행 파일에 넣을 화면 파일. 화면 앱 빌드의 부산물(`app/.vite/` — 라이선스 목록)은 넣지 않는다(서드파티 목록으로 옮긴다).
- * 화면 앱(`app/index.html`)이 없으면 오류 — 화면 없는 실행 파일을 만들지 않는다.
+ * 화면 앱(`app/index.html`)과, 아직 옮기지 않은 화면의 옛 문서·그 공통 파일(`ui.js`·`ui.css`)이 없으면 오류 — 화면 없는 실행 파일을 만들지 않는다.
  */
 export function embeddedFiles(staticDir: string): string[] {
   const files = listFiles(staticDir).filter((f) => !f.startsWith(`${APP_DIR}/.vite/`));
   if (!files.includes(APP_INDEX)) {
     throw new Error(`화면 앱 빌드가 없습니다(${APP_INDEX}): web 에서 bun install · bun run build 를 먼저 실행하세요`);
+  }
+  const legacy = SCREENS.filter((s) => s.legacy).map((s) => s.page.slice(1));
+  const missing = (legacy.length ? [...legacy, 'ui.js', 'ui.css'] : []).filter((f) => !files.includes(f));
+  if (missing.length) {
+    throw new Error(`화면 폴더에 옛 화면 파일이 없습니다(${missing.join(', ')}): ${staticDir}`);
   }
   return files;
 }

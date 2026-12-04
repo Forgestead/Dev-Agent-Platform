@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 
+import type { BundleImportResult } from '../api/settings.ts';
 import { type BundleDeps, bundleFileName, exportBundle, importBundle } from '../bundle/bundle.ts';
 
 /** 구성 묶음 API. 경로·응답은 Java `BundleController` 와 같다(내보내기는 파일로 내려받고, 가져오기는 JSON 본문). */
@@ -17,9 +18,9 @@ export function bundleRoutes(deps: BundleDeps): (app: Hono) => void {
       try {
         body = await c.req.json();
       } catch {
-        return c.json({ ok: false, result: '요청 본문을 읽지 못했습니다(JSON 이어야 합니다).' }, 400);
+        return c.json({ ok: false, result: '요청 본문을 읽지 못했습니다(JSON 이어야 합니다).', errors: [] } satisfies BundleImportResult, 400);
       }
-      return c.json(await importBundle(deps, body));
+      return c.json((await importBundle(deps, body)) satisfies BundleImportResult);
     });
   };
 }
