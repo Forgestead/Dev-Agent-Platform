@@ -66,8 +66,8 @@ export interface Services {
   readonly status: StatusSources;
   /** 기동 정리(작업 중이던 세션 닫기)와 주기 작업 시작. */
   start(): Promise<void>;
-  /** 주기 작업을 멈춘다(돌고 있는 세션은 건드리지 않는다). */
-  stop(): void;
+  /** 주기 작업과 메신저 수신을 멈춘다(돌고 있는 세션은 건드리지 않는다). 수신 루프가 끝나기를 기다린다 — 그 뒤에 DB 를 닫는다. */
+  stop(): Promise<void>;
 }
 
 /**
@@ -229,10 +229,10 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
       // 자기 대화 수신은 마지막에(기능 모듈이 다 뜬 뒤 명령을 받는다). 메신저가 없으면 시작하지 않는다
       receiver.start();
     },
-    stop() {
+    async stop() {
       issueScheduler.stop();
       researchScheduler.stop();
-      void receiver.stop();
+      await receiver.stop();
     },
   };
 }

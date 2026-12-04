@@ -208,7 +208,7 @@ if (process.argv.includes('--serve')) {
   });
 }
 
-services.stop();
+await services.stop();
 await listener.server.stop(true);
 database.close();
 console.log(failures.length === 0 ? '\n모두 확인했습니다.' : `\n실패 ${failures.length}건: ${failures.join(', ')}`);

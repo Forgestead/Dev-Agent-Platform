@@ -51,7 +51,7 @@ async function main(): Promise<void> {
   listener.serve(createHandler(live, { status: services.status, routes: services.routes }));
 
   const shutdown = async (code: number): Promise<never> => {
-    services.stop();
+    await services.stop();
     await listener.server.stop(true);
     database.close();
     process.exit(code);
