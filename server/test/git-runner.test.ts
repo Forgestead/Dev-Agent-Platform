@@ -1,0 +1,255 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { githubConfig } from '../src/config/github.ts';
+import { DIFF_SAFE, GitRunner, authEnv } from '../src/issue/git-runner.ts';
+import { cleanEnv } from '../src/platform/child-env.ts';
+
+/**
+ * 인증 환경변수는 원격 명령에만, 모든 git 호출에 훅·fsmonitor 무력화, 커밋·푸시 전에 worktree 의 `.git` 파일 확인.
+ * 실제 git 과 로컬 bare 저장소를 쓴다(네트워크 없음).
+ */
+const TOKEN = 'test-token-value-123'; // 시험용 가짜 값
+const PREFIXES = ['feature', 'fix', 'refactor', 'doc', 'hotfix'];
+
+let tmp: string;
+let git: GitRunner;
+
+beforeEach(() => {
+  tmp = realpathSync(mkdtempSync(join(tmpdir(), 'dev-agent-git-')));
+  git = runner();
+});
+afterEach(() => {
+  rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+function runner(prefixes: readonly string[] = PREFIXES): GitRunner {
+  return new GitRunner({
+    workDir: join(tmp, 'work'),
+    issue: { gitUserName: 'bot', gitUserEmail: 'bot@x', prefixes },
+    github: githubConfig(TOKEN, undefined),
+  });
+}
+
+function sh(cwd: string, ...cmd: string[]): string {
+  const p = Bun.spawnSync(cmd, { cwd, env: cleanEnv(), stdout: 'pipe', stderr: 'pipe' });
+  if (p.exitCode !== 0) {
+    throw new Error(`${cmd.join(' ')} 실패: ${p.stderr.toString()}`);
+  }
+  return p.stdout.toString();
+}
+
+/** 커밋 하나가 든 bare 저장소(기본 브랜치 main)와 `release/1.0` 브랜치. */
+function origin(): string {
+  const bare = join(tmp, 'origin.git');
+  sh(tmp, 'git', 'init', '-q', '--bare', '-b', 'main', bare);
+  const seed = join(tmp, 'seed');
+  sh(tmp, 'git', 'clone', '-q', bare, seed);
+  writeFileSync(join(seed, 'a.txt'), 'a\n');
+  sh(seed, 'git', 'add', '-A');
+  sh(seed, 'git', '-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-q', '-m', 'init');
+  sh(seed, 'git', 'push', '-q', 'origin', 'HEAD:main', 'HEAD:release/1.0');
+  return bare;
+}
+
+describe('git 인증 환경변수', () => {
+  test('헤더를 GitHub 호스트로 한정한다(전역 http.extraheader 가 아니다)', () => {
+    const env = authEnv(githubConfig(TOKEN, undefined));
+    expect(Object.keys(env).sort()).toEqual(['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']);
+    expect(env.GIT_CONFIG_COUNT).toBe('1');
+    expect(env.GIT_CONFIG_KEY_0).toBe('http.https://github.com/.extraheader');
+    const value = env.GIT_CONFIG_VALUE_0!;
+    expect(value.startsWith('Authorization: Basic ')).toBe(true);
+    expect(Buffer.from(value.slice('Authorization: Basic '.length), 'base64').toString('utf8')).toBe(`x-access-token:${TOKEN}`);
+  });
+
+  test('Enterprise 호스트를 따르고, 토큰이 없거나 https 가 아니면 비어 있다', () => {
+    expect(authEnv(githubConfig(TOKEN, 'https://git.example.com/api/v3')).GIT_CONFIG_KEY_0).toBe('http.https://git.example.com/.extraheader');
+    expect(authEnv(githubConfig('', undefined))).toEqual({});
+    expect(authEnv(githubConfig('  ', undefined))).toEqual({});
+    expect(authEnv(null)).toEqual({});
+    expect(authEnv(githubConfig(TOKEN, 'http://git.example.invalid'))).toEqual({});
+  });
+
+  test('로컬 명령에는 인증 환경변수가 없고 원격 명령에만 있다', () => {
+    const local = git.command(false, ['status', '--porcelain']);
+    expect(local.env.GIT_CONFIG_COUNT).toBeUndefined();
+    expect(local.env.GIT_CONFIG_KEY_0).toBeUndefined();
+    expect(local.env.GIT_CONFIG_VALUE_0).toBeUndefined();
+    const remote = git.command(true, ['fetch', 'origin']);
+    expect(remote.env.GIT_CONFIG_COUNT).toBe('1');
+    expect(remote.env.GIT_CONFIG_KEY_0!.startsWith('http.')).toBe(true);
+    expect(remote.env.GIT_TERMINAL_PROMPT).toBe('0');
+  });
+
+  test('모든 호출에 훅·fsmonitor 를 끈다', () => {
+    for (const remote of [false, true]) {
+      const { cmd } = git.command(remote, ['add', '-A']);
+      expect(cmd).toContain('core.hooksPath=/dev/null');
+      expect(cmd).toContain('core.fsmonitor=false');
+      expect(cmd).toContain('credential.helper=');
+    }
+    expect(DIFF_SAFE).toEqual(['--no-ext-diff', '--no-textconv']);
+  });
+});
+
+describe('브랜치 규칙', () => {
+  test('브랜치 이름은 {유형}/{이슈 번호}, 허용되지 않은 유형은 fix', () => {
+    expect(git.branchName('fix', 12)).toBe('fix/12');
+    expect(git.branchName('feature', 7)).toBe('feature/7');
+    expect(git.branchName('hotfix', 12)).toBe('hotfix/12');
+    expect(git.branchName(' Fix ', 12)).toBe('fix/12');
+    expect(git.branchName('bogus', 12)).toBe('fix/12');
+    expect(git.branchName(null, 12)).toBe('fix/12');
+    expect(runner(['chore', 'doc']).branchName('bogus', 3)).toBe('chore/3');
+  });
+
+  test('푸시는 컨벤션 접두어 브랜치만, 기준 브랜치는 안 된다', () => {
+    expect(git.isPushable('fix/12')).toBe(true);
+    expect(git.isPushable('hotfix/12-ai')).toBe(true);
+    for (const branch of ['main', 'Master', 'develop', 'fix/', 'fix', 'feature12', 'chore/1', '', ' ', null]) {
+      expect(git.isPushable(branch)).toBe(false);
+    }
+  });
+
+  test('허용되지 않은 브랜치로는 커밋·푸시하지 않는다', async () => {
+    await expect(git.commitAndPush(tmp, 'main', 'fix: x')).rejects.toThrow('허용되지 않은 브랜치 이름');
+  });
+});
+
+describe('경로', () => {
+  test('세션·참고 worktree 의 위치', () => {
+    const base = join(tmp, 'work', 'own__repo');
+    expect(git.repoDir('own/repo')).toBe(base);
+    expect(git.sessionDir('own/repo', 12)).toBe(join(`${base}__wt`, 'issue-12'));
+    expect(git.referenceDir('own/repo', 'release/1.0')).toBe(join(`${base}__ref`, 'release_1.0'));
+  });
+
+  test('경로의 . 과 .. 조각을 거부한다', () => {
+    expect(() => git.repoDir('../escape')).toThrow();
+    expect(() => git.repoDir('own/..')).toThrow();
+    expect(() => git.referenceDir('own/repo', '..')).toThrow();
+    expect(() => git.referenceDir('own/repo', 'a/../b')).toThrow();
+    expect(() => git.referenceDir('own/repo', '.')).toThrow();
+    expect(() => git.referenceDir('own/repo', 'a\\..\\b')).toThrow();
+  });
+});
+
+describe('실제 git 으로', () => {
+  test('준비 → 변경 확인 → 커밋·푸시 → 정리', async () => {
+    const bare = origin();
+    const dir = await git.prepare('own/repo', bare, 'main', 12);
+    expect(dir).toBe(git.sessionDir('own/repo', 12));
+    expect(await git.hasChanges(dir)).toBe(false);
+
+    writeFileSync(join(dir, 'a.txt'), 'changed\n');
+    writeFileSync(join(dir, '새 파일.txt'), 'new\n');
+    expect(await git.hasChanges(dir)).toBe(true);
+    expect((await git.changedFiles(dir)).length).toBe(2);
+    expect(await git.changedFiles(dir)).toContain('a.txt');
+    // 새 파일도 통계·diff 에 보인다
+    expect(await git.diffStat(dir)).toContain('2 files changed');
+    expect(await git.diff(dir, 100_000)).toContain('+changed');
+    expect(await git.diff(dir, 10)).toEndWith('\n... (생략)');
+
+    expect(await git.remoteBranchExists(dir, 'fix/12')).toBe(false);
+    const sha = await git.commitAndPush(dir, 'fix/12', 'fix: 제목');
+    expect(sha).toMatch(/^[0-9a-f]{7,}$/);
+    expect(await git.remoteBranchExists(dir, 'fix/12')).toBe(true);
+    expect(sh(tmp, 'git', '--git-dir', bare, 'log', '-1', '--format=%an <%ae> %s', 'fix/12').trim()).toBe('bot <bot@x> fix: 제목');
+    expect(await git.show(dir, sha, 100_000)).toContain(`commit ${sha} fix: 제목`);
+
+    await git.cleanup('own/repo', 12);
+    expect(existsSync(dir)).toBe(false);
+    // 다시 준비하면 기본 브랜치의 깨끗한 작업트리다
+    const again = await git.prepare('own/repo', bare, 'main', 12);
+    expect(await git.hasChanges(again)).toBe(false);
+  });
+
+  test('변경 버리기', async () => {
+    const dir = await git.prepare('own/repo', origin(), 'main', 3);
+    writeFileSync(join(dir, 'a.txt'), 'changed\n');
+    writeFileSync(join(dir, 'b.txt'), 'new\n');
+    await git.discard(dir);
+    expect(await git.hasChanges(dir)).toBe(false);
+    expect(existsSync(join(dir, 'b.txt'))).toBe(false);
+  });
+
+  test('참고 저장소: 브랜치의 worktree 를 만들고, 변경을 찾아 되돌린다', async () => {
+    const bare = origin();
+    const dir = await git.prepareReference('own/ref', bare, 'release/1.0');
+    expect(dir).toBe(git.referenceDir('own/ref', 'release/1.0'));
+    expect(await git.referenceChanges(dir)).toBe('');
+    writeFileSync(join(dir, 'a.txt'), 'tampered\n');
+    writeFileSync(join(dir, 'extra.txt'), 'x\n');
+    expect(await git.referenceChanges(dir)).toContain('a.txt');
+    await git.resetReference(dir);
+    expect(await git.referenceChanges(dir)).toBe('');
+    // 다시 준비해도 같은 자리를 쓴다
+    writeFileSync(join(dir, 'extra.txt'), 'x\n');
+    expect(await git.prepareReference('own/ref', bare, 'release/1.0')).toBe(dir);
+    expect(existsSync(join(dir, 'extra.txt'))).toBe(false);
+  });
+
+  test('저장소의 훅이 커밋·푸시에서 실행되지 않는다', async () => {
+    const bare = origin();
+    const dir = await git.prepare('own/repo', bare, 'main', 12);
+    const marker = join(tmp, 'hook-ran');
+    const script = `#!/bin/sh\ntouch "${marker.replaceAll('\\', '/')}"\n`;
+    const hooks = join(git.repoDir('own/repo'), '.git', 'hooks');
+    mkdirSync(hooks, { recursive: true });
+    for (const hook of ['pre-commit', 'commit-msg', 'pre-push']) {
+      writeFileSync(join(hooks, hook), script);
+      chmodSync(join(hooks, hook), 0o755);
+    }
+    writeFileSync(join(dir, 'a.txt'), 'changed\n');
+    await git.commitAndPush(dir, 'fix/12', 'fix: x');
+    expect(existsSync(marker)).toBe(false);
+    expect(sh(tmp, 'git', '--git-dir', bare, 'branch', '--list', 'fix/12').trim()).not.toBe('');
+  });
+
+  test('손대지 않은 worktree 는 확인을 통과한다', async () => {
+    const dir = await git.prepare('own/repo', origin(), 'main', 12);
+    expect(() => git.verifyWorktree(dir)).not.toThrow();
+    // worktree 가 아닌 곳(기준 clone)은 확인하지 않는다
+    expect(() => git.verifyWorktree(git.repoDir('own/repo'))).not.toThrow();
+  });
+
+  test('.git 파일이 다른 곳을 가리키면 커밋·조회를 거부한다', async () => {
+    const dir = await git.prepare('own/repo', origin(), 'main', 12);
+    const evil = join(tmp, 'evil-gitdir');
+    mkdirSync(evil);
+    writeFileSync(join(dir, '.git'), `gitdir: ${evil.replaceAll('\\', '/')}\n`);
+    await expect(git.commitAndPush(dir, 'fix/12', 'fix: x')).rejects.toThrow('worktree');
+    await expect(git.hasChanges(dir)).rejects.toThrow('worktree');
+    await expect(git.diff(dir, 1000)).rejects.toThrow('worktree');
+  });
+
+  test('.git 파일이 다른 worktree 의 것을 가리키면 거부한다', async () => {
+    const bare = origin();
+    const dir = await git.prepare('own/repo', bare, 'main', 12);
+    await git.prepare('own/repo', bare, 'main', 13);
+    const other = join(git.repoDir('own/repo'), '.git', 'worktrees', 'issue-13');
+    writeFileSync(join(dir, '.git'), `gitdir: ${other.replaceAll('\\', '/')}\n`);
+    expect(() => git.verifyWorktree(dir)).toThrow('다른 worktree');
+  });
+
+  test('.git 이 디렉터리로 바뀌면 거부한다', async () => {
+    const dir = await git.prepare('own/repo', origin(), 'main', 12);
+    rmSync(join(dir, '.git'));
+    mkdirSync(join(dir, '.git'));
+    expect(() => git.verifyWorktree(dir)).toThrow('.git 이 파일이 아님');
+  });
+
+  test('실패한 명령의 오류 글에 인증 정보가 든 주소를 싣지 않는다', async () => {
+    const error = await git.prepare('own/none', 'https://user:secret@127.0.0.1:1/none.git', 'main', 1).then(
+      () => null,
+      (e: Error) => e,
+    );
+    expect(error).not.toBeNull();
+    expect(error!.message).toContain('<url>');
+    expect(error!.message).not.toContain('secret');
+  });
+});

@@ -1,0 +1,473 @@
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+
+import { type GitHubConfig, apiUrlPolicy, webBase } from '../config/github.ts';
+import type { IssueConfig } from '../config/issue.ts';
+import { log } from '../log.ts';
+import { cleanEnv } from '../platform/child-env.ts';
+
+/**
+ * 저장소 git 조작. 인증 토큰은 `.git/config` 에 남기지 않도록 명령별 환경변수(`GIT_CONFIG_*`)로
+ * `http.<GitHub 주소>/.extraheader=Authorization: Basic base64(x-access-token:TOKEN)` 를 넣는다.
+ * 키를 GitHub 호스트로 한정하므로 참고 저장소·서브모듈 등 다른 호스트로는 토큰이 나가지 않는다.
+ * 인증 환경변수는 원격 명령(clone·fetch·push·ls-remote)에만 붙이고, 로컬 명령(status·add·commit 등)에는 붙이지 않는다.
+ * 에이전트가 쓴 worktree 의 설정·훅이 토큰이 든 환경에서 실행되지 않도록 모든 호출에 훅·fsmonitor 를 끄고(`HARDENING`),
+ * 세션 worktree 를 건드리는 호출 전에 `.git` 파일이 플랫폼이 만든 값인지 확인한다(`verifyWorktree`).
+ *
+ * 디렉터리 구조: 프로젝트당 기준 clone 하나(`repoDir`) + 이슈 세션당 `git worktree` 하나(`sessionDir`).
+ * 세션마다 독립 작업트리를 쓰므로 앞 건이 수정 중이어도 다음 건을 같은 프로젝트에서 미리 분석할 수 있고,
+ * Claude 세션(작업 디렉터리 기준으로 저장된다)도 세션 디렉터리에 고정된다.
+ *
+ * 푸시는 컨벤션 접두어(`{유형}/…`)로 시작하는 브랜치에만 한다 — 기본 브랜치 직접 푸시 차단.
+ */
+
+const TIMEOUT_MS = 10 * 60 * 1000;
+
+/** Basic 인증의 사용자 이름 자리(PAT 에서는 값이 쓰이지 않는다 — 비어 있지만 않으면 된다). */
+const BASIC_USER = 'x-access-token';
+
+/**
+ * 모든 git 호출에 붙이는 실행 차단 설정(`-c` 는 저장소 설정보다 우선한다): 훅 경로를 비우고 fsmonitor·ssh 명령·credential helper 를 끈다.
+ * `core.longpaths` 는 Windows 260자 제한 대응(깊은 경로 저장소).
+ */
+export const HARDENING: readonly string[] = [
+  '-c',
+  'core.longpaths=true',
+  '-c',
+  'core.hooksPath=/dev/null',
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.sshCommand=false',
+  '-c',
+  'credential.helper=',
+];
+
+/** diff·show 에 붙이는 외부 프로그램 차단(`diff.external`·textconv 설정이 실행되지 않게). */
+export const DIFF_SAFE: readonly string[] = ['--no-ext-diff', '--no-textconv'];
+
+const PROTECTED_BRANCHES = ['main', 'master', 'develop'];
+
+/**
+ * git 명령에 넣을 인증 환경변수. 토큰이 없거나 주소가 https 가 아니면 빈 객체. 키는 GitHub 호스트로 한정한다.
+ * URL·설정 파일에는 토큰을 쓰지 않는다.
+ */
+export function authEnv(github: GitHubConfig | null | undefined): Record<string, string> {
+  if (github == null || github.token === null || apiUrlPolicy(github) === 'INSECURE') {
+    return {};
+  }
+  const basic = Buffer.from(`${BASIC_USER}:${github.token}`, 'utf8').toString('base64');
+  return {
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: `http.${webBase(github)}/.extraheader`,
+    GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
+  };
+}
+
+export interface GitCommand {
+  readonly cmd: string[];
+  readonly env: Record<string, string>;
+}
+
+export interface GitRunnerOptions {
+  /** 저장소 clone 루트(절대 경로). */
+  readonly workDir: string;
+  readonly issue: Pick<IssueConfig, 'gitUserName' | 'gitUserEmail' | 'prefixes'>;
+  readonly github: GitHubConfig;
+  readonly timeoutMs?: number;
+}
+
+export class GitRunner {
+  readonly #workDir: string;
+  readonly #issue: GitRunnerOptions['issue'];
+  readonly #github: GitHubConfig;
+  readonly #timeoutMs: number;
+
+  constructor(options: GitRunnerOptions) {
+    this.#workDir = resolve(options.workDir);
+    this.#issue = options.issue;
+    this.#github = options.github;
+    this.#timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
+  }
+
+  /** 프로젝트 경로(`group/repo`) → 기준 clone 디렉터리. */
+  repoDir(projectPath: string): string {
+    requireNoDotSegments(projectPath, '프로젝트 경로');
+    return join(this.#workDir, projectPath.replace(/[^A-Za-z0-9._-]/g, '__'));
+  }
+
+  /** 이슈 세션 전용 작업트리 디렉터리: `<작업 디렉터리>/<project>__wt/issue-<번호>`. */
+  sessionDir(projectPath: string, iid: number): string {
+    return join(`${this.repoDir(projectPath)}__wt`, `issue-${iid}`);
+  }
+
+  /** 참고 저장소(읽기 전용) worktree 위치: `<작업 디렉터리>/<project>__ref/<branch>`. 세션과 무관하게 함께 쓰고 지우지 않는다. */
+  referenceDir(projectPath: string, branch: string): string {
+    requireNoDotSegments(branch, '브랜치 이름');
+    return join(`${this.repoDir(projectPath)}__ref`, branch.replaceAll('/', '_'));
+  }
+
+  /**
+   * 세션 작업트리 준비: 기준 clone(처음 한 번) → fetch → 기존 worktree 제거 → `origin/<기본 브랜치>` 에서 새 worktree.
+   * 돌려주는 값: 세션 디렉터리.
+   */
+  async prepare(projectPath: string, httpUrl: string, defaultBranch: string, iid: number): Promise<string> {
+    const base = await this.#ensureClone(projectPath, httpUrl, 'git clone');
+    const dir = this.sessionDir(projectPath, iid);
+    await this.cleanup(projectPath, iid);
+    mkdirs(dirname(dir), 'worktree 디렉터리 생성 실패');
+    await this.#run(base, 'worktree', 'add', '--force', '--detach', '--quiet', dir, `origin/${defaultBranch}`);
+    return dir;
+  }
+
+  /**
+   * 참고 저장소 준비: 기준 clone(처음 한 번) → fetch → `origin/<branch>` 를 가리키는 detached worktree 를 만들거나 그 커밋으로 맞춘다.
+   * 이슈 본문의 「참고 저장소」로 적힌 다른 프로젝트를 에이전트가 읽게 하는 용도. 돌려주는 값: worktree 디렉터리.
+   */
+  async prepareReference(projectPath: string, httpUrl: string, branch: string): Promise<string> {
+    const base = await this.#ensureClone(projectPath, httpUrl, 'git clone(참고)');
+    const dir = this.referenceDir(projectPath, branch);
+    if (existsSync(join(dir, '.git'))) {
+      this.verifyWorktree(dir);
+      await this.#run(dir, 'checkout', '--quiet', '--force', '--detach', `origin/${branch}`);
+      await this.#run(dir, 'clean', '-fdq');
+      return dir;
+    }
+    mkdirs(dirname(dir), '참고 worktree 디렉터리 생성 실패');
+    await this.#run(base, 'worktree', 'prune');
+    await this.#run(base, 'worktree', 'add', '--force', '--detach', '--quiet', dir, `origin/${branch}`);
+    return dir;
+  }
+
+  async #ensureClone(projectPath: string, httpUrl: string, what: string): Promise<string> {
+    const base = this.repoDir(projectPath);
+    if (!isDirectory(join(base, '.git'))) {
+      mkdirs(dirname(base), '작업 디렉터리 생성 실패');
+      log.info(`${what} ${redact([httpUrl])[0]} -> ${base}`);
+      await this.#runRemote(dirname(base), 'clone', '--quiet', httpUrl, basename(base));
+    }
+    await this.#runRemote(base, 'fetch', '--prune', '--quiet', 'origin');
+    return base;
+  }
+
+  /** 참고 worktree 의 변경(수정·추가 파일). 에이전트가 읽기 전용 약속을 어겼는지 실행 뒤에 본다. */
+  async referenceChanges(dir: string): Promise<string> {
+    this.verifyWorktree(dir);
+    return (await this.#run(dir, 'status', '--porcelain')).trim();
+  }
+
+  /** 참고 worktree 를 원래 커밋으로 되돌린다(변경 버림 + 추가 파일 삭제). */
+  async resetReference(dir: string): Promise<void> {
+    this.verifyWorktree(dir);
+    await this.#run(dir, 'checkout', '--quiet', '--force', '--', '.');
+    await this.#run(dir, 'clean', '-fdq');
+  }
+
+  /** 세션 작업트리 제거(종료·다시 시작할 때). 실패해도 예외 없이 로그만 남긴다. */
+  async cleanup(projectPath: string, iid: number): Promise<void> {
+    const base = this.repoDir(projectPath);
+    const dir = this.sessionDir(projectPath, iid);
+    const hasBase = isDirectory(join(base, '.git'));
+    if (hasBase) {
+      try {
+        await this.#run(base, 'worktree', 'prune');
+        if (existsSync(dir)) {
+          await this.#run(base, 'worktree', 'remove', '--force', dir);
+        }
+      } catch (e) {
+        log.info(`worktree remove 실패(디렉터리 직접 삭제 시도): ${(e as Error).message}`);
+      }
+    }
+    if (existsSync(dir)) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // 잠긴 파일이 있다 — 아래에서 비켜 둔다
+      }
+    }
+    if (existsSync(dir)) {
+      // Windows: gradle 데몬 등이 파일을 잠그고 있으면 지워지지 않는다 → 비켜 두어 다음 worktree add 가 막히지 않게 한다
+      const stale = `${dir}.stale-${Date.now()}`;
+      try {
+        renameSync(dir, stale);
+        log.warn(`세션 작업트리 삭제 불가(잠김) → ${basename(stale)} 로 이동. 나중에 직접 지우세요.`);
+      } catch (e) {
+        log.warn(`세션 작업트리 정리 실패 ${dir}: ${(e as Error).message}`);
+      }
+    }
+    if (hasBase) {
+      await this.#run(base, 'worktree', 'prune').catch(() => undefined); // 다음 prepare 에서 다시 시도
+    }
+  }
+
+  /** 원격에 그 브랜치가 이미 있는지(같은 이슈를 다시 돌릴 때 기존 PR 브랜치를 덮지 않으려고). */
+  async remoteBranchExists(dir: string, branch: string): Promise<boolean> {
+    this.verifyWorktree(dir);
+    return (await this.#runRemote(dir, 'ls-remote', '--heads', 'origin', branch)).trim() !== '';
+  }
+
+  /**
+   * 새로 만든(untracked) 파일도 diff 에 보이게 intent-to-add 로 올린다(내용은 스테이징하지 않는다).
+   * 없으면 `git diff --stat` 가 수정 파일만 세어 「4 files changed」처럼 적게 센다(실측: 실제 157개).
+   */
+  async #intentToAdd(dir: string): Promise<void> {
+    this.verifyWorktree(dir);
+    await this.#run(dir, 'add', '-A', '-N').catch(() => undefined);
+  }
+
+  async diffStat(dir: string): Promise<string> {
+    await this.#intentToAdd(dir);
+    return this.#run(dir, 'diff', ...DIFF_SAFE, '--stat');
+  }
+
+  async diff(dir: string, maxChars: number): Promise<string> {
+    await this.#intentToAdd(dir);
+    return truncate(await this.#run(dir, 'diff', ...DIFF_SAFE), maxChars);
+  }
+
+  /** 커밋 하나의 diff(통계 포함). 푸시 뒤에 세션의 변경 내용을 다시 볼 때 쓴다. */
+  async show(dir: string, sha: string, maxChars: number): Promise<string> {
+    return truncate(await this.#run(dir, 'show', ...DIFF_SAFE, '--stat', '-p', '--format=commit %h %s%n', sha), maxChars);
+  }
+
+  async hasChanges(dir: string): Promise<boolean> {
+    this.verifyWorktree(dir);
+    return (await this.#run(dir, 'status', '--porcelain')).trim() !== '';
+  }
+
+  /** 작업트리에서 바뀐 파일(수정·추가·삭제, 저장소 기준 상대 경로 `/` 구분). 이름이 바뀐 것은 새 이름. */
+  async changedFiles(dir: string): Promise<string[]> {
+    this.verifyWorktree(dir);
+    const out: string[] = [];
+    for (const line of (await this.#run(dir, 'status', '--porcelain', '--untracked-files=all')).split(/\r?\n/)) {
+      if (line.length < 4) {
+        continue;
+      }
+      let path = line.slice(3).trim();
+      const arrow = path.indexOf(' -> ');
+      if (arrow >= 0) {
+        path = path.slice(arrow + 4);
+      }
+      if (path.startsWith('"') && path.endsWith('"')) {
+        path = path.slice(1, -1);
+      }
+      out.push(path.replaceAll('\\', '/'));
+    }
+    return out;
+  }
+
+  async discard(dir: string): Promise<void> {
+    this.verifyWorktree(dir);
+    await this.#run(dir, 'reset', '--hard', '--quiet');
+    await this.#run(dir, 'clean', '-fdq');
+  }
+
+  /** 지금 작업트리의 변경을 새 브랜치로 커밋·푸시한다. 돌려주는 값: 커밋 SHA(짧은 것). */
+  async commitAndPush(dir: string, branch: string, message: string): Promise<string> {
+    if (!this.isPushable(branch)) {
+      throw new Error(`허용되지 않은 브랜치 이름(컨벤션 접두어 [${this.#issue.prefixes.join(', ')}]/… 만, 기준 브랜치 금지): ${branch}`);
+    }
+    this.verifyWorktree(dir);
+    await this.#run(dir, 'checkout', '--quiet', '-B', branch);
+    await this.#run(dir, 'add', '-A');
+    await this.#run(
+      dir,
+      '-c',
+      `user.name=${orDefault(this.#issue.gitUserName, 'dev-agent')}`,
+      '-c',
+      `user.email=${orDefault(this.#issue.gitUserEmail, 'dev-agent@localhost')}`,
+      'commit',
+      '--quiet',
+      '-m',
+      message,
+    );
+    // 강제 푸시 없음: 다시 돌릴 때는 부르는 쪽이 새 브랜치 이름을 쓴다
+    await this.#runRemote(dir, 'push', '--quiet', '-u', 'origin', branch);
+    return (await this.#run(dir, 'rev-parse', '--short', 'HEAD')).trim();
+  }
+
+  /**
+   * 컨벤션 브랜치 이름 `{유형}/{이슈 번호}`. 유형은 허용 접두어 중 하나여야 하고, 아니면 fix.
+   * 모든 유형이 저장소 기본 브랜치에서 갈라진다(hotfix 도 같다). 예: `fix/12`, `hotfix/12`.
+   */
+  branchName(workType: string | null | undefined, issueNumber: number): string {
+    const allowed = this.#issue.prefixes;
+    let type = (workType ?? '').trim().toLowerCase();
+    if (!allowed.includes(type)) {
+      type = allowed.includes('fix') ? 'fix' : (allowed[0] ?? 'fix');
+    }
+    return `${type}/${issueNumber}`;
+  }
+
+  /** 푸시해도 되는 브랜치인지: 허용 접두어로 시작하고 main·master·develop 같은 기준 브랜치가 아니어야 한다. */
+  isPushable(branch: string | null | undefined): boolean {
+    if (branch == null || branch.trim() === '') {
+      return false;
+    }
+    if (PROTECTED_BRANCHES.includes(branch.toLowerCase())) {
+      return false;
+    }
+    return this.#issue.prefixes.some((p) => branch.startsWith(`${p}/`) && branch.length > p.length + 1);
+  }
+
+  // ---- 보안 확인 ----
+
+  /**
+   * 플랫폼이 만든 세션·참고 worktree 의 `.git` 파일이 기준 clone 의 `worktrees/<이름>` 을 가리키는지 확인한다.
+   * 에이전트가 `.git` 을 디렉터리로 바꾸거나 다른 gitdir 로 돌리면(설정·훅·필터를 심으려는 시도) 예외로 막는다.
+   * 기준 clone 처럼 worktree 디렉터리가 아닌 곳은 확인하지 않는다(에이전트가 편집하는 곳이 아니다).
+   */
+  verifyWorktree(dir: string): void {
+    const base = baseOf(dir);
+    if (base === null) {
+      return;
+    }
+    const gitFile = join(dir, '.git');
+    let isFile = false;
+    try {
+      isFile = lstatSync(gitFile).isFile(); // 링크를 따라가지 않는다
+    } catch {
+      isFile = false;
+    }
+    if (!isFile) {
+      throw tampered(dir, '.git 이 파일이 아님');
+    }
+    let content: string;
+    let adminDir: string;
+    let expectedParent: string;
+    let back: string;
+    try {
+      content = readFileSync(gitFile, 'utf8').trim();
+    } catch {
+      throw tampered(dir, '확인 실패');
+    }
+    if (!content.startsWith('gitdir:') || content.includes('\n')) {
+      throw tampered(dir, '.git 파일 형식');
+    }
+    try {
+      const target = content.slice('gitdir:'.length).trim();
+      adminDir = realpathSync(isAbsolute(target) ? target : resolve(dir, target));
+      expectedParent = realpathSync(join(base, '.git', 'worktrees'));
+    } catch {
+      throw tampered(dir, '확인 실패');
+    }
+    if (expectedParent !== dirname(adminDir)) {
+      throw tampered(dir, 'gitdir 이 기준 clone 의 worktrees 밖');
+    }
+    try {
+      back = realpathSync(dirname(readFileSync(join(adminDir, 'gitdir'), 'utf8').trim()));
+    } catch {
+      throw tampered(dir, '확인 실패');
+    }
+    if (back !== realpathSync(dir)) {
+      throw tampered(dir, 'gitdir 이 다른 worktree 의 것');
+    }
+  }
+
+  // ---- 실행 ----
+
+  /** 실행할 명령과 환경. `remote` 일 때만 인증 환경변수가 든다. */
+  command(remote: boolean, args: readonly string[]): GitCommand {
+    const env = cleanEnv();
+    env.GIT_TERMINAL_PROMPT = '0';
+    env.LC_ALL = 'C.UTF-8';
+    delete env.GIT_EXTERNAL_DIFF;
+    if (remote) {
+      Object.assign(env, authEnv(this.#github));
+    }
+    return { cmd: ['git', ...HARDENING, ...args], env };
+  }
+
+  /** 로컬 명령(인증 없음). */
+  #run(cwd: string, ...args: string[]): Promise<string> {
+    return this.#exec(cwd, false, args);
+  }
+
+  /** 원격 명령(clone·fetch·push·ls-remote): 인증 환경변수를 붙인다. */
+  #runRemote(cwd: string, ...args: string[]): Promise<string> {
+    return this.#exec(cwd, true, args);
+  }
+
+  async #exec(cwd: string, remote: boolean, args: readonly string[]): Promise<string> {
+    const { cmd, env } = this.command(remote, args);
+    let child: ReturnType<typeof Bun.spawn<'ignore', 'pipe', 'pipe'>>;
+    try {
+      child = Bun.spawn(cmd, { cwd, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+    } catch (e) {
+      throw new Error(`git 실행 실패: ${(e as Error).message}`);
+    }
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, this.#timeoutMs);
+    try {
+      const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      if (timedOut) {
+        throw new Error(`git 타임아웃: ${redact(args).join(' ')}`);
+      }
+      if (code !== 0) {
+        throw new Error(`git ${redact(args).join(' ')} 실패(exit=${code}): ${err.trim()}`);
+      }
+      return out;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+function requireNoDotSegments(value: string | null | undefined, what: string): void {
+  if (value == null) {
+    return;
+  }
+  for (const part of value.split(/[/\\]/)) {
+    if (part === '.' || part === '..') {
+      throw new Error(`${what}에 '.'·'..' 세그먼트는 쓸 수 없습니다: ${value}`);
+    }
+  }
+}
+
+function tampered(dir: string, why: string): Error {
+  return new Error(`worktree 무결성 확인 실패(${why}): ${basename(dir)}`);
+}
+
+/** 세션(`<base>__wt/issue-N`)·참고(`<base>__ref/<branch>`) worktree 의 기준 clone. 그 밖은 null. */
+function baseOf(dir: string): string | null {
+  const parent = dirname(resolve(dir));
+  const name = basename(parent);
+  for (const suffix of ['__wt', '__ref']) {
+    if (name.endsWith(suffix) && name.length > suffix.length) {
+      return join(dirname(parent), name.slice(0, -suffix.length));
+    }
+  }
+  return null;
+}
+
+/** 인증 정보가 든 주소(`https://user:pass@…`)는 오류 글·로그에 싣지 않는다. */
+function redact(args: readonly string[]): string[] {
+  return args.map((a) => (a.includes('@') && a.startsWith('http') ? '<url>' : a));
+}
+
+function truncate(text: string, maxChars: number): string {
+  return text.length > maxChars ? `${text.slice(0, maxChars)}\n... (생략)` : text;
+}
+
+function orDefault(s: string | null | undefined, fallback: string): string {
+  return s == null || s.trim() === '' ? fallback : s;
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function mkdirs(dir: string, what: string): void {
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch {
+    throw new Error(`${what}: ${dir}`);
+  }
+}
