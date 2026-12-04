@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { SCREENS } from '../src/api/screens.ts';
 import { type AppConfig, loadConfig } from '../src/config/config.ts';
 import { REJECT_BODY } from '../src/http/access-control.ts';
 import { createHandler } from '../src/http/app.ts';
@@ -11,7 +12,8 @@ import { resolveInside } from '../src/http/static.ts';
 const root = mkdtempSync(join(tmpdir(), 'dev-agent-app-'));
 const staticDir = join(root, 'static');
 mkdirSync(join(staticDir, 'vendor'), { recursive: true });
-writeFileSync(join(staticDir, 'home.html'), '<!doctype html><title>홈</title>', 'utf8');
+// 화면 주소와 겹치지 않는 이름(화면 주소·옛 화면 주소는 화면 앱으로 넘어간다 — 아래 「화면 주소」 시험)
+writeFileSync(join(staticDir, 'legacy.html'), '<!doctype html><title>홈</title>', 'utf8');
 writeFileSync(join(staticDir, 'vendor', 'lib.js'), 'export {};', 'utf8');
 writeFileSync(join(root, 'secret.txt'), 'outside', 'utf8');
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -56,7 +58,7 @@ describe('화면', () => {
       ['/index.html', '/messenger'],
       ['/admin.html', '/messenger'],
       // React 로 옮긴 화면의 옛 문서 주소(알림 링크·즐겨찾기) — `#…` 는 브라우저가 이어 붙인다
-      ['/messenger.html', '/messenger'],
+      ...SCREENS.filter((s) => !s.legacy).map((s) => [s.page, s.path] as const),
     ] as const;
     for (const [from, to] of moved) {
       const res = await call('GET', from);
@@ -66,7 +68,7 @@ describe('화면', () => {
   });
 
   test('정적 파일은 no-cache 로 주고, 바뀌지 않았으면 304', async () => {
-    const res = await call('GET', '/home.html');
+    const res = await call('GET', '/legacy.html');
     expect(res.status).toBe(200);
     expect(res.headers.get('Content-Type')).toContain('text/html');
     expect(res.headers.get('Cache-Control')).toBe('no-cache');
@@ -74,14 +76,14 @@ describe('화면', () => {
 
     const etag = res.headers.get('ETag') ?? '';
     expect(etag).not.toBe('');
-    const again = await call('GET', '/home.html', { 'If-None-Match': etag });
+    const again = await call('GET', '/legacy.html', { 'If-None-Match': etag });
     expect(again.status).toBe(304);
     expect(await again.text()).toBe('');
   });
 
   test('하위 폴더의 파일과 HEAD', async () => {
     expect((await call('GET', '/vendor/lib.js')).status).toBe(200);
-    const head = await call('HEAD', '/home.html');
+    const head = await call('HEAD', '/legacy.html');
     expect(head.status).toBe(200);
     expect(await head.text()).toBe('');
   });
@@ -107,7 +109,11 @@ describe('화면', () => {
     mkdirSync(join(dir, 'app', 'assets'), { recursive: true });
     writeFileSync(join(dir, 'app', 'index.html'), '<!doctype html><title>앱</title>', 'utf8');
     writeFileSync(join(dir, 'app', 'assets', 'main.js'), 'export {};', 'utf8');
-    writeFileSync(join(dir, 'agent.html'), '<!doctype html><title>옛 에이전트</title>', 'utf8');
+    // 아직 옮기지 않은 화면(있으면)의 옛 문서
+    const legacy = SCREENS.find((s) => s.legacy);
+    if (legacy !== undefined) {
+      writeFileSync(join(dir, legacy.page.slice(1)), '<!doctype html><title>옛 화면</title>', 'utf8');
+    }
     const withApp = createHandler(loadConfig({ DEV_AGENT_STATIC_DIR: dir }, new Map(), root));
     const get = (path: string) => withApp(new Request(BASE + path));
     for (const path of ['/home', '/agent', '/research', '/workspace', '/messenger', '/platform']) {
@@ -117,7 +123,9 @@ describe('화면', () => {
       expect(await res.text(), path).toContain('<title>앱</title>');
     }
     // 아직 옮기지 않은 화면의 옛 문서는 그대로(화면 앱이 틀로 띄운다), 화면 앱의 파일도 그대로
-    expect(await (await get('/agent.html')).text()).toContain('옛 에이전트');
+    if (legacy !== undefined) {
+      expect(await (await get(legacy.page)).text()).toContain('옛 화면');
+    }
     expect((await get('/app/assets/main.js')).status).toBe(200);
     // 화면 주소 아래 경로·대소문자가 다른 주소는 화면이 아니다
     expect((await get('/agent/x')).status).toBe(404);
@@ -145,7 +153,7 @@ describe('화면', () => {
   test('폴더 안의 링크가 바깥을 가리키면 내주지 않는다', async () => {
     try {
       symlinkSync(join(root, 'secret.txt'), join(staticDir, 'link.txt'));
-      symlinkSync(join(staticDir, 'home.html'), join(staticDir, 'alias.html'));
+      symlinkSync(join(staticDir, 'legacy.html'), join(staticDir, 'alias.html'));
     } catch {
       return; // 링크를 만들 권한이 없는 환경(Windows 기본 설정)에서는 확인할 수 없다
     }
@@ -186,6 +194,6 @@ describe('접근 보호가 라우터 앞에 있다', () => {
   test('다른 출처의 GET 은 통과하지만 다른 호스트로 온 GET 은 403', async () => {
     expect((await call('GET', '/api/system/status', { Origin: EVIL })).status).toBe(200);
     expect((await call('GET', '/api/system/status', { Host: 'evil.example:8777' })).status).toBe(403);
-    expect((await call('GET', '/home.html', { Host: 'evil.example:8777' })).status).toBe(403);
+    expect((await call('GET', '/legacy.html', { Host: 'evil.example:8777' })).status).toBe(403);
   });
 });

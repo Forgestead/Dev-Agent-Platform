@@ -80,7 +80,7 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
     });
 
     /** 특정 세션 중단(선분석·대기열 포함). */
-    app.post('/api/agent/sessions/:id/abort', async (c) => c.json({ result: await service.abortSession(pathId(c.req.param('id'))) }));
+    app.post('/api/agent/sessions/:id/abort', async (c) => c.json({ result: await service.abortSession(pathId(c.req.param('id'))) } satisfies ResultText));
 
     /** 실시간 이벤트(SSE). 모든 세션의 이벤트를 보내고 화면이 sessionId 로 거른다. */
     app.get('/api/agent/stream', () =>
@@ -103,7 +103,7 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
     );
 
     /** 이슈 에이전트 명령(메신저 `이슈 …` 와 같다). 예: cmd=상태 / cmd=owner/repo#12 / cmd=중단 */
-    app.post('/api/issues-command', async (c) => c.json({ result: await service.command((await Params.of(c.req.raw)).required('cmd')) }));
+    app.post('/api/issues-command', async (c) => c.json({ result: await service.command((await Params.of(c.req.raw)).required('cmd')) } satisfies ResultText));
 
     /** 대상 프로젝트 목록(항목마다 GitHub 조회 결과). */
     app.get('/api/issues-projects', async (c) =>
@@ -128,7 +128,7 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
      */
     app.post('/api/issues-reply', async (c) => {
       const params = await Params.of(c.req.raw);
-      return c.json({ result: service.injectReply(params.required('text'), params.optionalInt('sessionId'), params.text('note')) });
+      return c.json({ result: service.injectReply(params.required('text'), params.optionalInt('sessionId'), params.text('note')) } satisfies ResultText);
     });
 
     /** 대상 프로젝트 또는 내 저장소의 열린 이슈(최근 갱신 순 50건) + 세션 상태. */

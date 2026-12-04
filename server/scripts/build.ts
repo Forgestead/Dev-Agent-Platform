@@ -23,15 +23,12 @@ const BUILD_DIR = join(SERVER_DIR, '.build');
 
 /**
  * 실행 파일에 넣을 화면 파일. 화면 앱 빌드의 부산물(`app/.vite/` — 라이선스 목록)은 넣지 않는다(서드파티 목록으로 옮긴다).
- * 화면 앱(`app/index.html`)과 첫 화면의 옛 문서가 없으면 오류 — 화면 없는 실행 파일을 만들지 않는다.
+ * 화면 앱(`app/index.html`)이 없으면 오류 — 화면 없는 실행 파일을 만들지 않는다.
  */
 export function embeddedFiles(staticDir: string): string[] {
   const files = listFiles(staticDir).filter((f) => !f.startsWith(`${APP_DIR}/.vite/`));
   if (!files.includes(APP_INDEX)) {
     throw new Error(`화면 앱 빌드가 없습니다(${APP_INDEX}): web 에서 bun install · bun run build 를 먼저 실행하세요`);
-  }
-  if (!files.includes('home.html')) {
-    throw new Error(`화면 폴더에 home.html 이 없습니다: ${staticDir}`);
   }
   return files;
 }
