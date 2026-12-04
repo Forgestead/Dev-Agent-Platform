@@ -176,38 +176,63 @@ export function issuedMap(raw: unknown): Readonly<Record<string, string>> {
 
 /** 화면이 들고 있는 스레드(조회 결과 + 실시간으로 더한 이벤트). */
 export interface ThreadData {
-  /** 조회한 id(선택한 스레드) */
+  /** 스레드 id(첫 질문 = 루트) */
   readonly id: number;
   readonly rootId: number;
   readonly items: readonly ResearchJobView[];
   readonly eventIds: readonly number[];
+  /** id 순(실시간 이벤트와 조회 결과를 섞어도) */
   readonly events: readonly IssueEventView[];
+  /**
+   * 조회 커서: 서버에서 받아 온 이벤트의 가장 큰 id. 다음 증분 조회(`afterId`)가 여기서부터 읽는다.
+   * 실시간 이벤트는 커서를 옮기지 않는다 — 조회 중에 놓친 이벤트가 있어도 다음 조회가 메운다.
+   */
   readonly lastEventId: number;
 }
 
+/** id 로 겹침을 빼고 id 순으로(id 가 없는 이벤트는 받은 순서대로 끝에). */
+function byId(events: readonly IssueEventView[]): IssueEventView[] {
+  const seen = new Set<number>();
+  const out: IssueEventView[] = [];
+  for (const e of events) {
+    if (e.id > 0) {
+      if (seen.has(e.id)) {
+        continue;
+      }
+      seen.add(e.id);
+    }
+    out.push(e);
+  }
+  const key = (e: IssueEventView) => (e.id > 0 ? e.id : Number.MAX_SAFE_INTEGER);
+  return out.sort((a, b) => key(a) - key(b)); // 안정 정렬 — id 없는 것끼리의 순서는 그대로
+}
+
 /**
- * 조회 결과를 합친다. `full` 이면 이벤트를 새로, 아니면(증분 `afterId`) 없던 것만 뒤에 더한다.
- * 다른 스레드의 것(`prev.id` 가 다름)이면 새로 시작한다.
+ * 조회 결과를 합친다. 같은 스레드면 가지고 있던 이벤트(실시간으로 받은 것 포함)와 섞어 id 순으로 — 다시 연결된 뒤 밀린 이벤트를
+ * 읽어 와도, 그 사이 실시간으로 먼저 온 것보다 앞에 놓인다. `full` 이면 조회 결과가 기준이고, 가지고 있던 것 중
+ * 조회 범위 밖(받은 가장 큰 id 보다 새 것)만 남긴다. 다른 스레드면 새로 시작한다.
  */
 export function mergeThread(prev: ThreadData | null, id: number, d: ResearchThread, full: boolean): ThreadData {
-  const same = prev !== null && prev.id === id && !full;
+  const same = prev !== null && prev.id === id;
+  const fetchedMax = d.events.reduce((a, e) => Math.max(a, e.id), 0);
   let events: IssueEventView[];
-  if (same) {
-    const seen = new Set(prev.events.map((e) => e.id));
-    events = [...prev.events, ...d.events.filter((e) => !seen.has(e.id))];
+  if (!same) {
+    events = byId(d.events);
+  } else if (full) {
+    events = byId([...d.events, ...prev.events.filter((e) => e.id > fetchedMax)]);
   } else {
-    events = [...d.events];
+    events = byId([...prev.events, ...d.events]);
   }
-  const lastEventId = events.reduce((a, e) => Math.max(a, e.id), same ? prev.lastEventId : 0);
+  const lastEventId = Math.max(fetchedMax, same && !full ? prev.lastEventId : 0);
   return { id, rootId: d.rootId, items: d.items, eventIds: d.eventIds, events, lastEventId };
 }
 
-/** 실시간 이벤트를 더한다(이 스레드의 것이 아니거나 이미 있으면 그대로 돌려준다). */
+/** 실시간 이벤트를 더한다(이 스레드의 것이 아니거나 이미 있으면 그대로 돌려준다). 조회 커서는 옮기지 않는다. */
 export function addEvent(prev: ThreadData, e: IssueEventView): ThreadData {
   if (!prev.eventIds.includes(e.sessionId) || (e.id > 0 && prev.events.some((x) => x.id === e.id))) {
     return prev;
   }
-  return { ...prev, events: [...prev.events, e], lastEventId: Math.max(prev.lastEventId, e.id || 0) };
+  return { ...prev, events: byId([...prev.events, e]) };
 }
 
 /** 스레드의 합계: 토큰·턴·걸린 시간(진행 중인 마지막 항목은 지금까지). */

@@ -78,6 +78,14 @@ describe('리서치 문서 마크다운 — 넣을 수 있는 것', () => {
   });
 });
 
+describe('리서치 문서 마크다운 — 따옴표·꺾쇠로 감싼 주소', () => {
+  test('닫는 따옴표·꺾쇠는 주소에 들어가지 않고, 질의 문자열의 & 는 들어간다', () => {
+    expect(inline('"https://a.com/x" 참고')).toBe('&quot;<a href="https://a.com/x" target="_blank" rel="noopener">https://a.com/x</a>&quot; 참고');
+    expect(inline('<https://a.com>')).toBe('&lt;<a href="https://a.com" target="_blank" rel="noopener">https://a.com</a>&gt;');
+    expect(inline('https://a.com/?x=1&y=2')).toContain('href="https://a.com/?x=1&amp;y=2"');
+  });
+});
+
 describe('리서치 문서 마크다운 — 모양(옛 화면과 같은 결과)', () => {
   test('제목·문단(줄 잇기)·가로줄', () => {
     expect(md('# 제목\n## 요약\n#### 작게')).toBe('<h1>제목</h1><h2>요약</h2><h4>작게</h4>');
@@ -247,7 +255,26 @@ describe('스레드 · 활동 로그', () => {
     expect(addEvent(a, ev(5, 1_000_000_009))).toBe(a);
     const b = addEvent(a, ev(4));
     expect(b.events.map((e) => e.id)).toEqual([1, 4]);
-    expect(b.lastEventId).toBe(4);
+    // 실시간 이벤트는 조회 커서를 옮기지 않는다 — 1 과 4 사이에 놓친 것(2·3)을 다음 증분 조회가 메운다
+    expect(b.lastEventId).toBe(1);
+    const c = mergeThread(b, 1, res([ev(2), ev(3), ev(4)]), false);
+    expect(c.events.map((e) => e.id)).toEqual([1, 2, 3, 4]);
+    expect(c.lastEventId).toBe(4);
+  });
+
+  test('다시 연결된 뒤 밀린 이벤트를 읽어 와도 실시간으로 먼저 온 것보다 앞에 놓인다(id 순)', () => {
+    const a = mergeThread(null, 1, res([ev(1009)]), true);
+    const live = addEvent(addEvent(a, ev(1041)), ev(1042));
+    const back = mergeThread(live, 1, res([ev(1010), ev(1040)]), false);
+    expect(back.events.map((e) => e.id)).toEqual([1009, 1010, 1040, 1041, 1042]);
+  });
+
+  test('처음부터 다시 읽어도 그 뒤에 실시간으로 받은 것은 남긴다(조회 범위 밖만)', () => {
+    const a = mergeThread(null, 1, res([ev(1), ev(2)]), true);
+    const live = addEvent(a, ev(9));
+    const full = mergeThread(live, 1, res([ev(1), ev(2), ev(3)]), true);
+    expect(full.events.map((e) => e.id)).toEqual([1, 2, 3, 9]);
+    expect(full.lastEventId).toBe(3);
   });
 
   test('합계: 진행 중인 마지막 항목은 지금까지 걸린 시간을 더한다', () => {

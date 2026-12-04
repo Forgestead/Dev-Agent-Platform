@@ -70,35 +70,71 @@ export function Research({ hash }: ScreenProps) {
   const swapDir = useRef(0);
   const [swapN, setSwapN] = useState(0);
   const connected = useRef(false);
+  /** 스레드 조회 순번: 겹친 조회 중 늦게 온 옛 응답이 새 응답을 덮지 않게 */
+  const threadSeq = useRef(0);
+  const appliedSeq = useRef(0);
+  /** 못 읽어 알린 스레드(같은 스레드를 다시 시도할 때마다 알리지 않게) */
+  const failedId = useRef<number | null>(null);
 
   const putData = (d: ThreadData) => {
     dataRef.current = d;
     setData(d);
   };
 
-  const loadThread = async (full: boolean) => {
+  /**
+   * 고른 스레드를 읽는다. `full` 이거나 처음 읽는 스레드면 처음부터, 아니면 조회 커서 뒤의 이벤트만.
+   * 처음부터 읽은 뒤에는 그동안 생긴 이벤트를 한 번 더 증분으로 메운다(`catchUp` — 그 조회는 다시 메우지 않는다).
+   */
+  const loadThread = async (full: boolean, catchUp = true): Promise<void> => {
     const id = selRef.current;
     if (id === null) {
       return;
     }
+    const my = ++threadSeq.current;
     const prev = dataRef.current;
-    const after = full || prev === null || prev.id !== id ? 0 : prev.lastEventId;
+    const fresh = full || prev === null || prev.id !== id;
+    const after = fresh ? 0 : prev.lastEventId;
     let d;
     try {
       d = await api.research.thread(id, after, THREAD_EVENT_LIMIT);
     } catch {
       d = null;
     }
+    if (id !== selRef.current || my < appliedSeq.current) {
+      return; // 그 사이 다른 스레드로 옮겼거나, 나중에 보낸 조회가 먼저 반영됐다
+    }
     if (d === null) {
       detailRef.current?.classList.remove('swap-out');
+      if (dataRef.current?.id !== id) {
+        // 고른 스레드를 못 읽었다 — 앞 스레드가 남아 있으면 조작이 모두 막히므로 알린다(목록 조회가 다시 시도한다)
+        if (failedId.current !== id) {
+          failedId.current = id;
+          toast(`리서치 #${id} 를 불러오지 못했습니다. 잠시 뒤 다시 시도합니다.`, 'err');
+        }
+        // 처음 연 주소의 스레드가 없으면(지워진 스레드) 맨 위 스레드로
+        const first = ovRef.current?.threads?.[0];
+        if (dataRef.current === null && first !== undefined && first.id !== id) {
+          selectThread(first.id);
+        }
+      }
       return;
     }
-    if (id !== selRef.current) {
-      return;
+    appliedSeq.current = my;
+    failedId.current = null;
+    // 후속 항목의 id 로 열었으면(알림 링크 #r=후속) 그 스레드의 첫 질문으로 맞춘다 — 목록 강조·변경 확인이 스레드 id 를 본다
+    const root = d.rootId || id;
+    if (root !== id) {
+      selRef.current = root;
+      setSelRoot(root);
+      shell.setHash(SCREEN, `#r=${root}`);
     }
-    putData(mergeThread(dataRef.current, id, d, after === 0));
+    putData(mergeThread(dataRef.current, root, d, fresh));
     if (swapDir.current !== 0) {
       setSwapN((n) => n + 1);
+    }
+    if (fresh && catchUp) {
+      // 처음부터 읽는 동안 생긴 이벤트(아직 이 스레드로 알아보지 못해 실시간으로 받지 못한 것)를 한 번 메운다
+      void loadThread(false, false);
     }
   };
 
@@ -144,10 +180,17 @@ export function Research({ hash }: ScreenProps) {
     const threads = d.threads ?? [];
     if (selRef.current === null) {
       const first = threads[0];
-      if (first !== undefined) {
-        const h = hashId(hashRef.current);
-        selectThread(h !== null && threads.some((t) => t.id === h) ? h : first.id);
+      const h = hashId(hashRef.current);
+      // 주소의 #r= 가 목록에 없어도 연다(후속 항목 id 일 수 있다 — 서버가 그 스레드로 풀어 준다). 스레드가 하나도 없으면 열 것이 없다
+      if (first === undefined) {
+        return;
       }
+      selectThread(h ?? first.id);
+      return;
+    }
+    if (dataRef.current?.id !== selRef.current) {
+      // 고른 스레드를 아직 못 읽었다(앞 조회 실패) — 다시 읽는다
+      void loadThread(true);
       return;
     }
     const t = threads.find((x) => x.id === selRef.current);
@@ -210,12 +253,12 @@ export function Research({ hash }: ScreenProps) {
       setTimeout(() => void loadOverview(), RELOAD_DELAY_MS);
     }
   };
-  // 다시 연결되면(다시 보일 때 포함) 끊긴 동안 놓친 것을 읽는다. 처음 연결은 처음 읽기와 겹치므로 건너뛴다
+  // 연결되면(다시 보일 때 포함) 끊긴 동안·연결 전에 놓친 이벤트를 읽는다(증분 — 조회 커서부터). 목록은 다시 연결될 때만
   const onOpen = () => {
     if (connected.current) {
       void loadOverview();
-      void loadThread(false);
     }
+    void loadThread(false);
     connected.current = true;
   };
   useAgentStream(SCREEN, onEvent, onOpen);
