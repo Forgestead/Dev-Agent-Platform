@@ -860,6 +860,59 @@ describe('사용량 한도', () => {
     expect(r.error).toBe(true);
     expect(e.rows()[0]).toMatchObject({ limitHit: false });
   });
+
+  test('추가 사용량으로 계속 쓰는 중의 거부 이벤트는 한도가 아니다', async () => {
+    const e = engine(async function* (call) {
+      const child = call.spawn();
+      yield { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_800_000_000, isUsingOverage: true, overageStatus: 'allowed' } };
+      yield text('계속 작업합니다.');
+      yield result({ subtype: 'error_max_turns', is_error: true, result: undefined, errors: ['max turns'] });
+      child.exit(1);
+    });
+    const r = await e.agent.run(request());
+    expect(r.error).toBe(true);
+    expect(e.rows()[0]).toMatchObject({ limitHit: false });
+    expect(e.usage.isLimited()).toBe(false);
+  });
+
+  test('거부 뒤에 허용 이벤트가 오면 한도가 풀린 것이다', async () => {
+    const e = engine(async function* (call) {
+      const child = call.spawn();
+      yield rate('rejected', 1_800_000_000);
+      yield rate('allowed', 1_800_000_000);
+      yield result({ subtype: 'error_max_turns', is_error: true, result: undefined, errors: ['max turns'] });
+      child.exit(1);
+    });
+    expect((await e.agent.run(request())).error).toBe(true);
+    expect(e.rows()[0]).toMatchObject({ limitHit: false });
+  });
+
+  test('한도 문구가 나온 뒤에도 실행이 이어졌으면 한도가 아니다(대상 코드를 설명한 글)', async () => {
+    const e = engine(async function* (call) {
+      const child = call.spawn();
+      yield text('이 API 는 쿼터를 넘으면 "You have reached your request limit" 오류를 던집니다.');
+      yield toolUse('t1', 'Read', { file_path: '/work/repos/shop/Quota.java' });
+      yield toolResult('t1', 'class Quota {}');
+      yield text('쿼터 계산을 더 살펴봅니다.');
+      yield result({ subtype: 'error_max_turns', is_error: true, result: undefined, errors: ['max turns'] });
+      child.exit(1);
+    });
+    const r = await e.agent.run(request());
+    expect(r.error).toBe(true);
+    expect(e.rows()[0]).toMatchObject({ limitHit: false });
+    expect(e.usage.isLimited()).toBe(false);
+  });
+
+  test('서브 에이전트 안의 글에 든 한도 문구는 보지 않는다', async () => {
+    const e = engine(async function* (call) {
+      const child = call.spawn();
+      yield { ...text('usage limit reached'), parent_tool_use_id: 't9' };
+      yield result({ subtype: 'error_max_turns', is_error: true, result: undefined, errors: ['max turns'] });
+      child.exit(1);
+    });
+    expect((await e.agent.run(request())).error).toBe(true);
+    expect(e.rows()[0]).toMatchObject({ limitHit: false });
+  });
 });
 
 // ── 모델 대체 ─────────────────────────────
@@ -908,6 +961,24 @@ describe('모델을 쓸 수 없을 때', () => {
       .catch((x: unknown) => x)) as Error;
     expect(error).toBeInstanceOf(AgentError);
     expect(error.message).toContain('시작하기 전에 중단을 요청받았습니다');
+    expect(e.calls).toHaveLength(1);
+  });
+
+  test('서브 에이전트의 모델 오류로는 본 실행을 다시 돌리지 않는다', async () => {
+    const e = engine([
+      async function* (call) {
+        const child = call.spawn();
+        yield init();
+        yield { ...text(MODEL_ERROR, 'model_not_found'), parent_tool_use_id: 't1' };
+        yield text('서브 에이전트 없이 계속합니다.');
+        yield result({ subtype: 'error_max_turns', is_error: true, result: undefined, errors: ['max turns'] });
+        child.exit(1);
+      },
+      ok(),
+    ]);
+    e.settings.set('agent_dev_model', 'sonnet');
+    const r = await e.agent.run(request({ stage: 'FIX' }));
+    expect(r.error).toBe(true);
     expect(e.calls).toHaveLength(1);
   });
 
