@@ -1,0 +1,401 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { AgentError, type RunRequest, type RunResult } from '../src/agent/coding-agent.ts';
+import { loadConfig } from '../src/config/config.ts';
+import { type MaintainConfig, maintainConfig } from '../src/config/maintain.ts';
+import { type AppDatabase, openMemoryDatabase } from '../src/db/database.ts';
+import { createHandler } from '../src/http/app.ts';
+import { maintainRoutes } from '../src/http/maintain-routes.ts';
+import { IssueEventBus } from '../src/issue/event-bus.ts';
+import { ABORTED, DONE, FAILED, NEW, RUNNING, eventId, isSourceRepo, parseStatus } from '../src/maintain/maintain.ts';
+import { systemPrompt } from '../src/maintain/prompts.ts';
+import { MaintainService, locateRepo, runGit } from '../src/maintain/service.ts';
+import { MaintainStore } from '../src/maintain/store.ts';
+import { Notifications } from '../src/notify/notifications.ts';
+import { cleanEnv } from '../src/platform/child-env.ts';
+import { FakeAgent, result } from './support/issue-harness.ts';
+
+/** Java `MaintainServiceTest` 를 옮긴 것 + 저장소 찾기·접수·실행·중단·푸시·화면 API. */
+
+let root: string;
+let database: AppDatabase | null = null;
+
+afterEach(() => {
+  database?.close();
+  database = null;
+  if (root !== undefined) {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function tmp(): string {
+  root = realpathSync(mkdtempSync(join(tmpdir(), 'dev-agent-maintain-')));
+  return root;
+}
+
+function git(cwd: string, ...args: string[]): string {
+  const r = Bun.spawnSync(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, env: cleanEnv() });
+  if (r.exitCode !== 0) {
+    throw new Error(`git ${args.join(' ')}: ${r.stderr.toString()}`);
+  }
+  return r.stdout.toString();
+}
+
+/** 플랫폼 소스 저장소 모양(git + server/src/main.ts)과 그 원격(bare). */
+function sourceRepo(base: string): string {
+  const repo = join(base, 'repo');
+  mkdirSync(join(repo, 'server', 'src'), { recursive: true });
+  writeFileSync(join(repo, 'server', 'src', 'main.ts'), '// main\n');
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'init');
+  git(base, 'init', '-q', '--bare', 'origin.git');
+  git(repo, 'remote', 'add', 'origin', join(base, 'origin.git'));
+  return repo;
+}
+
+/** 밖에서 풀어 주는 에이전트 단계. */
+function held(): { step: (r: RunRequest) => Promise<RunResult>; started: Promise<RunRequest>; finish(r: RunResult): void } {
+  let finish!: (r: RunResult) => void;
+  let begun!: (r: RunRequest) => void;
+  const started = new Promise<RunRequest>((r) => (begun = r));
+  const done = new Promise<RunResult>((r) => (finish = r));
+  return {
+    step: (request) => {
+      begun(request);
+      return done;
+    },
+    started,
+    finish,
+  };
+}
+
+interface Harness {
+  service: MaintainService;
+  agent: FakeAgent;
+  store: MaintainStore;
+  events: IssueEventBus;
+  notifications: Notifications;
+  repo: string;
+  usage: { limited: boolean };
+  log(turnId: number): string[];
+}
+
+function harness(env: Record<string, string> = {}, repoDir?: string): Harness {
+  const base = tmp();
+  const repo = repoDir ?? sourceRepo(base);
+  database = openMemoryDatabase();
+  let clock = Date.UTC(2026, 10, 23, 0, 0, 0);
+  const now = () => (clock += 1000);
+  const store = new MaintainStore(database.db, now);
+  const events = new IssueEventBus(database.db, now);
+  const notifications = new Notifications(database.db, now);
+  const agent = new FakeAgent();
+  const usage = { limited: false };
+  let ids = 0;
+  const config: MaintainConfig = maintainConfig((k) => ({ MAINTAIN_REPO_DIR: repo, ...env })[k]);
+  const service = new MaintainService({
+    config,
+    home: base,
+    port: 8777,
+    store,
+    agent,
+    events,
+    notifications,
+    models: () => ({ designModel: 'opus', designEffort: 'high', devModel: 'sonnet', devEffort: 'medium', verifyModel: 'haiku', verifyEffort: 'low' }),
+    usage: { isLimited: () => usage.limited, limitUntilText: () => '14:20' },
+    newId: () => `sid-${++ids}`,
+    now,
+  });
+  return {
+    service,
+    agent,
+    store,
+    events,
+    notifications,
+    repo,
+    usage,
+    log: (turnId) => events.events(eventId(turnId), 0, 1000).map((e) => `${e.kind} ${e.message}`),
+  };
+}
+
+describe('플랫폼 관리: 순수 함수', () => {
+  test('브랜치·upstream·앞뒤 커밋 수·변경 파일을 읽는다', () => {
+    expect(parseStatus('## main...origin/main [ahead 2, behind 1]\n M src/A.java\n?? docs/new file.md\nA  b.txt\n')).toEqual({
+      branch: 'main',
+      upstream: 'origin/main',
+      ahead: 2,
+      behind: 1,
+      files: ['src/A.java', 'docs/new file.md', 'b.txt'],
+    });
+  });
+
+  test('깨끗한 브랜치, upstream 없는 브랜치, 앞선 것만', () => {
+    expect(parseStatus('## main...origin/main\n')).toEqual({ branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0, files: [] });
+    expect(parseStatus('## feature/1234\n')).toMatchObject({ branch: 'feature/1234', upstream: null });
+    expect(parseStatus('## fix/7...origin/fix/7 [ahead 3]')).toMatchObject({ branch: 'fix/7', upstream: 'origin/fix/7', ahead: 3, behind: 0 });
+    expect(parseStatus('## No commits yet on main\n')).toMatchObject({ branch: 'main' });
+  });
+
+  test('detached HEAD 를 알아본다', () => {
+    expect(parseStatus('## HEAD (no branch)\n').branch).toStartWith('HEAD');
+  });
+
+  test('소스 저장소: git 과 TypeScript 백엔드 소스가 있어야 한다', () => {
+    const dir = tmp();
+    expect(isSourceRepo(dir)).toBe(false);
+    mkdirSync(join(dir, '.git'));
+    expect(isSourceRepo(dir)).toBe(false); // 실행 파일만 받은 설치처럼 소스가 없는 곳
+    mkdirSync(join(dir, 'server', 'src'), { recursive: true });
+    writeFileSync(join(dir, 'server', 'src', 'main.ts'), '');
+    expect(isSourceRepo(dir)).toBe(true);
+    expect(isSourceRepo(null)).toBe(false);
+  });
+
+  test('저장소 찾기: 꺼짐, 지정한 경로, 홈이나 그 위 폴더(bun run dev 는 server/ 에서 돈다)', () => {
+    const base = tmp();
+    const repo = sourceRepo(base);
+    const off = { enabled: false, repoDir: null };
+    expect(locateRepo(off, repo)).toEqual({ repo: null, reason: '꺼져 있습니다(MAINTAIN_ENABLED=false).' });
+    expect(locateRepo({ enabled: true, repoDir: repo }, base)).toEqual({ repo, reason: null });
+    expect(locateRepo({ enabled: true, repoDir: base }, base).reason).toBe(`MAINTAIN_REPO_DIR(${base}) 가 플랫폼 소스 저장소가 아닙니다(.git · server/src/main.ts 필요).`);
+    expect(locateRepo({ enabled: true, repoDir: null }, repo)).toEqual({ repo, reason: null });
+    expect(locateRepo({ enabled: true, repoDir: null }, join(repo, 'server'))).toEqual({ repo, reason: null });
+    expect(locateRepo({ enabled: true, repoDir: null }, base).reason).toStartWith('실행 위치에 플랫폼 소스 저장소가 없습니다.');
+  });
+
+  test('시스템 프롬프트: 푸시·재시작·비밀값을 멀리하고, 작업 중인지는 system/status 로 본다', () => {
+    const sys = systemPrompt('repo', 8777, false);
+    expect(sys).toContain('http://127.0.0.1:8777/api/skills');
+    expect(sys).toContain('git push 는 하지 않습니다');
+    expect(sys).toContain('/api/system/restart·shutdown 을 호출하거나');
+    expect(sys).toContain('.env 는 읽지도');
+    expect(sys).toContain('`bun --cwd server test`');
+    expect(sys).toContain('`./gradlew test bootJar`');
+    // 작업 공간 API 는 이 세션에서 막혀 있으므로 안내하지 않는다
+    expect(sys).not.toContain('/api/workspaces');
+    expect(sys).toContain('`/api/system/status` 의 `busy`');
+    expect(systemPrompt('C:\\src\\repo', 8777, true)).toContain('작업 디렉터리(C:/src/repo)');
+    expect(systemPrompt('repo', 8777, true)).toContain('./gradlew.bat test bootJar');
+  });
+});
+
+describe('플랫폼 관리: 접수·실행', () => {
+  test('요청: 저장소에서 개발 단계 세션(출처 maintain), 이어지는 요청은 같은 세션', async () => {
+    const h = harness({ MAINTAIN_EFFORT: 'high' });
+    h.agent.script.push(result('고쳤습니다'), result('이어서 했습니다'));
+    const t = h.service.submit('  버그 고쳐 줘  ', null, 'OPUS');
+    expect([t.state, t.threadId, t.model]).toEqual([NEW, t.id, 'opus']);
+    expect(h.service.busy()).toBe(true);
+    await h.service.idle();
+    expect(h.service.busy()).toBe(false);
+    const done = h.store.find(t.id)!;
+    expect([done.state, done.answerMd, done.claudeSessionId, done.turns, done.inputTokens]).toEqual([DONE, '고쳤습니다', 'sid-1', 3, 100]);
+    const req = h.agent.requests[0]!;
+    expect([req.cwd, req.sessionId, req.resume, req.stage, req.prompt]).toEqual([h.repo, 'sid-1', false, 'FIX', '버그 고쳐 줘']);
+    expect(req.overrides).toEqual({ model: 'opus', effort: 'high', timeoutMs: 7_200_000, maxTurns: 300, source: 'maintain' });
+    expect(req.allowedTools).toContain('Bash(bun --cwd server:*)');
+    expect(req.systemAppend).toContain(`작업 디렉터리(${h.repo})`);
+    expect(h.log(t.id)).toEqual(
+      expect.arrayContaining(['STATE 플랫폼 관리 요청 접수 → NEW', 'STATE NEW → RUNNING', 'CLAUDE ▶ 플랫폼 관리 세션 시작 (상한 120분/300턴)', 'STATE → DONE']),
+    );
+    expect(h.notifications.recent().map((n) => [n.kind, n.level, n.title, n.link])).toEqual([['maintain', 'ok', '플랫폼 관리 완료: 버그 고쳐 줘', '#maintain']]);
+
+    const next = h.service.submit('이어서', t.id, null);
+    await h.service.idle();
+    expect([next.threadId, h.agent.requests[1]!.sessionId, h.agent.requests[1]!.resume, h.agent.requests[1]!.overrides?.model]).toEqual([t.id, 'sid-1', true, null]);
+    const thread = h.service.thread(t.id, 0)!;
+    expect((thread.turns as { answerMd: string }[]).map((x) => x.answerMd)).toEqual(['고쳤습니다', '이어서 했습니다']);
+    expect(thread.liveId).toBe(next.id);
+    expect(h.service.thread(999, 0)).toBeNull();
+  });
+
+  test('받을 수 없는 요청', async () => {
+    const h = harness();
+    expect(() => h.service.submit(' ', null, null)).toThrow('요청을 입력하세요.');
+    expect(() => h.service.submit('x'.repeat(8001), null, null)).toThrow('요청이 너무 깁니다(8000자 이내).');
+    expect(() => h.service.submit('a', null, 'gpt')).toThrow('모델은 [fable, opus, sonnet, haiku] 중 하나여야 합니다: gpt');
+    expect(() => h.service.submit('a', 99, null)).toThrow('이어갈 대화를 찾을 수 없습니다: #99');
+    h.usage.limited = true;
+    expect(() => h.service.submit('a', null, null)).toThrow('Claude 사용량 한도에 걸려 있습니다. 리셋(14:20) 뒤에 보내 주세요.');
+    h.usage.limited = false;
+    const run = held();
+    h.agent.script.push(run.step);
+    h.service.submit('하나', null, null);
+    // 저장소를 직접 고치므로 한 번에 하나
+    expect(() => h.service.submit('둘', null, null)).toThrow('앞선 요청을 처리하는 중입니다. 끝난 뒤(또는 중단한 뒤) 보내 주세요.');
+    await run.started;
+    run.finish(result('끝'));
+    await h.service.idle();
+  });
+
+  test('꺼져 있거나 저장소가 아니면 받지 않고 이유를 알린다', () => {
+    const h = harness({ MAINTAIN_ENABLED: 'false' });
+    expect(h.service.enabled).toBe(false);
+    expect(h.service.overview(30)).toEqual({ enabled: false, reason: '꺼져 있습니다(MAINTAIN_ENABLED=false).' });
+    expect(() => h.service.submit('a', null, null)).toThrow('플랫폼 관리를 쓸 수 없습니다: 꺼져 있습니다(MAINTAIN_ENABLED=false).');
+  });
+
+  test('이어 쓸 세션이 없으면 새 세션으로 한 번 더', async () => {
+    const h = harness();
+    h.agent.script.push(result('처음'), new AgentError('claude(agent) 실패 (exit=1): No conversation found with session ID: sid-1'), result('새로'));
+    const t = h.service.submit('처음', null, null);
+    await h.service.idle();
+    const next = h.service.submit('이어서', t.id, null);
+    await h.service.idle();
+    expect(h.agent.requests.map((r) => [r.sessionId, r.resume])).toEqual([
+      ['sid-1', false],
+      ['sid-1', true],
+      ['sid-2', false],
+    ]);
+    expect([h.store.find(next.id)!.state, h.store.find(next.id)!.claudeSessionId]).toEqual([DONE, 'sid-2']);
+    expect(h.log(next.id)).toContain('INFO 이전 대화 세션을 찾지 못해 새 세션으로 시작합니다(앞선 대화 맥락 없음)');
+  });
+
+  test('오류 결과·실패는 FAILED, 답은 상한에서 자른다', async () => {
+    const h = harness({ MAINTAIN_MAX_ANSWER_CHARS: '5' });
+    h.agent.script.push(result('0123456789', { error: true }), new Error('엔진 고장'));
+    const a = h.service.submit('a', null, null);
+    await h.service.idle();
+    expect([h.store.find(a.id)!.state, h.store.find(a.id)!.answerMd]).toEqual([FAILED, '01234\n\n…(답변이 길어 5자에서 잘랐습니다)']);
+    const b = h.service.submit('b', null, null);
+    await h.service.idle();
+    expect([h.store.find(b.id)!.state, h.store.find(b.id)!.lastError]).toEqual([FAILED, '엔진 고장']);
+  });
+});
+
+describe('플랫폼 관리: 중단·기동 정리', () => {
+  test('실행 중이면 세션을 끊고 ABORTED, 시작 전이면 세션을 띄우지 않고 바로 닫는다', async () => {
+    const h = harness();
+    const run = held();
+    h.agent.script.push(run.step);
+    const t = h.service.submit('길게', null, null);
+    await run.started;
+    h.agent.killable.add('sid-1');
+    expect(h.service.abort(t.id)).toBe('중단을 요청했습니다. 그때까지 고친 내용은 저장소에 남습니다.');
+    expect(h.agent.killed).toEqual(['sid-1']);
+    run.finish(result('여기까지'));
+    await h.service.idle();
+    expect([h.store.find(t.id)!.state, h.store.find(t.id)!.answerMd, h.store.find(t.id)!.lastError]).toEqual([ABORTED, '여기까지', '사용자 중단']);
+    expect(h.service.abort(t.id)).toBe('이미 끝난 요청입니다 (ABORTED).');
+
+    // 시작 전(접수 직후): 바로 닫혀 다음 요청을 받는다
+    const queued = h.service.submit('곧 취소', null, null);
+    expect(h.service.abort(queued.id)).toBe('중단했습니다.');
+    expect([h.store.find(queued.id)!.state, h.store.find(queued.id)!.lastError]).toEqual([ABORTED, '사용자 중단(시작 전)']);
+    await h.service.idle();
+    expect(h.agent.requests).toHaveLength(1);
+    expect(h.service.abort(999)).toBe('요청을 찾을 수 없습니다: #999');
+  });
+
+  test('기동 때 진행 중이던 요청은 실패로 닫고(꺼져 있어도), 그런 요청은 중단하면 바로 닫힌다', () => {
+    const h = harness({ MAINTAIN_ENABLED: 'false' });
+    const running = h.store.insert('하던 일', 0, null);
+    running.state = RUNNING;
+    running.startedAt = new Date();
+    h.store.update(running);
+    const waiting = h.store.insert('기다리던 일', 0, null);
+    const stale = h.store.insert('남은 일', 0, null);
+    stale.state = RUNNING;
+    h.store.update(stale);
+    // 이 프로세스가 돌리지 않는 진행 중 차례: 중단하면 바로 닫는다
+    expect(h.service.abort(stale.id)).toBe('중단했습니다.');
+    h.service.start();
+    expect([h.store.find(running.id)!.state, h.store.find(running.id)!.lastError]).toEqual([
+      FAILED,
+      '플랫폼 재시작으로 중단되었습니다. 고치던 내용은 저장소에 남아 있으니 「이어서 진행해 줘」라고 보내면 같은 세션으로 계속합니다.',
+    ]);
+    expect(h.store.find(waiting.id)!.lastError).toBe('플랫폼 재시작으로 시작하지 못했습니다. 다시 보내 주세요.');
+    expect(h.store.find(stale.id)!.state).toBe(ABORTED);
+  });
+});
+
+describe('플랫폼 관리: 현황·저장소 상태·푸시', () => {
+  test('현황: 대화 목록·모델·실행 중인 요청', async () => {
+    const h = harness();
+    h.agent.running.set('sid-2', { model: 'opus', effort: 'high', stage: 'FIX', startedAt: 99 });
+    const run = held();
+    h.agent.script.push(result('끝'), run.step);
+    const first = h.service.submit('첫 요청', null, null);
+    await h.service.idle();
+    const live = h.service.submit('둘째 대화', null, null);
+    await run.started;
+    const ov = h.service.overview(30);
+    expect(ov).toMatchObject({ enabled: true, runningId: live.id, runningThread: live.id, models: ['fable', 'opus', 'sonnet', 'haiku'], defaultModel: 'sonnet', repo: h.repo, limited: false, limitUntil: null });
+    expect((ov.threads as { id: number; title: string; state: string; turns: number }[]).map((r) => [r.id, r.title, r.state, r.turns])).toEqual([
+      [live.id, '둘째 대화', RUNNING, 1],
+      [first.id, '첫 요청', DONE, 1],
+    ]);
+    expect(h.service.thread(live.id, 0)!.running).toEqual({ model: 'opus', effort: 'high', startedAt: 99 });
+    run.finish(result('끝'));
+    await h.service.idle();
+  });
+
+  test('저장소 상태와 푸시(강제 없음): 올릴 커밋이 없으면 알리고, 요청 처리 중에는 올리지 않는다', async () => {
+    const h = harness();
+    // upstream 없는 새 브랜치: 푸시하면 -u 로 연결된다
+    let st = await h.service.status();
+    expect(st).toMatchObject({ enabled: true, branch: 'main', upstream: null, ahead: 0, dirty: 0, busy: false });
+    expect(st.head).toEndWith(' init');
+    expect(await h.service.push()).toEqual({ ok: true, result: 'main 브랜치를 origin 에 올렸습니다.' });
+    expect(await h.service.push()).toEqual({ ok: false, result: '올릴 커밋이 없습니다.' });
+
+    writeFileSync(join(h.repo, 'a.txt'), 'a');
+    git(h.repo, 'add', 'a.txt');
+    git(h.repo, 'commit', '-q', '-m', '두 번째');
+    writeFileSync(join(h.repo, 'dirty.txt'), 'x');
+    st = await h.service.status(); // 푸시한 뒤에는 기억해 둔 상태를 버린다
+    expect(st).toMatchObject({ branch: 'main', upstream: 'origin/main', ahead: 1, dirty: 1, files: ['dirty.txt'] });
+    expect((st.unpushed as string[])[0]).toEndWith(' 두 번째');
+    expect(await h.service.push()).toEqual({ ok: true, result: 'main 브랜치를 origin 에 올렸습니다 (커밋 1건).' });
+
+    const run = held();
+    h.agent.script.push(run.step);
+    h.service.submit('작업', null, null);
+    expect(await h.service.push()).toEqual({ ok: false, result: '요청을 처리하는 중입니다. 끝난 뒤 올리세요.' });
+    await run.started;
+    run.finish(result('끝'));
+    await h.service.idle();
+
+    git(h.repo, 'checkout', '-q', '--detach');
+    expect(await h.service.push()).toEqual({ ok: false, result: '브랜치에 있지 않습니다(detached HEAD). 터미널에서 확인하세요.' });
+  });
+
+  test('git 의 실패는 종료 코드와 오류 글로 돌려준다', async () => {
+    const r = await runGit(tmp(), 20_000, ['status']);
+    expect(r.exit).not.toBe(0);
+    expect(r.err.toLowerCase()).toContain('not a git repository');
+  });
+});
+
+describe('플랫폼 관리 화면 API', () => {
+  test('현황·접수·대화·중단·푸시(Java 와 같은 응답)', async () => {
+    const h = harness();
+    const config = loadConfig({}, new Map(), tmpdir());
+    const handler = createHandler(config, { routes: [maintainRoutes(h.service)] });
+    const BASE = `http://127.0.0.1:${config.port}`;
+    const call = async (method: string, path: string, form?: Record<string, string>) => {
+      const init: RequestInit = { method };
+      if (form !== undefined) {
+        init.body = new URLSearchParams(form).toString();
+        init.headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
+      }
+      const res = await handler(new Request(BASE + path, init));
+      return { status: res.status, body: (res.status === 404 ? null : await res.json()) as any };
+    };
+    h.agent.script.push(result('끝'));
+    expect((await call('POST', '/api/maintain', { question: '고쳐 줘', model: 'haiku' })).body).toEqual({ ok: true, id: 1, threadId: 1 });
+    await h.service.idle();
+    expect((await call('POST', '/api/maintain', { question: ' ' })).body).toEqual({ ok: false, result: '요청을 입력하세요.' });
+    expect((await call('POST', '/api/maintain', {})).status).toBe(400);
+    expect((await call('GET', '/api/maintain?limit=5')).body).toMatchObject({ enabled: true, runningId: null, threads: [{ id: 1, title: '고쳐 줘', state: DONE }] });
+    expect((await call('GET', '/api/maintain/threads/1?afterId=0')).body.turns[0]).toMatchObject({ id: 1, answerMd: '끝', model: 'haiku', active: false });
+    expect((await call('GET', '/api/maintain/threads/9')).status).toBe(404);
+    expect((await call('POST', '/api/maintain/1/abort')).body).toEqual({ ok: true, result: '이미 끝난 요청입니다 (DONE).' });
+    expect((await call('GET', '/api/maintain/status')).body).toMatchObject({ enabled: true, branch: 'main' });
+    expect((await call('POST', '/api/maintain/push')).body).toEqual({ ok: true, result: 'main 브랜치를 origin 에 올렸습니다.' });
+  });
+});
