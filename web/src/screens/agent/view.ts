@@ -224,7 +224,7 @@ export function stepOfLabel(label: string): string | null {
 
 /**
  * 단계별로 쓴 모델. 뒤이어 「→ 'opus' 로 대체 실행」 경고가 오면 그 단계의 모델을 대체 모델로 바꾼다.
- * 돌려주는 순서는 단계를 처음 본 순서다(마지막 것이 「마지막으로 돌린 단계」).
+ * 돌려주는 순서는 단계를 마지막으로 돌린 순서다(마지막 것이 「마지막으로 돌린 단계」 — 피드백으로 수정을 다시 돌리면 수정이 뒤로).
  */
 export function stepModels(events: readonly Pick<IssueEventView, 'kind' | 'message'>[]): Map<string, StepModel> {
   const out = new Map<string, StepModel>();
@@ -238,7 +238,9 @@ export function stepModels(events: readonly Pick<IssueEventView, 'kind' | 'messa
         continue;
       }
       lastStep = k;
-      out.set(k, { model: m[2] ?? '', effort: m[3] ?? '', runs: (out.get(k)?.runs ?? 0) + 1 });
+      const runs = (out.get(k)?.runs ?? 0) + 1;
+      out.delete(k); // 다시 돌린 단계를 맨 뒤로(Map 은 처음 넣은 자리를 지킨다)
+      out.set(k, { model: m[2] ?? '', effort: m[3] ?? '', runs });
     } else if (e.kind === 'ERROR' && lastStep !== null) {
       const f = /→\s*'([a-z0-9.-]+)'\s*로 대체 실행/.exec(msg);
       const cur = out.get(lastStep);
@@ -276,7 +278,8 @@ export function stepsView(s: Pick<IssueSessionView, 'state'>, events: readonly P
   stateEv.forEach((x, i) => {
     const next = stateEv[i + 1];
     const end = next !== undefined ? next.t : !terminal && s.state !== 'DONE' ? now : x.t;
-    spent.set(x.st, (spent.get(x.st) ?? 0) + (end - x.t));
+    // 지금 시각이 막 온 상태 이벤트보다 앞설 수 있다(몇 초마다 고치는 시계·서버와 브라우저의 시계 차) — 빼지 않게 0 아래로 내리지 않는다
+    spent.set(x.st, (spent.get(x.st) ?? 0) + Math.max(0, end - x.t));
   });
   let failAt: string | null = null;
   if (terminal) {

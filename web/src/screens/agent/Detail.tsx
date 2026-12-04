@@ -300,7 +300,8 @@ function Hero({ s, events, onWorkspace }: { readonly s: IssueSessionView; readon
 /** 합계 칸(진행 중이면 5초마다 걸린 시간을 다시 센다) */
 function Stats({ s, events }: { readonly s: IssueSessionView; readonly events: readonly IssueEventView[] }) {
   const now = useNow(5000, isActive(s.state));
-  const t = statsOf(s, events, now);
+  // 시계는 5초마다만 고친다 — 그 사이 이벤트가 오면 지금 시각으로 센다
+  const t = useMemo(() => statsOf(s, events, Math.max(now, Date.now())), [s, events, now]);
   return (
     <div className="stats" id="dStats">
       <Stat label="경과" value={t.elapsed} />
@@ -317,7 +318,8 @@ function Stats({ s, events }: { readonly s: IssueSessionView; readonly events: r
 
 function Flow({ s, events, running }: { readonly s: IssueSessionView; readonly events: readonly IssueEventView[]; readonly running: RunningInfo | null }) {
   const now = useNow(5000, isActive(s.state));
-  const v = useMemo(() => stepsView(s, events, now), [s, events, now]);
+  // 시계는 5초마다만 고친다 — 상태 이벤트가 막 왔으면 그 시각이 시계보다 늦어 새 단계의 시간이 비거나 줄어 보이므로 지금 시각으로 센다
+  const v = useMemo(() => stepsView(s, events, Math.max(now, Date.now())), [s, events, now]);
   return (
     <section className="flow">
       <div className="steps" id="steps">

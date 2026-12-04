@@ -231,6 +231,28 @@ describe('진행 단계', () => {
     expect(m.get('FIXING')).toEqual({ model: 'opus', effort: 'max', runs: 2 });
     expect(m.get('VERIFYING')?.model).toBe('haiku');
     expect(stepsView({ state: 'REVIEW_WAIT' }, events, T0).steps[2]?.title).toBe('opus / max · 2회 실행');
+    // 순서는 마지막으로 돌린 순서: 피드백으로 수정을 다시 돌렸으면 수정이 맨 뒤
+    expect([...m.keys()]).toEqual(['ANALYZING', 'VERIFYING', 'FIXING']);
+  });
+
+  test('대기 중 아바타는 마지막으로 돌린 단계의 모델(앞서 돌린 다른 단계가 아니라)', () => {
+    const events = [
+      ev(1, 'CLAUDE', '▶ 분석 시작 (opus/high)'),
+      ev(2, 'CLAUDE', '▶ 코드 수정 시작 (sonnet/high)'),
+      ev(3, 'CLAUDE', '▶ 독립 리뷰 시작 (haiku/low)'),
+      ev(4, 'CLAUDE', '▶ 코드 수정 시작 (sonnet/high, 세션 이어서)'), // 피드백 → 수정이 상한을 넘겨 리뷰 확인으로
+    ];
+    expect(riderView({ state: 'REVIEW_WAIT' }, null, events, T0)?.model).toBe('sonnet');
+  });
+
+  test('시계가 막 온 상태 이벤트보다 앞서도 머문 시간이 줄거나 음수가 되지 않는다', () => {
+    const st = (id: number, s: string, at: number) => ev(id, 'STATE', `→ ${s}`, { detail: s, createdAt: iso(at) });
+    // 수정 1회차 60초 → 확인 대기 → 수정 2회차가 T0+200s 에 시작, 시계는 아직 T0+197s
+    const events = [st(1, 'FIXING', T0), st(2, 'REVIEW_WAIT', T0 + 60_000), st(3, 'FIXING', T0 + 200_000)];
+    const v = stepsView({ state: 'FIXING' }, events, T0 + 197_000);
+    expect(v.steps[2]?.du).toBe('1m 00s');
+    // 처음 들어간 단계면 비어 있다(음수를 그리지 않는다)
+    expect(stepsView({ state: 'ANALYZING' }, [st(1, 'ANALYZING', T0 + 5_000)], T0).steps[0]?.du).toBe('');
   });
 
   test('아바타: 실행 중이면 그 단계에서 다음 쪽으로(최대 85%), 대기면 마지막 모델로 서 있고, 끝나면 없다', () => {
