@@ -525,6 +525,21 @@ describe('되돌리기', () => {
     );
   });
 
+  test('폴더를 바꿔 지점을 지우는 동안에는 그 일을 알린다(되돌리는 중이라고 하지 않는다)', async () => {
+    h = workspaceHarness();
+    const w = await h.register('paper');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    h.checkpoints.drop = async () => {
+      await gate;
+    };
+    const saving = h.service.save(w.id, { name: 'paper', path: h.folder('moved') });
+    expect(() => h.service.submit(w.id, '다음', null, null)).toThrow('이 작업 공간의 되돌리기 지점을 지우는 중입니다. 끝난 뒤 보내 주세요.');
+    await expect(h.service.delete(w.id)).rejects.toThrow('되돌리기 지점을 지우는 중입니다. 끝난 뒤 지우세요.');
+    release();
+    expect((await saving).path).toBe(h.folder('moved'));
+  });
+
   test('세션에 닿지 못한 차례가 사이에 끼어도 되돌렸다는 참고를 붙인다', async () => {
     h = workspaceHarness();
     const w = await h.register('paper');
@@ -568,8 +583,8 @@ describe('되돌리기', () => {
     };
     const reverting = h.service.revert(t.id);
     expect(() => h.service.submit(w.id, '다음', null, null)).toThrow('이 작업 공간의 파일을 되돌리는 중입니다. 끝난 뒤 보내 주세요.');
-    await expect(h.service.revert(t.id)).rejects.toThrow('이 작업 공간에서 요청을 처리하는 중입니다. 끝난 뒤 되돌리세요.');
-    await expect(h.service.delete(w.id)).rejects.toThrow('되돌리는 중입니다. 끝난 뒤 지우세요.');
+    await expect(h.service.revert(t.id)).rejects.toThrow('이 작업 공간의 파일을 되돌리는 중입니다. 끝난 뒤 되돌리세요.');
+    await expect(h.service.delete(w.id)).rejects.toThrow('파일을 되돌리는 중입니다. 끝난 뒤 지우세요.');
     release();
     expect(await reverting).toBe('파일 1개를 요청 전 상태로 되돌렸습니다.');
 

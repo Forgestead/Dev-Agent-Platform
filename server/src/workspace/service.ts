@@ -64,6 +64,10 @@ export const READ_TOOLS: readonly string[] = ['Read', 'Grep', 'Glob', 'LS'];
 /** 요청 길이 상한. 리서치 결과를 붙여 넘기는 경우가 있어 넉넉히 둔다. */
 export const MAX_QUESTION = 24_000;
 export const MAX_WORKSPACES = 50;
+
+/** 작업 공간의 파일 작업(그동안 같은 작업 공간의 다른 일을 받지 않는다) — 안내 글에 「… 중입니다」로 들어간다. */
+const REVERTING = '파일을 되돌리는';
+const DROPPING = '되돌리기 지점을 지우는';
 const MESSENGER_ANSWER_CHARS = 1800;
 
 const USAGE = `사용법
@@ -171,7 +175,7 @@ function messageOf(e: unknown): string {
  * - 이벤트: 이슈 이벤트 버스를 쓰되 세션 id 공간을 30억 띄운다(`EVENT_BASE`).
  *
  * 겹침: DB 연산은 동기라 `await` 없는 구간은 끼어들 수 없다. 접수(`submit`)는 동기다. 비동기 구간 — 실행, 되돌리기(`revert`),
- * 폴더를 바꾼 저장의 지점 지우기 — 에서 같은 작업 공간의 일이 겹치지 않게 「되돌리는 중」을 따로 기억한다.
+ * 폴더를 바꾼 저장·해제의 지점 지우기 — 에서 같은 작업 공간의 일이 겹치지 않게 「파일 작업 중」을 따로 기억한다.
  */
 export class WorkspaceService {
   readonly #d: WorkspaceServiceDeps;
@@ -189,8 +193,11 @@ export class WorkspaceService {
   readonly #checkpointed = new Set<number>();
   /** 확인 필요 알림을 이미 남긴 차례. */
   readonly #askNotified = new Set<number>();
-  /** 되돌리기·지점 지우기가 도는 작업 공간. 그동안 새 요청·다른 되돌리기·폴더 변경을 받지 않는다. */
-  readonly #reverting = new Set<number>();
+  /**
+   * 되돌리기·지점 지우기가 도는 작업 공간 → 하는 일(안내 글에 넣는다: 「파일을 되돌리는」·「되돌리기 지점을 지우는」).
+   * 그동안 새 요청·다른 되돌리기·폴더 변경·해제를 받지 않는다.
+   */
+  readonly #fileWork = new Map<number, string>();
 
   constructor(deps: WorkspaceServiceDeps) {
     this.#d = deps;
@@ -375,8 +382,9 @@ export class WorkspaceService {
       if (w === null) {
         throw new InputError(`작업 공간을 찾을 수 없습니다: #${id}`);
       }
-      if (this.#reverting.has(id)) {
-        throw new InputError('되돌리는 중입니다. 끝난 뒤 바꾸세요.');
+      const busy = this.#fileWork.get(id);
+      if (busy !== undefined) {
+        throw new InputError(`${busy} 중입니다. 끝난 뒤 바꾸세요.`);
       }
     }
     // 고른 MCP 서버·스킬: 지금 등록돼 있는 이름만 남긴다. 목록이 아직 없으면(그 기능을 옮기기 전) 기존 선택을 **그대로** 둔다 —
@@ -413,11 +421,11 @@ export class WorkspaceService {
     const moved = !samePath(w.path, real);
     const saved = store.updateWorkspace(w.id, values)!;
     if (moved) {
-      this.#reverting.add(w.id);
+      this.#fileWork.set(w.id, DROPPING);
       try {
         await checkpoints.drop(w.id);
       } finally {
-        this.#reverting.delete(w.id);
+        this.#fileWork.delete(w.id);
       }
       log.info(`작업 공간 #${w.id} 폴더 변경 → 되돌리기 지점 삭제 (${saved.path})`);
     }
@@ -435,18 +443,19 @@ export class WorkspaceService {
     if (store.findActiveIn(id).length > 0) {
       throw new InputError('요청을 처리하는 중입니다. 끝난 뒤(또는 중단한 뒤) 지우세요.');
     }
-    if (this.#reverting.has(id)) {
-      throw new InputError('되돌리는 중입니다. 끝난 뒤 지우세요.');
+    const busy = this.#fileWork.get(id);
+    if (busy !== undefined) {
+      throw new InputError(`${busy} 중입니다. 끝난 뒤 지우세요.`);
     }
     // 대화 기록을 지운다고 안내하므로 활동 로그(요청·도구 상세·답변이 들어 있다)도 함께 지운다
     for (const turnId of store.deleteWorkspace(id)) {
       events.clear(eventId(turnId));
     }
-    this.#reverting.add(id);
+    this.#fileWork.set(id, DROPPING);
     try {
       await checkpoints.drop(id); // 되돌리기 지점(파일 사본)도 남기지 않는다
     } finally {
-      this.#reverting.delete(id);
+      this.#fileWork.delete(id);
     }
     log.info(`작업 공간 등록 해제 #${id} ${w.name}`);
     return `「${w.name}」 등록을 해제했습니다. 폴더와 파일은 그대로 있습니다.`;
@@ -479,8 +488,9 @@ export class WorkspaceService {
     if (store.findActiveIn(workspaceId).length > 0) {
       throw new InputError('이 작업 공간에서 앞선 요청을 처리하는 중입니다. 끝난 뒤(또는 중단한 뒤) 보내 주세요.');
     }
-    if (this.#reverting.has(workspaceId)) {
-      throw new InputError('이 작업 공간의 파일을 되돌리는 중입니다. 끝난 뒤 보내 주세요.');
+    const fileWork = this.#fileWork.get(workspaceId);
+    if (fileWork !== undefined) {
+      throw new InputError(`이 작업 공간의 ${fileWork} 중입니다. 끝난 뒤 보내 주세요.`);
     }
     if (usage.isLimited()) {
       throw new InputError(`Claude 사용량 한도에 걸려 있습니다. 리셋(${usage.limitUntilText() ?? '시각 모름'}) 뒤에 보내 주세요.`);
@@ -930,16 +940,20 @@ export class WorkspaceService {
     if (t === null) {
       throw new InputError(`요청을 찾을 수 없습니다: #${turnId}`);
     }
-    if (store.findActiveIn(t.workspaceId).length > 0 || this.#reverting.has(t.workspaceId)) {
+    if (store.findActiveIn(t.workspaceId).length > 0) {
       throw new InputError('이 작업 공간에서 요청을 처리하는 중입니다. 끝난 뒤 되돌리세요.');
     }
+    const busy = this.#fileWork.get(t.workspaceId);
+    if (busy !== undefined) {
+      throw new InputError(`이 작업 공간의 ${busy} 중입니다. 끝난 뒤 되돌리세요.`);
+    }
     const root = this.root(t.workspaceId);
-    this.#reverting.add(t.workspaceId);
+    this.#fileWork.set(t.workspaceId, REVERTING);
     let r: { restored: string[]; skipped: string[] };
     try {
       r = await checkpoints.revert(t.workspaceId, turnId, root);
     } finally {
-      this.#reverting.delete(t.workspaceId);
+      this.#fileWork.delete(t.workspaceId);
     }
     if (r.restored.length > 0) {
       store.markReverted(turnId);
