@@ -16,6 +16,7 @@ import { mcpRoutes } from '../http/mcp-routes.ts';
 import { notificationRoutes } from '../http/notification-routes.ts';
 import { messengerRoutes } from '../http/messenger-routes.ts';
 import { platformRoutes } from '../http/platform-routes.ts';
+import { usageRoutes } from '../http/usage-routes.ts';
 import { researchRoutes } from '../http/research-routes.ts';
 import { routineRoutes } from '../http/routine-routes.ts';
 import { skillRoutes } from '../http/skill-routes.ts';
@@ -54,6 +55,7 @@ import { SkillStore } from '../skill/skill-store.ts';
 import { appliesTo } from '../skill/skill.ts';
 import type { StatusSources } from '../system/status.ts';
 import { UsageLog } from '../usage/usage-log.ts';
+import { UsageService } from '../usage/usage-service.ts';
 import { WorkspaceApprovals } from '../workspace/approvals.ts';
 import { WorkspaceCheckpoints } from '../workspace/checkpoints.ts';
 import { WorkspaceService } from '../workspace/service.ts';
@@ -78,6 +80,8 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
   const db = database.db;
   const settings = new Settings(db);
   const usage = new UsageLog(db);
+  // 사용량 화면(/api/usage): 집계·구독 사용률·한도 용량 학습. 한도에 걸리면 용량을 배우므로 첫 실행 전에 만든다
+  const usageService = new UsageService({ config: config.usage, log: usage, settings });
   const notifications = new Notifications(db);
   // 메신저: 어댑터를 고르는 곳은 여기뿐이다(PLATFORM_MESSENGER). 기능 코드는 메신저 서비스와 채널만 안다
   const messengerPort: MessengerPort = config.platform.messenger === 'telegram' ? new TelegramMessenger(config.telegram) : NO_MESSENGER_PORT;
@@ -203,6 +207,7 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
       skillRoutes(skills),
       mcpRoutes(mcp),
       notificationRoutes(notifications),
+      usageRoutes(usageService),
       // 연동 카드: 메신저는 옮기기 전이라 「메신저 없음」
       platformRoutes({ messenger, agent, models: () => agentConfig.models() }),
       messengerRoutes(messenger),
