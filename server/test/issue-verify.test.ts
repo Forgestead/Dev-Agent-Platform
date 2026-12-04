@@ -18,7 +18,8 @@ beforeEach(() => {
   wt = realpathSync(mkdtempSync(join(tmpdir(), 'dev-agent-verify-')));
 });
 afterEach(() => {
-  rmSync(wt, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  // Windows 에서는 죽인 명령(프로세스 트리)이 폴더를 놓기까지 몇 초 걸린다(CI 실측: 2초 재시도로는 EBUSY) — 10초까지 기다린다
+  rmSync(wt, { recursive: true, force: true, maxRetries: 50, retryDelay: 200 });
 });
 
 function svc(commands: string, verify: Partial<VerifyConfig> = {}, options: VerifyServiceOptions = {}): VerifyService {
