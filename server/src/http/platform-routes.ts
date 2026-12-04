@@ -5,7 +5,7 @@ import type { PortHealth, TestResult } from '../platform/port-health.ts';
 import type { AgentModels } from '../setting/agent-settings.ts';
 import { Params } from './params.ts';
 
-/** 연동 카드가 보는 메신저 쪽(메신저를 옮기면 메신저 서비스가 맡는다). */
+/** 연동 카드가 보는 메신저 쪽(조립에서는 `MessengerService`). */
 export interface MessengerStatus {
   readonly provider: string;
   health(): PortHealth;
@@ -13,7 +13,7 @@ export interface MessengerStatus {
   selfTest(text: string): Promise<TestResult>;
 }
 
-/** 메신저 없음(기본 — Java `NoMessengerAdapter` 와 같은 글). 메신저를 옮기기 전에는 늘 이것이다. */
+/** 메신저 없음(Java `NoMessengerAdapter` 와 같은 글) — 시험용. 조립은 `MessengerService` 를 넘긴다. */
 export const NO_MESSENGER_STATUS: MessengerStatus = {
   provider: 'none',
   health: () => ({

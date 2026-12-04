@@ -27,7 +27,7 @@ export interface WaitTarget {
 }
 
 /**
- * 메신저의 자기 대화. 메신저 쪽을 옮길 때 구현한다(알림 유형 켜기·끄기, 연결, 버튼 등록은 그쪽 일이다).
+ * 메신저의 자기 대화. 조립이 `command/channels.ts` 의 `issueChannel` 을 끼운다(알림 유형 켜기·끄기, 연결, 버튼 등록은 그쪽 일이다).
  */
 export interface SelfChannel {
   /** 이슈 알림을 메신저로 보내는가(사용자가 끄면 false). */
