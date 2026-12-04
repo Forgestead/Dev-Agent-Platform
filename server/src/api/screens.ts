@@ -26,7 +26,7 @@ export const SCREENS: readonly Screen[] = [
   { id: 'research', path: '/research', page: '/research.html', legacy: true, label: '리서치', key: '3' },
   { id: 'workspace', path: '/workspace', page: '/workspace.html', legacy: true, label: '작업 공간', key: '4' },
   { id: 'messenger', path: '/messenger', page: '/messenger.html', legacy: false, label: '메신저', key: '5' },
-  { id: 'platform', path: '/platform', page: '/platform.html', legacy: true, label: '플랫폼', key: '6' },
+  { id: 'platform', path: '/platform', page: '/platform.html', legacy: false, label: '플랫폼', key: '6' },
 ];
 
 /** 첫 화면 */
