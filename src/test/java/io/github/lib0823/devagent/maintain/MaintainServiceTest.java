@@ -74,4 +74,12 @@ class MaintainServiceTest {
         assertTrue(sys.contains("재시작 적용"));
         assertTrue(sys.contains(".env 는 읽지도"));
     }
+
+    /** 작업 공간 API 는 이 세션에서 막혀 있으므로(MAINTAIN_DENIED_APIS) 안내하지 않고, 작업 중인지는 system/status 로 보게 한다. */
+    @Test
+    void systemPromptChecksBusyThroughSystemStatusNotWorkspaceApi() {
+        String sys = MaintainPrompts.system(Path.of("repo"), 8777);
+        assertFalse(sys.contains("/api/workspaces"), sys);
+        assertTrue(sys.contains("`/api/system/status` 의 `busy`"));
+    }
 }

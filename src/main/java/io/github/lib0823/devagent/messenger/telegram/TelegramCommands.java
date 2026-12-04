@@ -38,6 +38,8 @@ final class TelegramCommands {
             new Command("list", "최근 이슈 세션 10건", "", Kind.SIMPLE, "이슈 목록"),
             new Command("issue", "이슈 하나 시작 (owner/repo#n 또는 URL)", " <owner/repo#n · URL>", Kind.ARGS, "이슈"),
             new Command("ask", "리서치 질문 접수 (프로젝트: 질문)", " <프로젝트>: <질문>", Kind.ARGS, "질문"),
+            new Command("work", "작업 공간 요청·상태·허용/거부·중단", " [작업 공간: 요청 | 상태 | 허용 | 거부 <이유> | 중단]", Kind.ARGS, "작업"),
+            new Command("work_new", "작업 공간에 새 대화로 요청", " <작업 공간>: <요청>", Kind.ARGS, "새작업"),
             new Command("go", "확인 대기 진행(승인)", " [repo#n]", Kind.REPLY, "진행"),
             new Command("diff", "확인 대기 변경 내용 보기", " [repo#n]", Kind.REPLY, "diff"),
             new Command("verify", "리뷰 대기에서 검증만 다시", " [repo#n]", Kind.REPLY, "검증"),

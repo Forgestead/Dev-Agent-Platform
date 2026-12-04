@@ -72,6 +72,24 @@ class SkillServiceTest {
         assertEquals("", new SkillService(mock(AgentSkillMapper.class), issueProps, mock(SettingService.class)).promptNote("fix"));
     }
 
+    /** 작업 공간에서 이름으로 고른 스킬도 꺼 두면 싣지 않는다(꺼짐은 단계 적용과 같은 규칙). */
+    @Test
+    void pickedSkillsRespectTheEnabledSwitch(@TempDir Path tmp) {
+        AgentSkillMapper mapper = mock(AgentSkillMapper.class);
+        IssueProperties issueProps = mock(IssueProperties.class);
+        when(issueProps.workDir()).thenReturn(tmp.toString());
+        AgentSkill on = skill("commit-convention", "커밋할 때", "지침", "fix");
+        AgentSkill off = skill("paper-style", "논문 쓸 때", "지침", "fix");
+        off.setEnabled(false);
+        when(mapper.findAll()).thenReturn(List.of(on, off));
+        SkillService svc = new SkillService(mapper, issueProps, mock(SettingService.class));
+        svc.init();
+
+        String note = svc.promptNote("workspace", List.of("commit-convention", "paper-style"));
+        assertTrue(note.contains("스킬: commit-convention"), note);
+        assertFalse(note.contains("paper-style"), note);
+    }
+
     @Test
     void defaultSkillsAreValidShortAndStageScoped() {
         List<AgentSkill> defaults = DefaultSkills.all();

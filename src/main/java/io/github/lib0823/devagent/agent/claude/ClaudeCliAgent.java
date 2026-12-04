@@ -84,6 +84,7 @@ public class ClaudeCliAgent implements CodingAgent {
     static final String FALLBACK_MODEL = "opus";
     /** 플랫폼 관리 세션의 사용량 구분값(Overrides.source) 겸 스킬 단계 키. */
     static final String MAINTAIN_SOURCE = "maintain";
+    static final String WORKSPACE_SOURCE = "workspace";
 
     /** 해당 Claude 세션이 지금 실행 중이면 그 실행 정보, 아니면 null. */
     @Override
@@ -201,12 +202,15 @@ public class ClaudeCliAgent implements CodingAgent {
      * 부분 문자열 비교라 `//`·`/./`·문자열 조합으로 우회할 수 있다 — 실질적 차단은 요청 토큰(OI-22 ②) 몫.
      * mcp-servers·agent-*·issues-projects 는 다음 세션의 도구·모델·대상 범위를 넓히는 설정 API 라 막는다(T-024, OI-33).
      * issues-start 는 대상을 자동으로 넓히며 처리를 시작하고, issues-list 는 비공개 저장소의 이슈를 읽는다(T-032, 2.4.0).
+     * 작업 공간(2.8.0): 실행 전 확인의 허용/거부·요청 접수·되돌리기와 등록·권한 변경(확인 후 → 바로 실행, MCP 추가)은 사람이 할 일이다
+     * (Origin 을 붙여 화면인 척할 수 있으므로 여기서도 막는다). 조회까지 통째로 막는다 — 작업 중인지는 {@code api/system/status} 의 busy 로 본다.
      */
     private static final List<String> MAINTAIN_DENIED_APIS = List.of(
             "api/maintain", "api/system/restart", "api/system/shutdown", "api/system/import",
             "api/issues-reply", "api/issues-create", "api/issues-command",
             "api/mcp-servers", "api/agent-subagents", "api/agent-teams", "api/agent-models", "api/issues-projects",
-            "api/issues-repos", "api/issues-start", "api/issues-list");
+            "api/issues-repos", "api/issues-start", "api/issues-list",
+            "api/workspaces");
     /**
      * 내용을 화면에 찍는 명령 — .env 를 인자로 받으면 막는다. Read(…/.env) 금지도 Claude Code 가 인식하는 파일 명령에 적용되지만
      * 명시적으로 한 번 더 둔다. 파일명을 적지 않는 `grep -r`, 따옴표(`".env"`), glob(`.env*`)은 걸리지 않는다.
@@ -260,6 +264,11 @@ public class ClaudeCliAgent implements CodingAgent {
         boolean fixStage = stage == Stage.FIX;
         // 플랫폼 관리 세션(자기 저장소 유지보수): 대상 프로젝트용 사용자 정의 MCP 안내를 싣지 않고, 푸시는 화면 버튼의 몫이라 막는다
         boolean maintain = ov != null && MAINTAIN_SOURCE.equals(ov.source());
+        // 작업 공간 세션(사용자가 등록한 임의 폴더): 스킬 단계 키가 workspace, MCP 는 작업 공간에서 고른 서버만, 권한 방식은 작업 공간 설정
+        boolean workspace = ov != null && WORKSPACE_SOURCE.equals(ov.source());
+        Access access = ov == null ? null : ov.access();
+        Permission perm = access == null ? null : access.permission();
+        boolean ask = perm == Permission.ASK && access.askConfig() != null && access.askTool() != null;
         List<String> cmd = new ArrayList<>();
         cmd.add(claude.command());              // claude.exe 직접 실행 (한글 인자 안전)
         cmd.add("-p");
@@ -269,10 +278,17 @@ public class ClaudeCliAgent implements CodingAgent {
         cmd.add("--strict-mcp-config");
         cmd.add("--disable-slash-commands");
         boolean teams = settings.getAgentTeams();   // 금지 목록과 자식 env 플래그가 같은 값을 쓰도록 한 번만 읽는다
-        cmd.add("--disallowedTools");
+        cmd.add("--disallowedTools");               // 금지가 허용·권한 방식보다 우선한다(묻지 않고 실행이어도 적용)
         cmd.addAll(disallowedTools(stage, maintain, settings.getAgentSubagents(), teams));
+        // 권한 방식: 기본은 허용 목록 + 편집 자동 승인. 작업 공간은 사용자가 고른다 —
+        //  BYPASS: 묻지 않고 전부 실행(위의 금지 도구는 그대로 적용)
+        //  ASK   : 허용 목록(읽기류) 밖의 도구는 실행 전에 확인 도구(MCP)를 불러 사용자 답을 기다린다
         cmd.add("--permission-mode");
-        cmd.add("acceptEdits");
+        cmd.add(permissionMode(perm, ask));
+        if (ask) {
+            cmd.add("--permission-prompt-tool");
+            cmd.add(access.askTool());
+        }
         if (resume) {
             cmd.add("--resume");
             cmd.add(sessionId);
@@ -304,22 +320,29 @@ public class ClaudeCliAgent implements CodingAgent {
             cmd.add("--max-turns");
             cmd.add(String.valueOf(maxTurns));
         }
-        boolean withMcp = mcp.agentEnabled() && !maintain;
-        List<String> tools = new ArrayList<>(allowedTools == null ? List.of() : allowedTools);
-        Path mcpConfig = withMcp ? mcp.configPath() : null;
-        if (mcpConfig != null) {
-            cmd.add("--mcp-config");                  // 사용자 정의 MCP 서버
-            cmd.add(mcpConfig.toString());
-            tools.addAll(mcp.tools());
+        // 사용자 정의 MCP: 기본은 설정(mcp.agent-enabled)대로 전부, 작업 공간은 고른 서버만, 플랫폼 관리는 싣지 않는다
+        McpConfigService.Selection mcpSel = maintain ? null : mcp.forSession(access == null ? null : access.mcpServers());
+        boolean withMcp = mcpSel != null;
+        List<String> tools = allowList(allowedTools, withMcp ? mcpSel.tools() : List.of(), ask);
+        if (withMcp || ask) {
+            cmd.add("--mcp-config");                  // 사용자 정의 MCP 서버 + (확인 방식) 확인 도구
+            if (withMcp) {
+                cmd.add(mcpSel.config().toString());
+            }
+            if (ask) {
+                cmd.add(access.askConfig().toString());
+            }
         }
         if (!tools.isEmpty()) {
             cmd.add("--allowedTools");
             cmd.addAll(tools);
         }
         String sys = systemAppend == null ? "" : systemAppend.strip();
-        // 플랫폼 스킬: 질의는 research, 플랫폼 관리는 maintain, 그 외는 단계(analyze/fix/verify)에 맞는 지침
+        // 플랫폼 스킬: 질의는 research, 플랫폼 관리는 maintain, 작업 공간은 workspace(+ 작업 공간에서 고른 것), 그 외는 단계(analyze/fix/verify)에 맞는 지침
         String skillNote = skills == null ? "" : skills.promptNote(
-                maintain ? MAINTAIN_SOURCE : ov != null && "research".equals(ov.source()) ? "research" : stage.name().toLowerCase(java.util.Locale.ROOT));
+                maintain ? MAINTAIN_SOURCE : workspace ? WORKSPACE_SOURCE
+                        : ov != null && "research".equals(ov.source()) ? "research" : stage.name().toLowerCase(java.util.Locale.ROOT),
+                access == null ? null : access.skills());
         if (!skillNote.isEmpty()) {
             sys = (sys.isEmpty() ? "" : sys + "\n\n") + skillNote;
         }
@@ -328,8 +351,8 @@ public class ClaudeCliAgent implements CodingAgent {
             sys = (sys.isEmpty() ? "" : sys + "\n\n") + stageNote;
         }
         if (withMcp) {
-            sys = (sys.isEmpty() ? "" : sys + "\n\n") + mcp.usageHint()
-                    + "\nMCP 도구는 원인 확인·재현·검증에만 쓰고, 조회 실패가 작업을 막지 않게 하세요.";
+            sys = (sys.isEmpty() ? "" : sys + "\n\n") + mcpSel.usageHint()
+                    + (workspace ? "" : "\nMCP 도구는 원인 확인·재현·검증에만 쓰고, 조회 실패가 작업을 막지 않게 하세요.");
         }
         // 시스템 프롬프트는 인자가 아니라 파일로 넘긴다: 인자로 넘기면 본문의 큰따옴표가 Windows 인자 파싱을 깨서
         // 뒤쪽(스킬·MCP·프리뷰 안내)이 시스템 프롬프트에서 떨어져 나간다(11-16 실측). 길이 제한(32K)도 없어진다.
@@ -344,7 +367,7 @@ public class ClaudeCliAgent implements CodingAgent {
         try {
             ProcessBuilder pb = ChildEnv.clean(new ProcessBuilder(cmd).directory(cwd.toFile()));
             if (withMcp) {
-                pb.environment().putAll(mcp.env());   // 사용자 정의 서버의 비밀값은 env 로만(설정 파일엔 ${ENV} 자리표시자)
+                pb.environment().putAll(mcpSel.env()); // 사용자 정의 서버의 비밀값은 env 로만(설정 파일엔 ${ENV} 자리표시자)
             }
             Map<String, String> env = pb.environment();
             env.put("DEV_AGENT_PORT", String.valueOf(adminPort));
@@ -357,6 +380,10 @@ public class ClaudeCliAgent implements CodingAgent {
             // Bash 도구 기본 타임아웃(2분)·상한(10분)으로는 긴 빌드·테스트(gradlew build 등)가 끊긴다
             env.put("BASH_DEFAULT_TIMEOUT_MS", "600000");
             env.put("BASH_MAX_TIMEOUT_MS", String.valueOf(Math.max(600_000L, Math.min(3_000_000L, timeoutMs - 60_000L))));
+            if (ask) {
+                env.put("MCP_TOOL_TIMEOUT", String.valueOf(timeoutMs));   // 확인 도구는 사람이 답할 때까지 응답을 미룬다 → MCP 도구 호출 상한을 실행 상한만큼
+                env.put("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "0");        // HTTP MCP 는 응답 없는 호출을 5분 뒤 끊는다 → 끔(기다림의 상한은 확인 창구가 정한다)
+            }
             if (maintain) {
                 // 플랫폼 자신을 빌드한다: 지금 이 JVM 의 JDK(javac 가 있으면)를 쓴다. JRE 로 떴으면 물려받은 JAVA_HOME 그대로
                 Path own = Path.of(System.getProperty("java.home"));
@@ -584,6 +611,26 @@ public class ClaudeCliAgent implements CodingAgent {
 
     /** 도구 호출 한 줄 요약: "Read src/main/java/.../Foo.java", "Bash gradlew test" 등. */
     /** 단계별 시스템 프롬프트 안내. 검증(VERIFY) 리뷰어는 acceptEdits 로 도니 수정 금지를 프롬프트로 못박는다. */
+    /**
+     * {@code --allowedTools} 목록: 호출자가 준 도구 + 실을 MCP 도구. 「확인 후 실행」({@code ask})이면 MCP 도구는 넣지 않는다 —
+     * 허용 목록의 도구는 확인 도구를 거치지 않고 바로 돌므로(묻지 않는 것은 읽기·검색뿐이라는 약속, DB 쓰기·클러스터 변경 같은 MCP 호출도 화면에서 묻는다).
+     */
+    static List<String> allowList(List<String> base, List<String> mcpTools, boolean ask) {
+        List<String> tools = new ArrayList<>(base == null ? List.of() : base);
+        if (!ask && mcpTools != null) {
+            tools.addAll(mcpTools);
+        }
+        return tools;
+    }
+
+    /**
+     * CLI 권한 방식. 기본(작업 공간이 아닌 세션)은 허용 목록 + 편집 자동 승인. 「묻지 않고 실행」은 전부 실행(금지 목록은 그대로),
+     * 「확인 후 실행」은 허용 목록 밖의 도구를 {@code --permission-prompt-tool} 로 묻는다(확인 도구가 없으면 기본으로).
+     */
+    static String permissionMode(Permission perm, boolean ask) {
+        return perm == Permission.BYPASS ? "bypassPermissions" : ask ? "manual" : "acceptEdits";
+    }
+
     static String stageNote(Stage stage) {
         if (stage == Stage.VERIFY) {
             return "당신은 수정 세션과 분리된 독립 리뷰어입니다. 파일을 수정하지 말고 읽기·실행·확인만 하세요.";

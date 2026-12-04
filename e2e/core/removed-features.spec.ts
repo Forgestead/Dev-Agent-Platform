@@ -19,7 +19,7 @@ const REMOVED_PATHS_T007 = [
   '/api/status',
 ] as const;
 const REMOVED_PATHS_T018 = ['/api/llm-test', '/api/mcp-ask', '/api/mcp-status'] as const;
-const EXPECTED_KINDS = ['issue', 'research', 'system'];
+const EXPECTED_KINDS = ['issue', 'research', 'workspace', 'system'];
 const EXPECTED_PORTS = ['messenger', 'agent'];
 
 // Records requests to removed paths and every failed request (network failure or status >= 400).
@@ -59,7 +59,7 @@ async function expectRemovedApis(page: Page): Promise<void> {
   expect((await page.request.get('/api/system/status')).status()).toBe(200);
   expect((await page.request.get('/api/mcp-servers')).status()).toBe(200);
 
-  // API shape: exactly three notification kinds, no knowledge port, messenger + agent ports, no chat/tool model.
+  // API shape: exactly four notification kinds (workspace since 2.8.0), no knowledge port, messenger + agent ports, no chat/tool model.
   const notify = await (await page.request.get('/api/messenger-notify')).json();
   expect(notify.kinds.map((k: { key: string }) => k.key)).toEqual(EXPECTED_KINDS);
   const platform = await (await page.request.get('/api/platform')).json();
@@ -114,9 +114,9 @@ test('TC-013 제거 대상 요소·API가 되살아나지 않고 남은 화면�
   // The command card lists neither ops queries nor room summaries.
   const commandCard = await page.locator('section.card', { has: page.getByRole('heading', { name: /메신저 명령/ }) }).innerText();
   expect(commandCard).not.toMatch(/운영|방 요약|일반 대화/);
-  // The notification card lists exactly issue / research / system rows.
+  // The notification card lists exactly issue / research / workspace / system rows.
   const rows = page.locator('#notifyKinds .nrow');
-  await expect(rows).toHaveCount(3);
+  await expect(rows).toHaveCount(EXPECTED_KINDS.length);
   const keys = await page.locator('#notifyKinds input[data-notify]').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.notify));
   expect(keys).toEqual(EXPECTED_KINDS);
   const notifyCard = await page.locator('section.card', { has: page.getByRole('heading', { name: /메신저 알림/ }) }).innerText();
