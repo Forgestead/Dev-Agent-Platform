@@ -25,7 +25,10 @@ export function SplitBody({
   const body = useRef<HTMLDivElement>(null);
   const handle = useRef<HTMLDivElement>(null);
   const key = KEYS.sidePrefix + storageKey;
-  const cur = useRef(Number(readText(key)) || def);
+  /** 사용자가 고른 폭(저장되는 값) — 창이 좁아 줄여 그려도 이 값은 그대로 두어, 창을 다시 넓히면 돌아온다 */
+  const want = useRef(Number(readText(key)) || def);
+  /** 지금 그린 폭 */
+  const cur = useRef(want.current);
 
   const max = () => {
     // 가려진 화면(display:none)은 폭이 0 이다 — 그때 줄이면 다시 보일 때 가장 좁은 폭에 머문다
@@ -36,17 +39,26 @@ export function SplitBody({
     cur.current = Math.round(Math.min(max(), Math.max(MIN, w)));
     body.current?.style.setProperty('--side-w', `${cur.current}px`);
   };
-  const save = () => writeText(key, String(cur.current));
+  /** 사용자가 고른 폭을 바꾸고 그린다 */
+  const choose = (w: number) => {
+    want.current = Math.round(Math.min(MAX, Math.max(MIN, w)));
+    apply(want.current);
+  };
+  const save = () => writeText(key, String(want.current));
 
   useLayoutEffect(() => {
-    apply(cur.current);
+    apply(want.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 처음 한 번
   }, []);
   useEffect(() => {
-    // 창이 줄면 본문이 눌리지 않게 상한을 다시 적용
-    const onResize = () => apply(cur.current);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    // 본문 폭이 바뀌면(창 크기·가려졌던 화면이 다시 보일 때) 고른 폭을 상한에 맞춰 다시 그린다
+    const el = body.current;
+    if (el === null || typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const ro = new ResizeObserver(() => apply(want.current));
+    ro.observe(el);
+    return () => ro.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 처음 한 번
   }, []);
 
@@ -61,7 +73,7 @@ export function SplitBody({
     document.body.classList.add('resizing');
     const x0 = e.clientX;
     const w0 = cur.current;
-    const move = (ev: PointerEvent) => apply(w0 + ev.clientX - x0);
+    const move = (ev: PointerEvent) => choose(w0 + ev.clientX - x0);
     const up = () => {
       h.removeEventListener('pointermove', move);
       h.removeEventListener('pointerup', up);
@@ -84,7 +96,7 @@ export function SplitBody({
         title="끌어서 폭 조절 · 더블클릭하면 기본 폭"
         onPointerDown={onPointerDown}
         onDoubleClick={() => {
-          apply(def);
+          choose(def);
           save();
         }}
       />
