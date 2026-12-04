@@ -83,6 +83,10 @@ export function systemSender(messenger: Messenger): (text: string) => void {
     if (!messenger.connected || !messenger.notifyOn(NOTICE_SYSTEM)) {
       return;
     }
-    messenger.sendToSelf(text).catch((e: unknown) => log.warn(`시스템 알림 전송 실패: ${describe(e)}`));
+    // Java AlertService 처럼 연결을 확인한 뒤 보낸다(연결이 있어야 보낼 수 있는 어댑터도 있다)
+    messenger
+      .connect()
+      .then(() => messenger.sendToSelf(text))
+      .catch((e: unknown) => log.warn(`시스템 알림 전송 실패: ${describe(e)}`));
   };
 }
