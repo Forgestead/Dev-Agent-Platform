@@ -1,0 +1,53 @@
+import { describe, expect, test } from 'bun:test';
+import { tmpdir } from 'node:os';
+
+import { loadConfig } from '../src/config/config.ts';
+import { DEFAULT_MAINTAIN_TOOLS } from '../src/config/maintain.ts';
+
+const load = (env: Record<string, string> = {}) => loadConfig(env, new Map(), tmpdir()).maintain;
+
+describe('플랫폼 관리 설정', () => {
+  test('기본값: 켜짐, 저장소는 찾아서, 2시간·300턴, 답변 4만 자, 기본 도구', () => {
+    expect(load()).toEqual({
+      enabled: true,
+      repoDir: null,
+      model: null,
+      effort: null,
+      timeoutMs: 7_200_000,
+      maxTurns: 300,
+      tools: DEFAULT_MAINTAIN_TOOLS,
+      maxAnswerChars: 40_000,
+    });
+    // 저장소 루트에서 TypeScript 백엔드를 확인하는 명령이 있다. git push 는 넣지 않는다(엔진도 금지한다)
+    expect(DEFAULT_MAINTAIN_TOOLS).toContain('Bash(bun --cwd server:*)');
+    expect(DEFAULT_MAINTAIN_TOOLS.some((t) => t.includes('push'))).toBe(false);
+  });
+
+  test('값을 읽는다. 0 은 기본값, 도구는 쉼표 목록', () => {
+    expect(
+      load({
+        MAINTAIN_ENABLED: 'false',
+        MAINTAIN_REPO_DIR: ' /src/dev-agent ',
+        MAINTAIN_MODEL: 'opus',
+        MAINTAIN_EFFORT: 'high',
+        MAINTAIN_TIMEOUT_MS: '0',
+        MAINTAIN_MAX_TURNS: '40',
+        MAINTAIN_TOOLS: 'Read, Bash(git status:*) ,',
+        MAINTAIN_MAX_ANSWER_CHARS: '1000',
+      }),
+    ).toEqual({
+      enabled: false,
+      repoDir: '/src/dev-agent',
+      model: 'opus',
+      effort: 'high',
+      timeoutMs: 7_200_000,
+      maxTurns: 40,
+      tools: ['Read', 'Bash(git status:*)'],
+      maxAnswerChars: 1000,
+    });
+  });
+
+  test('읽을 수 없는 값은 기본값을 쓴다(기동을 멈추지 않는다)', () => {
+    expect(load({ MAINTAIN_MAX_TURNS: 'many', MAINTAIN_ENABLED: 'maybe' })).toMatchObject({ maxTurns: 300, enabled: true });
+  });
+});
