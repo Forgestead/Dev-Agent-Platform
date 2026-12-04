@@ -4,9 +4,9 @@
 # (for example server/dist/dev-agent after `bun run build` in server/).
 # QA_HOME: run directory (keep it outside e2e/test-results — Playwright wipes that folder on start).
 # The DB (dev-agent.db) is wiped on every start. QA_SEED=1 then seeds issue sessions (seed/issue-sessions.ts) —
-# the task specs need them (T-041), the core specs need an empty DB (empty states), so run them apart:
-#   core:  start-app.sh            → npx playwright test core
-#   tasks: QA_SEED=1 start-app.sh  → npx playwright test tasks
+# T-033·T-041 need them, core and T-034 need an empty DB (empty states, "no targets"), so run them apart:
+#   start-app.sh            → npx playwright test core tasks/T-034
+#   QA_SEED=1 start-app.sh  → npx playwright test tasks/T-033 tasks/T-041
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 HOME_DIR=${QA_HOME:-$REPO/e2e/test-results/qa-home}
