@@ -1,7 +1,19 @@
 import type { AgentOverview } from '@api/agent.ts';
 import type { ActionResult, MessengerNotify, NotificationList, SystemStatus } from '@api/common.ts';
 import type { MaintainOverview, MaintainStatus, MaintainSubmit, MaintainThread } from '@api/maintain.ts';
-import type { PlatformInfo } from '@api/platform.ts';
+import type { PlatformInfo, TestResult } from '@api/platform.ts';
+import type {
+  AgentModels,
+  AgentModelsInfo,
+  BundleImportResult,
+  DoctorReport,
+  McpServerList,
+  ProjectList,
+  RepoListResult,
+  ResultText,
+  SetProjectsResult,
+  SkillList,
+} from '@api/settings.ts';
 import type { UsageSummary } from '@api/usage.ts';
 
 /**
@@ -20,15 +32,15 @@ export class ApiError extends Error {
   }
 }
 
-export async function getJson<T>(url: string): Promise<T> {
-  const res = await fetch(url, { cache: 'no-store' });
+export async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(url, { cache: 'no-store', signal });
   if (!res.ok) {
     throw new ApiError(res.status, `${url} — HTTP ${res.status}`);
   }
   return (await res.json()) as T;
 }
 
-type FormValue = string | number | boolean | null | undefined;
+type FormValue = string | number | boolean | null | undefined | readonly string[];
 
 /**
  * POST. 서버는 거부(400·403)도 `{ok:false, result}` JSON 으로 답하므로 JSON 이면 상태와 무관하게 그대로 돌려준다.
@@ -37,11 +49,21 @@ type FormValue = string | number | boolean | null | undefined;
 export async function postForm<T>(url: string, body: Readonly<Record<string, FormValue>> = {}): Promise<T> {
   const form = new URLSearchParams();
   for (const [k, v] of Object.entries(body)) {
-    if (v !== null && v !== undefined) {
+    if (Array.isArray(v)) {
+      v.forEach((x) => form.append(k, x)); // 같은 이름 여러 개(path=a&path=b)
+    } else if (v !== null && v !== undefined) {
       form.set(k, String(v));
     }
   }
-  const res = await fetch(url, { method: 'POST', body: form });
+  return readResult<T>(url, await fetch(url, { method: 'POST', body: form }));
+}
+
+/** POST(JSON 본문) — 구성 묶음 가져오기. */
+export async function postJson<T>(url: string, body: unknown): Promise<T> {
+  return readResult<T>(url, await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
+}
+
+async function readResult<T>(url: string, res: Response): Promise<T> {
   if (!(res.headers.get('content-type') ?? '').includes('json')) {
     throw new ApiError(res.status, `${url} — HTTP ${res.status}`);
   }
@@ -51,11 +73,36 @@ export async function postForm<T>(url: string, body: Readonly<Record<string, For
 /** 화면이 부르는 API(경로 한 곳). */
 export const api = {
   status: () => getJson<SystemStatus>('/api/system/status'),
-  restart: () => postForm<ActionResult>('/api/system/restart'),
+  restart: (force = false) => postForm<ActionResult>('/api/system/restart', { force }),
+  doctor: (refresh: boolean) => getJson<DoctorReport>(`/api/system/doctor?refresh=${refresh}`),
   notifications: () => getJson<NotificationList>('/api/notifications'),
   usage: () => getJson<UsageSummary>('/api/usage'),
   agentOverview: () => getJson<AgentOverview>('/api/agent/overview?limit=1'),
   platform: () => getJson<PlatformInfo>('/api/platform'),
+  platformTest: (port: string) => postForm<TestResult>('/api/platform/test', { port }),
+  agentModels: () => getJson<AgentModelsInfo>('/api/agent-models'),
+  saveAgentModels: (m: AgentModels) => postForm<ResultText>('/api/agent-models', { ...m }),
+  setSubagents: (on: boolean) => postForm<ResultText>('/api/agent-subagents', { on }),
+  setTeams: (on: boolean) => postForm<ResultText>('/api/agent-teams', { on }),
+  projects: {
+    list: () => getJson<ProjectList>('/api/issues-projects'),
+    add: (path: string) => postForm<ResultText>('/api/issues-projects/add', { path }),
+    remove: (path: string) => postForm<ResultText>('/api/issues-projects/remove', { path }),
+    set: (paths: readonly string[]) => postForm<SetProjectsResult>('/api/issues-projects/set', { path: paths }),
+    repos: (refresh: boolean, signal?: AbortSignal) => getJson<RepoListResult>(`/api/issues-repos${refresh ? '?refresh=true' : ''}`, signal),
+  },
+  skills: {
+    list: () => getJson<SkillList>('/api/skills'),
+    save: (s: { name: string; description: string; body: string; stages: string; enabled: boolean }) => postForm<ActionResult>('/api/skills', s),
+    defaults: () => postForm<ActionResult>('/api/skills/defaults'),
+    remove: (name: string) => postForm<ActionResult>('/api/skills/delete', { name }),
+  },
+  mcp: {
+    list: () => getJson<McpServerList>('/api/mcp-servers'),
+    save: (m: Readonly<Record<string, string | boolean>>) => postForm<ActionResult>('/api/mcp-servers', m),
+    remove: (name: string) => postForm<ActionResult>('/api/mcp-servers/delete', { name }),
+  },
+  importBundle: (json: unknown) => postJson<BundleImportResult>('/api/bundle/import', json),
   messengerNotify: () => getJson<MessengerNotify>('/api/messenger-notify'),
   setMessengerNotify: (key: string, on: boolean) => postForm<ActionResult>('/api/messenger-notify', { key, on }),
   maintain: {

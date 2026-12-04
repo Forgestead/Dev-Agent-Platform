@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client';
 
 import { Shell } from './shell/Shell.tsx';
 import { type HostApi, installHost, shell } from './shell/shell.ts';
+import { installSelectPopup } from './ui/select-popup.ts';
 
 /**
  * 화면 앱 진입점. 공통 디자인 시스템(`ui.css`·`admin.css`)은 옛 화면과 같은 파일을 그대로 묶는다 — 옛 화면을 다 옮기면 이쪽으로 옮긴다.
@@ -41,6 +42,7 @@ if (outer !== null) {
   }
 } else {
   installHost();
+  installSelectPopup();
   const root = document.getElementById('root');
   if (root !== null) {
     createRoot(root).render(

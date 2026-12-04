@@ -103,6 +103,28 @@ export const Branch = ({ size = 13 }: P) => (
   </Svg>
 );
 
+export const Check = ({ size = 15 }: P) => (
+  <Svg size={size} sw={2.5}>
+    <polyline points="20 6 9 17 4 12" />
+  </Svg>
+);
+export const Warn = ({ size = 16 }: P) => (
+  <Svg size={size}>
+    <path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
+    <path d="M12 9v4M12 17h.01" />
+  </Svg>
+);
+export const Book = ({ size = 14 }: P) => (
+  <Svg size={size}>
+    <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M4 19.5A2.5 2.5 0 0 0 6.5 22H20V2H6.5A2.5 2.5 0 0 0 4 4.5v15z" />
+  </Svg>
+);
+export const Pulse = ({ size = 14 }: P) => (
+  <Svg size={size}>
+    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+  </Svg>
+);
+
 /** 탭 아이콘(화면 id → 그림) */
 export const TAB_ICONS: Readonly<Record<string, () => ReactNode>> = {
   home: () => <Home />,
