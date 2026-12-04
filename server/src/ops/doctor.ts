@@ -11,7 +11,7 @@ import type { GitHubConfig } from '../config/github.ts';
 import type { IssueConfig } from '../config/issue.ts';
 import type { AppDatabase } from '../db/database.ts';
 import { log } from '../log.ts';
-import { cleanEnv } from '../platform/child-env.ts';
+import { capture } from '../platform/capture.ts';
 import { osName } from '../platform/os.ts';
 import type { PortHealth } from '../platform/port-health.ts';
 import { type Check, type CheckStatus, check } from './check.ts';
@@ -336,32 +336,15 @@ function gitHint(os: string): string {
 
 /**
  * 명령을 돌려 출력(표준 출력 다음 표준 오류) 첫 줄을 돌려준다. 실행 실패·시간 초과·오류 종료·빈 출력이면 null.
- * 환경은 비밀 변수를 뺀 것(`cleanEnv`). 상한은 보통 타이머로 건다(`AbortSignal.timeout` 은 Windows 에서 기다림을 풀지 않았다).
+ * 상한이 지나면 출력을 기다리지 않고 null(자손이 파이프를 붙잡고 있어도 — `platform/capture.ts`).
  */
 export async function firstLine(cmd: readonly string[], timeoutMs: number = TOOL_TIMEOUT_MS): Promise<string | null> {
-  let child: Bun.Subprocess<'ignore', 'pipe', 'pipe'>;
-  try {
-    child = Bun.spawn([...cmd], { env: cleanEnv(), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
-  } catch {
-    return null; // 실행 파일이 없다
-  }
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    child.kill('SIGKILL');
-  }, timeoutMs);
-  try {
-    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-    if (timedOut || code !== 0) {
-      return null;
-    }
-    const text = `${out}\n${err}`.trim();
-    return text === '' ? null : (text.split(/\r?\n/)[0] ?? '').trim();
-  } catch {
+  const r = await capture(cmd, timeoutMs);
+  if (r.kind !== 'done' || r.code !== 0) {
     return null;
-  } finally {
-    clearTimeout(timer);
   }
+  const text = `${r.out}\n${r.err}`.trim();
+  return text === '' ? null : (text.split(/\r?\n/)[0] ?? '').trim();
 }
 
 function isRegularFile(path: string): boolean {
