@@ -1,0 +1,139 @@
+import type { Permission, Stage } from '../coding-agent.ts';
+
+/**
+ * 세션의 도구 허용·금지와 권한 방식. **도구 금지는 이 파일 한 곳**에서 만든다.
+ * 금지는 허용·권한 방식보다 먼저 적용된다(「바로 실행」에서도 — 실측).
+ */
+
+/** 플랫폼 관리 세션이 curl 로 부르지 못하게 할 로컬 API. 부분 문자열 패턴이라 하위 경로도 덮는다. */
+const MAINTAIN_DENIED_APIS: readonly string[] = [
+  // 자기 자신에게 지시를 밀어 넣거나 플랫폼을 내리는 호출
+  'api/maintain',
+  'api/system/restart',
+  'api/system/shutdown',
+  'api/system/import',
+  // 이슈 세션을 움직이는 호출
+  'api/issues-reply',
+  'api/issues-create',
+  'api/issues-command',
+  // 다음 세션의 권한·대상을 넓히는 호출
+  'api/mcp-servers',
+  'api/agent-subagents',
+  'api/agent-teams',
+  'api/agent-models',
+  'api/issues-projects',
+  'api/issues-repos',
+  'api/issues-start',
+  'api/issues-list',
+  // 작업 공간 전체: Origin 을 붙여 화면인 척할 수 있고, 등록 수정으로 확인 후 → 바로 실행·MCP 추가도 된다
+  'api/workspaces',
+];
+
+/**
+ * `.env` 를 읽는 흔한 명령. `.env.example`·`env.template` 은 걸리지 않는다.
+ * 파일 이름을 적지 않는 `grep -r`, 따옴표(`".env"`), glob(`.env*`)까지는 못 막는다.
+ */
+const ENV_READ_COMMANDS: readonly string[] = ['cat', 'head', 'tail', 'less', 'more', 'grep', 'sort'];
+
+export const EDIT_TOOLS: readonly string[] = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
+
+/**
+ * 플랫폼 세션에서 쓸 일이 없는 도구(Claude Code 2.1.336 의 도구 목록 기준).
+ * 세션이 끝난 뒤에도 남는 것(예약·원격 실행), 밖으로 내보내는 것(알림·게시·공유), 작업 디렉터리를 옮기는 것(worktree —
+ * 변경분 비교가 그 폴더를 기준으로 한다), 답할 사람이 없는 질문 창이다. 「바로 실행」에서도 금지한다.
+ */
+const OUT_OF_SCOPE_TOOLS: readonly string[] = [
+  'CronCreate',
+  'CronDelete',
+  'CronList',
+  'RemoteTrigger',
+  'ScheduleWakeup',
+  'PushNotification',
+  'PublishPlugin',
+  'ShareOnboardingGuide',
+  'DesignSync',
+  'EnterWorktree',
+  'ExitWorktree',
+  'AskUserQuestion',
+];
+
+export function disallowedTools(stage: Stage, maintain: boolean, subagents: boolean, teams: boolean): string[] {
+  // PowerShell: Bash 권한 패턴을 우회하는 도구(허용 목록에 없어도 실행된 실측)
+  const deny: string[] = ['PowerShell', 'Read(./.env)', 'Read(**/.env)', 'Read(//**/.env)'];
+  for (const command of ENV_READ_COMMANDS) {
+    deny.push(`Bash(${command} *.env)`, `Bash(${command} *.env *)`);
+  }
+  if (stage !== 'FIX' && !maintain) {
+    deny.push(...EDIT_TOOLS);
+  }
+  if (maintain) {
+    deny.push('Bash(git push:*)');
+    for (const api of MAINTAIN_DENIED_APIS) {
+      deny.push(`Bash(curl *${api}*)`);
+    }
+  } else {
+    // 로컬 API 는 플랫폼 관리 세션만 부른다
+    deny.push('Bash(curl:*)', 'Bash(wget:*)');
+  }
+  if (!subagents) {
+    // Workflow 는 에이전트 여럿을 띄운다
+    deny.push('Agent', 'Task', 'Workflow');
+  }
+  if (!teams) {
+    // 환경변수만으로는 팀 도구가 사라지지 않는다(사용자 settings.json 이 우선) — 도구 금지가 실제 효과다
+    deny.push('SendMessage', 'TeamCreate', 'TeamDelete');
+  }
+  deny.push(...OUT_OF_SCOPE_TOOLS);
+  return deny;
+}
+
+/**
+ * 허용 목록. 「확인 후 실행」이면 MCP 도구를 넣지 않는다 — 허용 목록의 도구는 확인을 거치지 않고 바로 돈다
+ * (DB 쓰기 같은 MCP 호출도 화면에서 묻게).
+ */
+export function allowList(base: readonly string[] | null | undefined, mcpTools: readonly string[] | null | undefined, ask: boolean): string[] {
+  const out = [...(base ?? [])];
+  if (!ask && mcpTools != null) {
+    out.push(...mcpTools);
+  }
+  return out;
+}
+
+export type SdkPermissionMode = 'bypassPermissions' | 'default' | 'acceptEdits' | 'dontAsk';
+
+/**
+ * 권한 방식.
+ * - 「바로 실행」: `bypassPermissions`.
+ * - 「확인 후 실행」: `default` — 허용되지 않은 호출이 확인 콜백으로 간다. `acceptEdits` 를 쓰면 편집이 묻지 않고 돈다.
+ * - 그 밖의 수정 세션(수정 단계·플랫폼 관리): `acceptEdits` — 편집과 작업 폴더 안의 파일 명령(touch·mv·rm 등)은 그냥 돌고,
+ *   나머지는 허용 목록에 있어야 한다.
+ * - 읽기 전용 세션(분석·검증·질의): `dontAsk` — 허용 목록 밖은 모두 거부한다. `acceptEdits` 면 편집 도구를 금지해도
+ *   `touch`·`rm` 같은 파일 명령이 허용 목록 없이 돈다(실측).
+ */
+export function permissionMode(permission: Permission | null | undefined, stage: Stage, maintain: boolean): SdkPermissionMode {
+  if (permission?.mode === 'bypass') {
+    return 'bypassPermissions';
+  }
+  if (permission?.mode === 'ask') {
+    return 'default';
+  }
+  return stage === 'FIX' || maintain ? 'acceptEdits' : 'dontAsk';
+}
+
+/** 「확인 후 실행」에서 묻지 않고 도는 도구 이름: 허용 목록 중 이름만 적은 것(`Bash(git log:*)` 같은 범위 규칙은 빼고 묻는다). */
+export function askFreeNames(allowed: readonly string[] | null | undefined): Set<string> {
+  return new Set((allowed ?? []).filter((t) => /^[A-Za-z][A-Za-z0-9_]*$/.test(t)));
+}
+
+/** 검증 단계에만 붙는 안내. */
+export function stageNote(stage: Stage): string {
+  return stage === 'VERIFY' ? '당신은 수정 세션과 분리된 독립 리뷰어입니다. 파일을 수정하지 말고 읽기·실행·확인만 하세요.' : '';
+}
+
+/** 스킬을 고를 때 쓰는 단계 키. */
+export function skillStageKey(stage: Stage, source: string): string {
+  if (source === 'maintain' || source === 'workspace' || source === 'research') {
+    return source;
+  }
+  return stage.toLowerCase();
+}
