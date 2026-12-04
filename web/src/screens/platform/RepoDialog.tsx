@@ -23,6 +23,8 @@ interface Loaded {
   readonly block: string;
   /** 목록에 없는 지금 대상 */
   readonly extra: readonly string[];
+  /** 창을 열 때 고른 것(보관된 저장소는 이때 대상이었던 것만 고를 수 있다 — 체크를 풀었다 다시 넣을 수 있게) */
+  readonly initial: ReadonlySet<string>;
 }
 
 interface Message {
@@ -90,7 +92,7 @@ export function RepoDialog({ open, onClose }: { readonly open: boolean; readonly
       next.set(p, true);
     }
     setChecked(next);
-    setLoaded({ repos, status, block, extra });
+    setLoaded({ repos, status, block, extra, initial: new Set([...next].filter(([, v]) => v).map(([p]) => p)) });
   };
 
   useEffect(() => {
@@ -152,7 +154,7 @@ export function RepoDialog({ open, onClose }: { readonly open: boolean; readonly
   const q = filter.trim().toLowerCase();
   const row = (path: string, r: RepoListItem | null) => {
     const sel = checked.get(path) ?? false;
-    const disabled = r !== null && r.archived && !sel;
+    const disabled = r !== null && r.archived && !(loaded?.initial.has(path) ?? false);
     const url = r !== null && typeof r.webUrl === 'string' && r.webUrl.startsWith(GH_URL_PREFIX) ? r.webUrl : '';
     return (
       <label key={path} className={`rp-row${disabled ? ' off' : ''}`} data-n={path.toLowerCase()} hidden={q !== '' && !path.toLowerCase().includes(q)}>
