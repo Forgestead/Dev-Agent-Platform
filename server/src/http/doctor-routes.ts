@@ -11,7 +11,8 @@ export interface DoctorSource {
 /**
  * 플랫폼 탭 「설치 점검」 카드. 경로·응답은 Java `SystemController.doctor` 와 같다:
  * `{status, fail, warn, total, checks: [{key, name, status, detail, hint?}], envFile}`.
- * 결과는 60초 기억하고 `refresh=true` 면 다시 잰다. 토큰(LLM·GitHub 토큰 값)은 쓰지도 싣지도 않는다.
+ * 결과는 60초 기억하고 `refresh=true` 면 다시 잰다(GitHub 를 켜 두었으면 그 토큰으로 `/user`·저장소를 다시 부른다 — 요청 한도를 쓴다).
+ * 응답에는 토큰 값을 싣지 않고, LLM 은 부르지 않는다(코딩 에이전트는 토큰 없는 `selfTest` 만).
  */
 export function doctorRoutes(doctor: DoctorSource): (app: Hono) => void {
   return (app) => {
