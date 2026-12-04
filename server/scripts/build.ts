@@ -1,7 +1,7 @@
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
-import { bundledPackages, noticesText, packageNotice, vendorNotices } from './notices.ts';
+import { bundledPackages, noticesText, packageNotice, uniqueNotices, vendorNotices } from './notices.ts';
 
 /**
  * 실행 파일 빌드: `bun run build [-- --target=<Bun 대상>] [--outfile=<경로>]`.
@@ -106,7 +106,7 @@ async function main(): Promise<void> {
   const notices = noticesText({
     appVersion: pkg.version,
     bunVersion: Bun.version,
-    packages: [...bundledPackages(inputs, process.cwd()).values()].map(packageNotice),
+    packages: uniqueNotices(bundledPackages(inputs, process.cwd()).map((dir) => packageNotice(dir))),
     vendors: vendorNotices(STATIC_SOURCE),
   });
   const noticesFile = join(dirname(out), 'THIRD_PARTY_NOTICES.md');

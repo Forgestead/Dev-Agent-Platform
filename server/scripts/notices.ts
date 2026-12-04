@@ -16,9 +16,12 @@ export interface PackageNotice {
   readonly text: string | null;
 }
 
-/** 빌드 입력 경로들에서 묶인 패키지의 폴더(이름 → 폴더). 중첩된 node_modules 면 가장 안쪽 것. */
-export function bundledPackages(inputs: readonly string[], cwd: string): Map<string, string> {
-  const out = new Map<string, string>();
+/**
+ * 빌드 입력 경로들에서 묶인 패키지의 폴더(정렬, 중복 없음). 같은 패키지의 다른 판이 둘 묶이면(위 단계와 중첩된 node_modules) 둘 다 —
+ * 이름으로만 모으면 한 판이 빠진다.
+ */
+export function bundledPackages(inputs: readonly string[], cwd: string): string[] {
+  const out = new Set<string>();
   for (const input of inputs) {
     const path = resolve(cwd, input).split('\\').join('/');
     const at = path.lastIndexOf('/node_modules/');
@@ -27,10 +30,11 @@ export function bundledPackages(inputs: readonly string[], cwd: string): Map<str
     }
     const m = /^((?:@[^/]+\/)?[^/]+)\//.exec(path.slice(at + '/node_modules/'.length));
     if (m !== null) {
-      out.set(m[1]!, `${path.slice(0, at)}/node_modules/${m[1]}`);
+      out.add(`${path.slice(0, at)}/node_modules/${m[1]}`);
     }
   }
-  return new Map([...out].sort(([a], [b]) => a.localeCompare(b)));
+  const name = (dir: string) => dir.slice(dir.lastIndexOf('/node_modules/') + '/node_modules/'.length);
+  return [...out].sort((a, b) => name(a).localeCompare(name(b)) || a.localeCompare(b));
 }
 
 const LICENSE_FILE = /^(licen[cs]e|copying)(\.(md|txt))?$/i;
@@ -40,8 +44,14 @@ function licenseText(dir: string): string | null {
   return file === undefined ? null : readFileSync(join(dir, file), 'utf8').trim();
 }
 
-/** 패키지 폴더 하나의 알림(이름·버전·라이선스·라이선스 글). */
-export function packageNotice(dir: string): PackageNotice {
+/**
+ * 라이선스 파일을 싣지 않은 패키지의 라이선스 글(`server/release/licenses/<이름>.txt`, 범위 이름의 `/` 는 `__`).
+ * 그 패키지 저장소의 같은 판 LICENSE 를 넣어 둔다 — 예: drizzle-orm(Apache-2.0 은 받는 사람에게 라이선스 글을 주어야 한다).
+ */
+export const LICENSE_OVERRIDES = resolve(import.meta.dir, '../release/licenses');
+
+/** 패키지 폴더 하나의 알림(이름·버전·라이선스·라이선스 글). 패키지에 라이선스 파일이 없으면 `overrides` 폴더에서 찾는다. */
+export function packageNotice(dir: string, overrides: string = LICENSE_OVERRIDES): PackageNotice {
   const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
     name: string;
     version: string;
@@ -56,8 +66,26 @@ export function packageNotice(dir: string): PackageNotice {
     version: pkg.version,
     license,
     homepage: pkg.homepage ?? repo?.replace(/^git\+/, '').replace(/\.git$/, '') ?? null,
-    text: licenseText(dir),
+    text: licenseText(dir) ?? overrideText(overrides, pkg.name),
   };
+}
+
+function overrideText(dir: string, name: string): string | null {
+  const file = join(dir, `${name.replaceAll('/', '__')}.txt`);
+  return existsSync(file) ? readFileSync(file, 'utf8').trim() : null;
+}
+
+/** 같은 이름·판은 하나로(다른 폴더에 같은 판이 묶였을 때). */
+export function uniqueNotices(notices: readonly PackageNotice[]): PackageNotice[] {
+  const seen = new Set<string>();
+  return notices.filter((n) => {
+    const key = `${n.name}@${n.version}`;
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
 }
 
 /** 화면에 넣은 외부 파일(`vendor/<이름>/`): 라이선스 글과 VERSION.md 의 첫 내용. */
@@ -103,7 +131,11 @@ export function noticesText(opts: {
     if (p.homepage !== null) {
       out.push(p.homepage, '');
     }
-    out.push(p.text === null ? `(패키지에 라이선스 파일이 없습니다. ${p.license} 라이선스입니다.)` : fence(p.text), '');
+    if (p.text === null) {
+      // 라이선스 글 없이 배포하지 않는다(빌드가 멈춘다 — release/licenses/ 에 넣는다)
+      throw new Error(`라이선스 글이 없는 패키지: ${p.name} ${p.version}(${p.license}) — 그 저장소의 LICENSE 를 server/release/licenses/${p.name.replaceAll('/', '__')}.txt 로 넣으세요`);
+    }
+    out.push(fence(p.text), '');
   }
   for (const v of opts.vendors) {
     out.push(`## ${v.name}${v.version === null ? '' : ` ${v.version}`} (화면에 넣은 파일)`, '');
