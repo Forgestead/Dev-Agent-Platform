@@ -1,0 +1,50 @@
+# 화면 e2e(Playwright)를 새 백엔드(server/ 를 Bun 으로 실행)로 돌린다. 시드 없이(core·T-034)와 이슈 세션을 시드하고(T-033·T-041) 두 번.
+name: e2e
+
+on:
+  pull_request:
+    paths:
+      - 'server/**'
+      - 'src/main/resources/static/**'
+      - 'e2e/**'
+      - '.github/workflows/e2e.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - 'src/main/resources/static/**'
+      - 'e2e/**'
+      - '.github/workflows/e2e.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: server/.bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 의존성 설치
+        run: |
+          (cd server && bun install --frozen-lockfile)
+          (cd e2e && npm ci && npx playwright install --with-deps chromium)
+      - name: 시드 없이 — core·T-034
+        run: bash e2e/scripts/run-group.sh "$RUNNER_TEMP/qa-empty" 0 test-results-empty core tasks/T-034
+      - name: 이슈 세션을 시드하고 — T-033·T-041
+        if: success() || failure()
+        run: bash e2e/scripts/run-group.sh "$RUNNER_TEMP/qa-seeded" 1 test-results-seeded tasks/T-033 tasks/T-041
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: e2e-results
+          path: |
+            e2e/test-results-*
+            ${{ runner.temp }}/qa-*/app.log
+          retention-days: 7
