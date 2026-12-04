@@ -10,6 +10,7 @@ import { type IssueConfig, issueConfig, parseBool, parseCount } from './issue.ts
 import { type ResearchConfig, researchConfig } from './research.ts';
 import { type MaintainConfig, maintainConfig } from './maintain.ts';
 import { type McpConfig, mcpConfig } from './mcp.ts';
+import { type TelegramConfig, telegramConfig } from './telegram.ts';
 import { type WorkspaceConfig, workspaceConfig } from './workspace.ts';
 
 export const DEFAULT_PORT = 8777;
@@ -39,6 +40,8 @@ export interface AppConfig {
   readonly workspace: WorkspaceConfig;
   readonly maintain: MaintainConfig;
   readonly mcp: McpConfig;
+  /** Telegram 메신저 어댑터(`PLATFORM_MESSENGER=telegram` 일 때만 쓰인다). */
+  readonly telegram: TelegramConfig;
 }
 
 /** 코딩 에이전트의 실행 파일과 단계별 기본값. 모델·노력은 화면에서 바꾼 값(`bot_setting`)이 먼저다 — 여기는 초기값. */
@@ -90,6 +93,7 @@ export function loadConfig(osEnv: EnvMap, fileEnv: ReadonlyMap<string, string>, 
     workspace: workspaceConfig(get),
     maintain: maintainConfig(get),
     mcp: mcpConfig(get),
+    telegram: telegramConfig(get),
   };
 }
 
