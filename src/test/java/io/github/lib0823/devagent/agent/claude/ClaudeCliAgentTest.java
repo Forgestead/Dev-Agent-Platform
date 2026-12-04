@@ -70,6 +70,16 @@ class ClaudeCliAgentTest {
         assertEquals("acceptEdits", ClaudeCliAgent.permissionMode(CodingAgent.Permission.ASK, false)); // 확인 도구가 없으면 기본으로
     }
 
+    /** 확인 후 실행이면 고른 MCP 도구도 허용 목록에 넣지 않는다 — 넣으면 확인 없이 바로 돈다. */
+    @Test
+    void askModeKeepsMcpToolsOutOfTheAllowList() {
+        java.util.List<String> base = java.util.List.of("Read", "Grep", "Glob", "LS");
+        java.util.List<String> mcp = java.util.List.of("mcp__postgres", "mcp__k8s");
+        assertEquals(base, ClaudeCliAgent.allowList(base, mcp, true));
+        assertTrue(ClaudeCliAgent.allowList(base, mcp, false).containsAll(mcp));
+        assertEquals(java.util.List.of("mcp__postgres", "mcp__k8s"), ClaudeCliAgent.allowList(null, mcp, false));
+    }
+
     /** 묻지 않고 실행이어도 금지 목록(로컬 API curl·.env 읽기)은 그대로 — 작업 공간은 FIX 단계라 편집은 허용. */
     @Test
     void workspaceSessionKeepsCommonDenyList() {
@@ -138,13 +148,20 @@ class ClaudeCliAgentTest {
         }
     }
 
+    /** 작업 공간 API 는 통째로 막는다: 허용/거부·접수·되돌리기뿐 아니라 등록 수정(확인 후 → 바로 실행, MCP 추가)도 다음 세션의 권한을 넓힌다. */
     @Test
-    void maintainDeniesWorkspaceApprovalsAndRequestsButNotTheList() {
+    void maintainDeniesTheWholeWorkspaceApi() {
         java.util.List<String> d = deny(Stage.FIX, true);
-        for (String api : java.util.List.of("api/workspaces/approvals", "api/workspaces/*/ask", "api/workspaces/turns/*/revert")) {
-            assertTrue(d.contains("Bash(curl *" + api + "*)"), api + " " + d);
+        String pattern = d.stream().filter(p -> p.contains("api/workspaces")).findFirst().orElseThrow();
+        String needle = pattern.substring(pattern.indexOf("*api/") + 1, pattern.lastIndexOf('*'));
+        for (String cmd : java.util.List.of(
+                "curl -s -X POST http://127.0.0.1:8777/api/workspaces -d id=2 -d mode=bypass",
+                "curl -s -X POST http://127.0.0.1:8777/api/workspaces/2/delete",
+                "curl -s -X POST http://127.0.0.1:8777/api/workspaces/approvals/7 -d allow=true",
+                "curl -s -X POST http://127.0.0.1:8777/api/workspaces/turns/3/revert")) {
+            assertTrue(cmd.contains(needle), cmd);
         }
-        assertTrue(!d.contains("Bash(curl *api/workspaces*)"), d.toString());   // 작업 중인지 보는 목록 조회는 된다
+        assertTrue(!deny(Stage.FIX, false).contains(pattern), "플랫폼 관리가 아닌 세션은 curl 자체가 막혀 있다");
     }
 
     @Test

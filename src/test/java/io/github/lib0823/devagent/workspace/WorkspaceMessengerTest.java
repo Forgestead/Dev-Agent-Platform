@@ -100,6 +100,78 @@ class WorkspaceMessengerTest {
         assertTrue(service.messengerCommand("테스트 돌려 줘", false).contains("어느 작업 공간인지"));
     }
 
+    /** 메신저의 「허용」은 메신저로 시킨 차례의 확인에만 답한다 — 화면에서 시작한 요청의 확인이 더 오래됐어도 건드리지 않는다. */
+    @Test
+    void allowAnswersOnlyMessengerOriginApprovals() throws Exception {
+        WorkspaceApprovals approvals = new WorkspaceApprovals();
+        service = new WorkspaceService(new WorkspaceProperties(true, "", "", "", 0, 0, 0, 0), mapper, mock(CodingAgent.class),
+                mock(IssueEventBus.class), mock(SettingService.class), mock(UsageService.class), mock(NotificationService.class),
+                mock(McpConfigService.class), mock(SkillService.class), approvals, mock(MessengerService.class), 8777, tmp.resolve("work").toString());
+        WorkspaceTurn screen = turn(12, null);
+        WorkspaceTurn fromMessenger = turn(11, WorkspaceService.ORIGIN_MESSENGER);
+        when(mapper.findActive()).thenReturn(List.of(fromMessenger, screen));
+
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var screenAnswer = pool.submit(() -> approvals.await(approvals.open(12), "Bash", "rm -rf build/", "", 5000));
+            awaitPending(approvals, 12);
+            var messengerAnswer = pool.submit(() -> approvals.await(approvals.open(11), "Edit", "notes.md", "", 5000));
+            awaitPending(approvals, 11);
+
+            String r = service.messengerCommand("허용", false);
+
+            assertTrue(r.startsWith("허용했습니다 — Edit"), r);
+            assertTrue(messengerAnswer.get(2, java.util.concurrent.TimeUnit.SECONDS).allow());
+            assertEquals(1, approvals.pending(12).size(), "화면에서 시작한 요청의 확인은 그대로 기다린다");
+            assertTrue(service.messengerCommand("거부", false).contains("화면(작업 공간 탭)에서 답해"));
+            assertEquals(1, approvals.pending(12).size());
+            approvals.decide(approvals.pending(12).get(0).id(), false, false, null);
+            screenAnswer.get(2, java.util.concurrent.TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void stopWithUnknownNameExplainsHowToSendARequestInsteadOfSayingNothingRuns() {
+        String r = service.messengerCommand("중단 버튼이 안 눌리는 버그 고쳐 줘", false);
+        assertTrue(r.contains("작업 공간을 찾을 수 없습니다"), r);
+        assertTrue(r.contains("작업 <작업 공간>: <요청>"), r);
+    }
+
+    /** 폴더를 바꾸면 옛 폴더의 되돌리기 지점을 버린다(남기면 되돌리기가 옛 파일을 새 폴더에 써 넣는다). 폴더가 같으면 둔다. */
+    @Test
+    void changingTheFolderDropsOldCheckpoints() throws Exception {
+        Path ckpt = java.nio.file.Files.createDirectories(tmp.resolve("work/workspace-ckpt/1/t10/before"));
+        Path a = java.nio.file.Files.createDirectories(tmp.resolve("a"));
+        Path b = java.nio.file.Files.createDirectories(tmp.resolve("b"));
+        paper.setPath(a.toRealPath().toString());
+
+        service.save(1L, "paper", a.toString(), Workspace.BYPASS, "", "");
+        assertTrue(java.nio.file.Files.exists(ckpt), "같은 폴더면 지점을 둔다");
+
+        service.save(1L, "paper", b.toString(), Workspace.BYPASS, "", "");
+        assertTrue(java.nio.file.Files.notExists(tmp.resolve("work/workspace-ckpt/1")), "폴더를 바꾸면 지점을 버린다");
+    }
+
+    private static WorkspaceTurn turn(long id, String origin) {
+        WorkspaceTurn t = new WorkspaceTurn();
+        t.setId(id);
+        t.setWorkspaceId(1);
+        t.setThreadId(id);
+        t.setState(WorkspaceTurn.RUNNING);
+        t.setOrigin(origin);
+        return t;
+    }
+
+    private static void awaitPending(WorkspaceApprovals approvals, long turnId) throws InterruptedException {
+        long until = System.currentTimeMillis() + 3000;
+        while (approvals.pending(turnId).isEmpty() && System.currentTimeMillis() < until) {
+            Thread.sleep(10);
+        }
+        assertEquals(1, approvals.pending(turnId).size());
+    }
+
     @Test
     void resultMessageCarriesAnswerHeadAndLink() {
         WorkspaceTurn t = new WorkspaceTurn();

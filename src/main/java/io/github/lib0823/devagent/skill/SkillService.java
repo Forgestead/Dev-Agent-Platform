@@ -149,7 +149,7 @@ public class SkillService {
      */
     public String promptNote(String stageKey, java.util.Collection<String> extraNames) {
         List<AgentSkill> skills = cache.stream()
-                .filter(s -> s.appliesTo(stageKey) || (extraNames != null && extraNames.contains(s.getName()))).toList();
+                .filter(s -> s.appliesTo(stageKey) || (s.isEnabled() && extraNames != null && extraNames.contains(s.getName()))).toList();
         if (skills.isEmpty()) {
             return "";
         }

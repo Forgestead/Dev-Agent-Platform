@@ -409,6 +409,8 @@ public class WorkspaceService {
                 || !mcpCsv.equals(String.join(",", w.mcpList(mcp.serverNames()))))) {
             throw new IllegalArgumentException("요청을 처리하는 중에는 폴더·권한·MCP 를 바꿀 수 없습니다. 끝난 뒤 바꾸세요.");
         }
+        // 폴더를 바꾸면 예전 폴더의 되돌리기 지점(사본·요청 전후 내용)은 버린다 — 남겨 두면 되돌리기가 옛 폴더의 파일을 새 폴더에 써 넣는다
+        boolean moved = id != null && !samePath(w.getPath(), real);
         w.setName(n);
         w.setPath(real.toString());
         w.setMode(m);
@@ -425,6 +427,10 @@ public class WorkspaceService {
             log.info("작업 공간 등록 #{} {} ({}, {})", w.getId(), w.getName(), w.getPath(), w.getMode());
         } else {
             mapper.updateWorkspace(w);
+            if (moved) {
+                checkpoints.drop(w.getId());
+                log.info("작업 공간 #{} 폴더 변경 → 되돌리기 지점 삭제 ({})", w.getId(), w.getPath());
+            }
         }
         return w;
     }
@@ -793,8 +799,9 @@ public class WorkspaceService {
             · 작업 <작업 공간>: <요청> — 그 작업 공간의 마지막 대화에 이어서 요청(작업 공간이 하나면 이름 생략 가능)
             · 새작업 <작업 공간>: <요청> — 새 대화로 요청
             · 작업 상태 — 진행 중인 요청과 실행 전 확인 대기
-            · 작업 허용 / 작업 거부 <이유> — 가장 오래 기다린 실행 전 확인에 답하기
-            · 작업 중단 [작업 공간] — 진행 중인 요청 중단""";
+            · 작업 허용 / 작업 거부 <이유> — 메신저로 시킨 요청의 실행 전 확인 중 가장 오래 기다린 것에 답하기
+            · 작업 중단 [작업 공간] — 진행 중인 요청 중단
+            요청이 허용·거부·중단·상태·목록으로 시작하면 이름을 붙여 「작업 <작업 공간>: …」으로 보내세요(명령으로 읽힙니다).""";
 
     /**
      * 메신저 명령 처리(자기방에서만 불린다). {@code text} 는 "작업"/"새작업" 뒤의 글, {@code fresh} 는 새 대화로 시작할지.
@@ -815,13 +822,18 @@ public class WorkspaceService {
         }
         if (t.equals("허용") || t.equals("거부") || t.startsWith("거부 ")) {
             boolean allow = t.equals("허용");
-            WorkspaceApprovals.Pending p = approvals.oldest();
+            // 메신저로 시킨 차례의 확인에만 답한다 — 메신저가 물은 것은 그것뿐이고, 화면에서 시작한 요청의 확인을 대신 허용하면 안 된다
+            Set<Long> fromMessenger = new java.util.HashSet<>();
+            mapper.findActive().stream().filter(x -> ORIGIN_MESSENGER.equals(x.getOrigin())).forEach(x -> fromMessenger.add(x.getId()));
+            WorkspaceApprovals.Pending p = approvals.oldestIn(fromMessenger);
             if (p == null) {
-                return "기다리는 실행 전 확인이 없습니다.";
+                return "기다리는 실행 전 확인이 없습니다." + (approvals.oldest() == null ? ""
+                        : "\n화면에서 시작한 요청의 확인은 화면(작업 공간 탭)에서 답해 주세요.");
             }
             String why = allow ? null : t.substring(2).strip();
             approvals.decide(p.id(), allow, false, why);
-            int left = approvals.waitingTurns().values().stream().mapToInt(Integer::intValue).sum();
+            int left = approvals.waitingTurns().entrySet().stream().filter(e -> fromMessenger.contains(e.getKey()))
+                    .mapToInt(java.util.Map.Entry::getValue).sum();
             return (allow ? "허용했습니다 — " : "거부했습니다 — ") + p.tool() + (p.summary().isEmpty() ? "" : ": " + abbreviate(p.summary(), 120))
                     + (left > 0 ? "\n아직 " + left + "건이 더 기다립니다(작업 상태)." : "");
         }
@@ -830,7 +842,12 @@ public class WorkspaceService {
             String name = t.substring(2).strip();
             if (!name.isEmpty()) {
                 Workspace w = match(all, name);
-                active = w == null ? List.of() : active.stream().filter(x -> x.getWorkspaceId() == w.getId()).toList();
+                if (w == null) {
+                    // 「중단 버튼이 …」처럼 이 낱말로 시작하는 요청일 수 있다 — 조용히 "없음"으로 답하지 않고 보내는 방법을 알린다
+                    return "작업 공간을 찾을 수 없습니다: " + name + "\n이 낱말로 시작하는 요청이라면 「작업 <작업 공간>: <요청>」으로 보내 주세요.\n작업 공간: "
+                            + String.join(", ", all.stream().map(Workspace::getName).toList());
+                }
+                active = active.stream().filter(x -> x.getWorkspaceId() == w.getId()).toList();
             }
             if (active.isEmpty()) {
                 return "진행 중인 요청이 없습니다.";

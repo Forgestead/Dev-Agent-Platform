@@ -202,15 +202,15 @@ public class ClaudeCliAgent implements CodingAgent {
      * 부분 문자열 비교라 `//`·`/./`·문자열 조합으로 우회할 수 있다 — 실질적 차단은 요청 토큰(OI-22 ②) 몫.
      * mcp-servers·agent-*·issues-projects 는 다음 세션의 도구·모델·대상 범위를 넓히는 설정 API 라 막는다(T-024, OI-33).
      * issues-start 는 대상을 자동으로 넓히며 처리를 시작하고, issues-list 는 비공개 저장소의 이슈를 읽는다(T-032, 2.4.0).
-     * 작업 공간(2.8.0): 실행 전 확인의 허용/거부·요청 접수·되돌리기는 사람이 할 일이다(Origin 을 붙여 화면인 척할 수 있으므로 여기서도 막는다).
-     * 목록 조회 {@code api/workspaces} 는 막지 않는다 — 재시작 전에 작업 중인지 보는 데 쓴다.
+     * 작업 공간(2.8.0): 실행 전 확인의 허용/거부·요청 접수·되돌리기와 등록·권한 변경(확인 후 → 바로 실행, MCP 추가)은 사람이 할 일이다
+     * (Origin 을 붙여 화면인 척할 수 있으므로 여기서도 막는다). 조회까지 통째로 막는다 — 작업 중인지는 {@code api/system/status} 의 busy 로 본다.
      */
     private static final List<String> MAINTAIN_DENIED_APIS = List.of(
             "api/maintain", "api/system/restart", "api/system/shutdown", "api/system/import",
             "api/issues-reply", "api/issues-create", "api/issues-command",
             "api/mcp-servers", "api/agent-subagents", "api/agent-teams", "api/agent-models", "api/issues-projects",
             "api/issues-repos", "api/issues-start", "api/issues-list",
-            "api/workspaces/approvals", "api/workspaces/*/ask", "api/workspaces/turns/*/revert");
+            "api/workspaces");
     /**
      * 내용을 화면에 찍는 명령 — .env 를 인자로 받으면 막는다. Read(…/.env) 금지도 Claude Code 가 인식하는 파일 명령에 적용되지만
      * 명시적으로 한 번 더 둔다. 파일명을 적지 않는 `grep -r`, 따옴표(`".env"`), glob(`.env*`)은 걸리지 않는다.
@@ -323,12 +323,11 @@ public class ClaudeCliAgent implements CodingAgent {
         // 사용자 정의 MCP: 기본은 설정(mcp.agent-enabled)대로 전부, 작업 공간은 고른 서버만, 플랫폼 관리는 싣지 않는다
         McpConfigService.Selection mcpSel = maintain ? null : mcp.forSession(access == null ? null : access.mcpServers());
         boolean withMcp = mcpSel != null;
-        List<String> tools = new ArrayList<>(allowedTools == null ? List.of() : allowedTools);
+        List<String> tools = allowList(allowedTools, withMcp ? mcpSel.tools() : List.of(), ask);
         if (withMcp || ask) {
             cmd.add("--mcp-config");                  // 사용자 정의 MCP 서버 + (확인 방식) 확인 도구
             if (withMcp) {
                 cmd.add(mcpSel.config().toString());
-                tools.addAll(mcpSel.tools());
             }
             if (ask) {
                 cmd.add(access.askConfig().toString());
@@ -612,6 +611,18 @@ public class ClaudeCliAgent implements CodingAgent {
 
     /** 도구 호출 한 줄 요약: "Read src/main/java/.../Foo.java", "Bash gradlew test" 등. */
     /** 단계별 시스템 프롬프트 안내. 검증(VERIFY) 리뷰어는 acceptEdits 로 도니 수정 금지를 프롬프트로 못박는다. */
+    /**
+     * {@code --allowedTools} 목록: 호출자가 준 도구 + 실을 MCP 도구. 「확인 후 실행」({@code ask})이면 MCP 도구는 넣지 않는다 —
+     * 허용 목록의 도구는 확인 도구를 거치지 않고 바로 돌므로(묻지 않는 것은 읽기·검색뿐이라는 약속, DB 쓰기·클러스터 변경 같은 MCP 호출도 화면에서 묻는다).
+     */
+    static List<String> allowList(List<String> base, List<String> mcpTools, boolean ask) {
+        List<String> tools = new ArrayList<>(base == null ? List.of() : base);
+        if (!ask && mcpTools != null) {
+            tools.addAll(mcpTools);
+        }
+        return tools;
+    }
+
     /**
      * CLI 권한 방식. 기본(작업 공간이 아닌 세션)은 허용 목록 + 편집 자동 승인. 「묻지 않고 실행」은 전부 실행(금지 목록은 그대로),
      * 「확인 후 실행」은 허용 목록 밖의 도구를 {@code --permission-prompt-tool} 로 묻는다(확인 도구가 없으면 기본으로).

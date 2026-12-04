@@ -211,11 +211,11 @@ final class WorkspaceCheckpoints {
                     if (Files.exists(cur)) {
                         skipped.add(rel + " (같은 이름의 파일이 다시 생김)");
                     } else {
-                        copy(before, cur);
+                        restore(before, cur);
                         restored.add(rel);
                     }
                 } else if (Files.isRegularFile(cur) && Files.isRegularFile(after) && same(cur, after)) {
-                    copy(before, cur);
+                    restore(before, cur);
                     restored.add(rel);
                 } else if (Files.isRegularFile(cur) && same(cur, before)) {
                     restored.add(rel);                                      // 이미 요청 전 내용이다
@@ -308,6 +308,15 @@ final class WorkspaceCheckpoints {
     private static void copy(Path from, Path to) throws IOException {
         Files.createDirectories(to.getParent());
         Files.copy(from, to, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+    }
+
+    /**
+     * 사용자 폴더로 되돌려 놓을 때는 속성(수정 시각)을 옮기지 않는다 — 옛 시각이 붙으면 그 사이에 만든 빌드 산출물보다 오래돼
+     * make 같은 도구가 다시 빌드하지 않는다. 보관 폴더 안의 사본({@link #copy})만 시각을 그대로 둔다.
+     */
+    private static void restore(Path from, Path to) throws IOException {
+        Files.createDirectories(to.getParent());
+        Files.copy(from, to, StandardCopyOption.REPLACE_EXISTING);
     }
 
     private static boolean same(Path a, Path b) throws IOException {
