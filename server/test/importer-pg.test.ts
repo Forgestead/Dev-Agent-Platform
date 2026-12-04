@@ -9,6 +9,7 @@ import * as schema from '../src/db/schema.ts';
 import { listen } from '../src/http/listen.ts';
 import { IMPORT_BACKUP_FILE, runImport } from '../src/importer/cli.ts';
 import { capture } from '../src/platform/capture.ts';
+import { cleanEnv } from '../src/platform/child-env.ts';
 import { realPath } from '../src/platform/real-path.ts';
 
 /**
@@ -66,10 +67,13 @@ function freePort(): number {
   return port;
 }
 
+/** 출력은 받지 않는다 — `pg_ctl start` 가 띄운 서버가 파이프를 물려받으면(Windows) 끝나지 않는다. 이유는 서버 로그로 본다. */
 async function pgCtl(...args: string[]): Promise<void> {
-  const r = await capture([join(BIN!, `pg_ctl${EXE}`), '-D', dataDir, ...args], 120_000);
-  if (r.kind !== 'done' || r.code !== 0) {
-    throw new Error(`pg_ctl ${args.at(-1)} 실패: ${r.kind === 'done' ? r.out + r.err : r.kind}`);
+  const child = Bun.spawn([join(BIN!, `pg_ctl${EXE}`), '-D', dataDir, ...args], { env: cleanEnv(), stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
+  const code = await child.exited;
+  if (code !== 0) {
+    const log = existsSync(join(root, 'pg.log')) ? readFileSync(join(root, 'pg.log'), 'utf8').slice(-2000) : '';
+    throw new Error(`pg_ctl ${args.at(-1)} 실패(종료 코드 ${code}): ${log}`);
   }
 }
 
