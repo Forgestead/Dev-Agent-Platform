@@ -107,12 +107,12 @@ LLM 호출은 전부 **Claude Code CLI(headless)** 다. 코딩은 저장소 work
 - `server/` 를 바꿨으면 `server/` 에서 `bun test`·`bun run typecheck`·`bun run build` 통과, `dist/dev-agent --check` 가 상태를 찍고 끝나는지 본다. PR 을 올리면 GitHub Actions(`server.yml`)가 같은 것을 Linux·macOS·Windows 에서 돌린다.
 - 바꾼 화면 스크립트는 `node --check` 통과.
 - 화면·API 를 바꿨으면 e2e 를 돌린다(PR 을 올리면 GitHub Actions `e2e.yml` 이 Linux 에서 같은 것을 돈다).
-  - QA 인스턴스(포트 8778)는 새 백엔드(`server/` 를 Bun 으로, `QA_BIN=<빌드한 실행 파일>` 이면 그것)다. 띄울 때마다 DB(`dev-agent.db`)를 지운다. 이슈 에이전트는 켜고(토큰 없음), 셸의 토큰·메신저·감시자 설정은 넘기지 않는다.
-  - 두 묶음을 따로 돌린다 — core·T-034 는 빈 DB(빈 상태 안내·「대상 0개」), T-033·T-041 은 이슈 세션을 시드한 DB(`QA_SEED=1` → `e2e/seed/issue-sessions.ts`).
+  - QA 인스턴스(포트 8778)는 새 백엔드(`server/` 를 Bun 으로, `QA_BIN=<빌드한 실행 파일>` 이면 그것)다. 띄울 때마다 DB(`dev-agent.db`)와 행 번호로 이름 붙는 폴더를 지운다. 셸의 앱 설정 키(토큰·메신저·감시자·로그인 파일 …)는 모두 지우고, GitHub 는 닿지 않는 로컬 주소로 둔다(실제 GitHub 호출 금지).
+  - 두 묶음을 따로 돌린다 — core·T-034 는 빈 DB·이슈 연동 끔(빈 상태 안내·「대상 0개」), T-033·T-041 은 `QA_SEED=1`(이슈 세션 시드 `e2e/seed/issue-sessions.ts` + 이슈 연동 켬, 토큰 없음).
     - `bash e2e/scripts/run-group.sh <QA 홈> 0 test-results-empty core tasks/T-034`
     - `bash e2e/scripts/run-group.sh <QA 홈> 1 test-results-seeded tasks/T-033 tasks/T-041`
-    - `run-group.sh` 는 띄우기(`start-app.sh`) → 기다리기 → `npx playwright test` → 끄기(`stop-app.sh`)를 한 번에 한다. 앱 로그는 `<QA 홈>/app.log`.
-  - **QA 홈을 `e2e/test-results` 밖에 두는 이유**: Playwright 가 시작할 때 그 폴더를 비우면서 QA 의 DB 까지 지운다.
+    - `run-group.sh` 는 띄우기(`start-app.sh`) → 기다리기 → `npx playwright test` → 끄기(`stop-app.sh`)를 한 번에 한다. 8778 을 이미 쓰고 있으면 띄우지 않고 멈추고(남은 인스턴스를 시험하지 않게), 어떻게 끝나든 띄운 앱을 내린다. 앱 로그는 `<QA 홈>/app.log`, 보고서는 `e2e/<출력 폴더>/report.json`.
+  - **QA 홈을 `e2e/test-results` 안에 두지 않는다**(기본 `e2e/.qa-home`): Playwright 가 시작할 때 그 폴더를 비우면서 실행 중인 QA 의 DB 까지 지운다. CI 는 `/tmp` 아래에 둔다 — 실행기의 임시 폴더 경로에는 계정 이름(runner)이 있어 「계정 이름이 화면에 없다」 시험이 실패한다.
 - 위 「문서는 코드와 같은 PR 에서」를 지켰는지 본다.
 
 ### 병합 전 코드 리뷰
