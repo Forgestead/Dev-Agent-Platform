@@ -8,13 +8,16 @@
     "check": "bun --no-env-file run src/main.ts --check",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "build": "bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig src/main.ts --outfile dist/dev-agent"
+    "build": "bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig src/main.ts --outfile dist/dev-agent",
+    "db:generate": "bun scripts/db-generate.ts"
   },
   "dependencies": {
+    "drizzle-orm": "0.45.4",
     "hono": "^4.10.0"
   },
   "devDependencies": {
     "@types/bun": "1.3.14",
+    "drizzle-kit": "0.31.11",
     "typescript": "^5.9.0"
   }
 }
