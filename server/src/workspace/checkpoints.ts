@@ -267,6 +267,9 @@ export class WorkspaceCheckpoints {
           done(rel);
         } else if ((await isFile(cur)) && (await same(cur, before))) {
           done(rel); // 이미 요청 전 내용이다
+        } else if (!(await isFile(after))) {
+          // 요청 뒤에 커진 파일: 요청 후 내용을 보관하지 않아 「그 요청이 남긴 그대로인지」 알 수 없으니 건드리지 않는다
+          skip(rel, '큰 파일이라 보관하지 않음');
         } else {
           skip(rel, (await exists(cur)) ? '이후에 다시 바뀜' : '이후에 지워짐');
         }

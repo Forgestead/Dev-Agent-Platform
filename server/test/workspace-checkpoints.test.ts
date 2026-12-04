@@ -173,6 +173,15 @@ describe('되돌리기 지점', () => {
     expect(existsSync(join(root, 'big.bin'))).toBe(true);
   });
 
+  test('요청에서 커진 파일은 「다시 바뀜」이 아니라 큰 파일이라 건너뛴다고 알린다', async () => {
+    write(join(root, 'data.csv'), 'a,b\n', 1_000_000);
+    await turn(1, () => write(join(root, 'data.csv'), 'x'.repeat(MAX_FILE_BYTES + 1), 2_000_000));
+    expect(ck.sides(1, 1, 'data.csv')?.after).toBeNull();
+    const r = await ck.revert(1, 1, root);
+    expect(r).toEqual({ restored: [], skipped: ['data.csv (큰 파일이라 보관하지 않음)'] });
+    expect(statSync(join(root, 'data.csv')).size).toBe(MAX_FILE_BYTES + 1);
+  });
+
   test('폴더가 너무 크면 지점 없이 진행하고 예전 사본을 지운다', async () => {
     write(join(root, 'a.md'), 'a', 1_000_000);
     expect(await ck.sync(1, root, await snapshot(root))).toBe(true);
