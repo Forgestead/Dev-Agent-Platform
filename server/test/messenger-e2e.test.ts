@@ -137,13 +137,16 @@ describe('메신저 왕복(가짜 Bot API)', () => {
     fake.say('작업 목록');
     fake.say('이슈 상태');
     fake.say('다른 대화의 글', 9999);
-    await until(() => fake.sent().length >= 3, '세 답');
-    const sent = fake.sent();
+    // 기동 끝에 시작 알림(시스템 알림 — Java onReady)
+    await until(() => fake.sent().some((t) => t.startsWith('[봇] 시작됨 — ')), '시작 알림');
+    const replies = () => fake.sent().filter((t) => !t.startsWith('[봇] 시작됨'));
+    await until(() => replies().length >= 3, '세 답');
+    const sent = replies();
     expect(sent[0]).toStartWith('[안내] 쓸 수 있는 명령입니다.');
     expect(sent[1]).toStartWith('[작업] ');
     expect(sent[2]).toStartWith('[이슈] ');
     await Bun.sleep(300);
-    expect(fake.sent()).toHaveLength(3); // 다른 대화의 글에는 답하지 않는다
+    expect(replies()).toHaveLength(3); // 다른 대화의 글에는 답하지 않는다
     expect(new Settings(database.db).get('messenger_cursor.telegram')).not.toBeNull();
 
     // 화면: 메신저 탭과 연동 카드
@@ -163,6 +166,15 @@ describe('메신저 왕복(가짜 Bot API)', () => {
     );
     expect(await test.json()).toMatchObject({ ok: true, message: '자기방으로 테스트 메시지를 보냈습니다' });
     expect(fake.sent().at(-1)).toStartWith('[봇] 연동 테스트 — ');
+  }, 30_000);
+
+  test('--check 처럼 메신저를 끄고 띄우면 받지도 보내지도 않는다(알림함에는 시작을 남긴다)', async () => {
+    const { handler, base } = start();
+    await services.start({ messenger: false });
+    await Bun.sleep(300);
+    expect(fake.calls.filter((c) => c.method === 'getUpdates' || c.method === 'sendMessage')).toEqual([]);
+    const notices = (await (await handler(new Request(`${base}/api/notifications`))).json()) as { items: { title: string }[] };
+    expect(notices.items.map((n) => n.title)).toContain('Dev Agent 시작됨');
   }, 30_000);
 
   test('멈추면 기다리던 수신을 깨우고 끝난다', async () => {

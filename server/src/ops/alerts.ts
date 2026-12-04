@@ -13,7 +13,7 @@ export interface AlertOptions {
   /** 오류 알림 사이의 최소 간격(같은 오류가 반복될 때 쏟아지지 않게). */
   readonly cooldownMs?: number;
   readonly now?: () => number;
-  /** 메신저의 자기 대화로도 보낸다(시스템 알림을 켰을 때). 메신저를 옮길 때 연결한다. */
+  /** 메신저의 자기 대화로도 보낸다(조립이 `command/channels.ts` 의 `systemSender` 를 넘긴다 — 시스템 알림을 켰을 때만 보낸다). */
   readonly sendSelf?: (text: string) => void;
 }
 
@@ -32,6 +32,19 @@ export class AlertService implements Alerts {
     this.#cooldownMs = options.cooldownMs ?? COOLDOWN_MS;
     this.#now = options.now ?? Date.now;
     this.#sendSelf = options.sendSelf ?? null;
+  }
+
+  /** 기동이 끝났다(Java `AlertService.onReady`): 알림함에 「Dev Agent 시작됨」, 메신저로 「[봇] 시작됨 — 시각」. */
+  ready(options: { readonly messenger?: boolean } = {}): void {
+    this.#notifications.add('system', 'info', 'Dev Agent 시작됨', null, '/platform.html');
+    if (this.#sendSelf === null || options.messenger === false) {
+      return;
+    }
+    try {
+      this.#sendSelf(`[봇] 시작됨 — ${stamp(new Date(this.#now()))}`);
+    } catch (e) {
+      log.warn(`시작 알림 실패(무시): ${(e as Error).name}`);
+    }
   }
 
   alert(context: string, error: unknown): void {

@@ -66,8 +66,11 @@ export interface Services {
   /** `createHandler` 에 넘길 라우트. */
   readonly routes: readonly ((app: Hono) => void)[];
   readonly status: StatusSources;
-  /** 기동 정리(작업 중이던 세션 닫기)와 주기 작업 시작. */
-  start(): Promise<void>;
+  /**
+   * 기동 정리(작업 중이던 세션 닫기)와 주기 작업 시작. `messenger: false` 면 메신저를 받지도(수신 루프) 보내지도(시작 알림) 않는다 —
+   * `--check` 가 운영 중인 봇과 같은 토큰으로 getUpdates 를 불러 다투거나 글을 읽음 처리하지 않게.
+   */
+  start(options?: { readonly messenger?: boolean }): Promise<void>;
   /** 주기 작업과 메신저 수신을 멈춘다(돌고 있는 세션은 건드리지 않는다). 수신 루프가 끝나기를 기다린다 — 그 뒤에 DB 를 닫는다. */
   stop(): Promise<void>;
 }
@@ -208,7 +211,7 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
       mcpRoutes(mcp),
       notificationRoutes(notifications),
       usageRoutes(usageService),
-      // 연동 카드: 메신저는 옮기기 전이라 「메신저 없음」
+      // 연동 카드: 포트의 상태·연결 시험(메신저·코딩 에이전트)
       platformRoutes({ messenger, agent, models: () => agentConfig.models() }),
       messengerRoutes(messenger),
       maintainRoutes(maintain),
@@ -223,7 +226,8 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
       setup: () => [...(config.issue.enabled ? [] : ['GitHub 연결(이슈 에이전트·질의)']), ...(messenger.connected ? [] : ['메신저 연결(선택)'])],
       db: () => 'embedded',
     },
-    async start() {
+    async start(options = {}) {
+      const withMessenger = options.messenger !== false;
       skills.start();
       await issues.start();
       research.start();
@@ -232,7 +236,11 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
       issueScheduler.start();
       researchScheduler.start();
       // 자기 대화 수신은 마지막에(기능 모듈이 다 뜬 뒤 명령을 받는다). 메신저가 없으면 시작하지 않는다
-      receiver.start();
+      if (withMessenger) {
+        receiver.start();
+      }
+      // 시작 알림: 알림함에 「Dev Agent 시작됨」, 메신저로 「[봇] 시작됨」(시스템 알림을 켰을 때 — Java onReady)
+      alerts.ready({ messenger: withMessenger });
     },
     async stop() {
       issueScheduler.stop();
