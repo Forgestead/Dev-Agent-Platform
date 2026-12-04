@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { listen } from '../src/http/listen.ts';
-import { IMPORT_USAGE, parseImportArgs, runImport } from '../src/importer/cli.ts';
-import { EMBEDDED_PORT, findPgCtl, jdbcToUrl, resolveSource } from '../src/importer/legacy-home.ts';
+import { backupFileFor, IMPORT_USAGE, parseImportArgs, runImport } from '../src/importer/cli.ts';
+import { EMBEDDED_PORT, findPgCtl, jdbcToUrl, resolveSource, withEmbeddedServer } from '../src/importer/legacy-home.ts';
 import { explicitOptions } from '../src/importer/postgres.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'dev-agent-import-src-'));
@@ -68,6 +68,9 @@ describe('원본 풀기', () => {
   test('못 푸는 원본은 이유와 함께 멈춘다', () => {
     expect(() => resolveSource('', root)).toThrow('옮겨 올 원본을 주세요');
     expect(() => resolveSource('jdbc:postgresql://h/db', root)).toThrow('postgres://');
+    // 비밀번호의 % 를 인코딩하지 않으면 무엇이 틀렸는지 알린다(비밀번호는 싣지 않는다)
+    expect(() => resolveSource('postgres://dev:50%off@db/agent', root)).toThrow(/% 는 %25 로/);
+    expect(() => resolveSource('postgres://dev:50%off@db/agent', root)).not.toThrow(/50%off/);
     expect(() => resolveSource(join(root, 'no-such-home'), root)).toThrow('옛 홈 폴더가 없습니다');
     expect(() => resolveSource(oldHome([]), root)).toThrow('옛 DB 를 찾지 못했습니다');
     // 서버 배포: DB_URL 은 기동 때 만들어 .env 에 없다
@@ -79,7 +82,9 @@ describe('원본 풀기', () => {
     expect(jdbcToUrl('jdbc:postgresql://h/db?user=a&password=b&sslmode=require&ApplicationName=x')).toBe('postgres://a:b@h/db?sslmode=require');
     expect(jdbcToUrl('jdbc:postgresql://h/db?user=a&currentSchema=app', 'override')).toBe('postgres://override@h/db?search_path=app');
     expect(jdbcToUrl('jdbc:postgresql:devagent')).toBe('postgres://127.0.0.1:5432/devagent');
-    expect(jdbcToUrl('jdbc:postgresql://h:6543/')).toBe('postgres://h:6543/postgres');
+    // DB 이름이 없으면 비워 둔다 — 붙을 때 사용자 이름(pgjdbc·libpq 와 같다)
+    expect(jdbcToUrl('jdbc:postgresql://h:6543/', 'devagent')).toBe('postgres://devagent@h:6543/');
+    expect(explicitOptions(jdbcToUrl('jdbc:postgresql://h:6543/', 'devagent'))).toMatchObject({ database: 'devagent', username: 'devagent' });
     expect(() => jdbcToUrl('jdbc:postgresql://h1,h2/db')).toThrow('호스트가 여럿');
     expect(() => jdbcToUrl('jdbc:mysql://h/db')).toThrow('DB_URL 을 읽지 못했습니다');
   });
@@ -87,7 +92,9 @@ describe('원본 풀기', () => {
   test('연결 옵션: 주소의 부분을 옵션으로 못 박는다(PGDATABASE 같은 환경변수가 앞서지 않게), 비밀번호가 없으면 비워 둔다', () => {
     expect(explicitOptions('postgres://postgres@127.0.0.1:54329/postgres')).toEqual({ hostname: '127.0.0.1', port: 54329, database: 'postgres', username: 'postgres' });
     expect(explicitOptions('postgres://a:p%40ss@[::1]/db')).toEqual({ hostname: '::1', port: 5432, database: 'db', username: 'a', password: 'p@ss' });
-    expect(explicitOptions('postgres://h')).toEqual({ hostname: 'h', port: 5432, database: 'postgres' });
+    expect(explicitOptions('postgres://dev@h')).toEqual({ hostname: 'h', port: 5432, database: 'dev', username: 'dev' });
+    expect(explicitOptions('postgres://h')).toEqual({ hostname: 'h', port: 5432 });
+    expect(() => explicitOptions('postgres://dev:50%off@h/db')).toThrow('비밀번호에 퍼센트 인코딩이 잘못된 글자');
   });
 });
 
@@ -115,7 +122,38 @@ describe('옛 내장 DB 실행 파일 찾기', () => {
   });
 });
 
+describe('옛 내장 DB 띄우기', () => {
+  test.skipIf(process.platform === 'win32')('띄우기가 실패하면(시간 초과 등) 계속 뜨는 중일 수 있는 서버를 내려 둔다', async () => {
+    const home = oldHome([], true);
+    const bin = join(home, 'pg-bin', 'PG-fake', 'bin');
+    mkdirSync(bin, { recursive: true });
+    const calls = join(home, 'calls.txt');
+    // 가짜 pg_ctl: 받은 명령(start/stop)을 적고, start 는 실패한다
+    writeFileSync(join(bin, 'pg_ctl'), `#!/bin/sh\nfor a in "$@"; do last="$a"; done\necho "$last" >> "${calls}"\n[ "$last" = stop ]\n`);
+    chmodSync(join(bin, 'pg_ctl'), 0o755);
+    const source = resolveSource(home, root);
+    if (source.kind !== 'embedded') {
+      throw new Error('내장 DB 원본이어야 한다');
+    }
+    const closed = listen(0);
+    const port = closed.port;
+    await closed.server.stop(true);
+    await expect(withEmbeddedServer({ ...source, port }, async () => 'x')).rejects.toThrow('옛 내장 DB 를 띄우지 못했습니다');
+    expect(readFileSync(calls, 'utf8').trim().split('\n')).toEqual(['start', 'stop']);
+  });
+});
+
 describe('명령줄 --import', () => {
+  test('바꾸기 전 사본은 시각을 붙여 앞 사본을 덮지 않는다', () => {
+    const home = join(root, 'backups');
+    mkdirSync(home, { recursive: true });
+    const at = new Date(2026, 11, 5, 9, 8, 7);
+    const first = backupFileFor(home, at);
+    expect(first).toBe(join(home, 'dev-agent.db.before-import-20261205-090807'));
+    writeFileSync(first, 'A');
+    expect(backupFileFor(home, at)).toBe(join(home, 'dev-agent.db.before-import-20261205-090807-2'));
+  });
+
   test('인자 읽기', () => {
     expect(parseImportArgs(['--import', '/old'])).toEqual({ source: '/old', replace: false });
     expect(parseImportArgs(['--replace', '--import', 'postgres://h/db'])).toEqual({ source: 'postgres://h/db', replace: true });

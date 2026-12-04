@@ -10,8 +10,8 @@ import * as schema from '../db/schema.ts';
  * 원본에 그 컬럼이 없으면 기본값을 넣는다. 이름이 바뀐 컬럼·값만 아래 표에 적는다.
  */
 
-/** SQLite 에 넣을 값의 종류(Drizzle 컬럼 형식에서 정한다). */
-export type ColumnKind = 'integer' | 'timestamp' | 'boolean' | 'text';
+/** SQLite 에 넣을 값의 종류(Drizzle 컬럼 형식에서 정한다). timestamp = 밀리초, timestamp_s = 초(`integer({mode:'timestamp'})`). */
+export type ColumnKind = 'integer' | 'timestamp' | 'timestamp_s' | 'boolean' | 'text';
 
 export interface TargetColumn {
   readonly name: string;
@@ -56,7 +56,9 @@ const KINDS: Readonly<Record<string, ColumnKind>> = {
 function targetTable(table: SQLiteTable): TargetTable {
   const config = getTableConfig(table);
   const columns = config.columns.map((c): TargetColumn => {
-    const kind = KINDS[c.columnType];
+    const base = KINDS[c.columnType];
+    // 같은 SQLiteTimestamp 라도 mode 가 'timestamp' 면 초 단위다
+    const kind = base === 'timestamp' && (c as { mode?: string }).mode === 'timestamp' ? 'timestamp_s' : base;
     if (kind === undefined) {
       throw new Error(`옮길 수 없는 컬럼 형식: ${config.name}.${c.name} (${c.columnType})`);
     }
@@ -78,7 +80,16 @@ function targetTable(table: SQLiteTable): TargetTable {
   return { name: config.name, key: primary.name, autoIncrement, columns };
 }
 
-export const TARGET_TABLES: readonly TargetTable[] = ORDER.map(targetTable);
+let targetTables: readonly TargetTable[] | null = null;
+
+/**
+ * 옮길 테이블(처음 부를 때 만든다 — 모듈을 불러올 때 만들면, 옮길 수 없는 형식의 컬럼이 스키마에 생겼을 때 이전 명령이 아니라
+ * 앱 기동 전체가 실패한다. 설치 점검도 이 모듈을 불러온다).
+ */
+export function targetTablesOf(): readonly TargetTable[] {
+  targetTables ??= ORDER.map(targetTable);
+  return targetTables;
+}
 
 /**
  * 옛 이름 컬럼(Java `IssueSessionMapper.ensureColumns` 가 기동 때 바꾸던 것). 원본에 옛 이름만 있으면 그것을 읽고,
@@ -127,6 +138,8 @@ export function toTarget(kind: ColumnKind, value: unknown): number | string | nu
       return toInteger(value);
     case 'timestamp':
       return toMillis(value);
+    case 'timestamp_s':
+      return Math.floor(toMillis(value) / 1000);
     case 'boolean':
       return toBoolean(value);
     case 'text':

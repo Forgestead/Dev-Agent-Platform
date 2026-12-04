@@ -2,10 +2,12 @@ import type { Database, Statement } from 'bun:sqlite';
 
 import { snapshot } from '../db/migrate.ts';
 import type { AppDatabase } from '../db/database.ts';
-import { convertRow, planTable, TARGET_TABLES, type TablePlan, type TargetTable } from './plan.ts';
+import { convertRow, planTable, type TablePlan, type TargetTable, targetTablesOf } from './plan.ts';
 
 /** 원본 DB(옛 설치의 PostgreSQL). 읽기만 한다. */
 export interface ImportSource {
+  /** 어느 DB·스키마를 읽는지(오류 글에 쓴다 — 예: `devagent DB 의 public 스키마`) */
+  readonly where: string;
   /** 원본에 있는 테이블 이름 */
   tables(): Promise<ReadonlySet<string>>;
   /** 테이블의 컬럼 이름 */
@@ -78,9 +80,17 @@ export async function importInto(database: Pick<AppDatabase, 'sqlite'>, source: 
   const batch = options.batchSize ?? DEFAULT_BATCH;
 
   // 1. 계획: 원본을 모두 살핀다(쓰기 전에 옮길 수 없는 것을 찾는다)
+  const targets = targetTablesOf();
   const sourceTables = await source.tables();
+  // 엉뚱한 DB·스키마(주소의 DB 이름 틀림, 사용자 이름의 빈 스키마)면 0건을 「옮겼다」 하고 --replace 가 지금 데이터를 지운다 → 멈춘다.
+  // 설정 테이블은 Java 판이 첫 기동 때 반드시 만든다.
+  if (!sourceTables.has('bot_setting')) {
+    throw new ImportError(
+      `원본(${source.where})에 Dev Agent 의 테이블이 없습니다(bot_setting 이 없음). 주소의 DB 이름과 스키마(search_path)를 확인하세요.`,
+    );
+  }
   const plans: TablePlan[] = [];
-  for (const table of TARGET_TABLES) {
+  for (const table of targets) {
     const columns = sourceTables.has(table.name) ? await source.columns(table.name) : null;
     try {
       plans.push(planTable(table, columns));
@@ -88,11 +98,11 @@ export async function importInto(database: Pick<AppDatabase, 'sqlite'>, source: 
       throw new ImportError((e as Error).message);
     }
   }
-  const known = new Set(TARGET_TABLES.map((t) => t.name));
+  const known = new Set(targets.map((t) => t.name));
   const ignoredTables = [...sourceTables].filter((t) => !known.has(t)).sort();
 
   // 2. 이 홈의 DB 가 비어 있는지
-  const used = TARGET_TABLES.map((t) => ({ name: t.name, rows: count(database, t.name) })).filter((t) => t.rows > 0);
+  const used = targets.map((t) => ({ name: t.name, rows: count(database, t.name) })).filter((t) => t.rows > 0);
   let backup: string | null = null;
   if (used.length > 0) {
     if (options.replace !== true) {
@@ -125,7 +135,14 @@ export async function importInto(database: Pick<AppDatabase, 'sqlite'>, source: 
     }
     sqlite.run('COMMIT');
   } catch (e) {
-    sqlite.run('ROLLBACK');
+    // 디스크 가득 참·입출력 오류 같은 것은 SQLite 가 이미 되돌렸다 — 그때 ROLLBACK 이 내는 오류로 진짜 이유를 덮지 않는다
+    if (sqlite.inTransaction) {
+      try {
+        sqlite.run('ROLLBACK');
+      } catch {
+        // 진짜 이유(e)를 알린다
+      }
+    }
     if (e instanceof ImportError) {
       throw e;
     }

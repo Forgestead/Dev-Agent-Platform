@@ -2,14 +2,14 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { is } from 'drizzle-orm';
 import { SQLiteTable, getTableConfig } from 'drizzle-orm/sqlite-core';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { type AppDatabase, openMemoryDatabase } from '../src/db/database.ts';
 import * as schema from '../src/db/schema.ts';
 import { type ImportSource, ImportError, importInto } from '../src/importer/importer.ts';
-import { TARGET_TABLES, toTarget } from '../src/importer/plan.ts';
+import { targetTablesOf, toTarget } from '../src/importer/plan.ts';
 
 type Row = Record<string, unknown>;
 
@@ -21,6 +21,7 @@ interface FakeTable {
 
 /** 옛 설치의 PostgreSQL 대신: 넣어 둔 표를 키 순서로 내준다. 받은 요청을 기록한다. */
 class FakeSource implements ImportSource {
+  readonly where = '시험 원본';
   readonly pages: { table: string; columns: readonly string[]; after: unknown }[] = [];
   failOn: string | null = null;
 
@@ -39,7 +40,9 @@ class FakeSource implements ImportSource {
       throw new Error('원본 연결이 끊겼습니다');
     }
     this.pages.push({ table, columns, after });
-    const cmp = (a: unknown, b: unknown) => (typeof a === 'string' ? String(a).localeCompare(String(b)) : Number(a) - Number(b));
+    // PostgreSQL 처럼: 숫자 키(BIGINT 는 글로 온다)는 수로, 글 키는 글로 비교한다('10' 이 '9' 앞에 오지 않게)
+    const numeric = (v: unknown) => typeof v === 'number' || (typeof v === 'string' && /^-?\d+$/.test(v));
+    const cmp = (a: unknown, b: unknown) => (numeric(a) && numeric(b) ? Number(a) - Number(b) : String(a).localeCompare(String(b)));
     return this.data[table]!.rows.filter((r) => after === null || cmp(r[key], after) > 0)
       .sort((a, b) => cmp(a[key], b[key]))
       .slice(0, limit)
@@ -90,7 +93,7 @@ function javaSource(): Record<string, FakeTable> {
         { id: '2', session_id: '3', kind: 'GITLAB', message: 'MR 만듦', detail: null, created_at: T0 },
         { id: '5', session_id: '3000000001', kind: 'TEXT', message: '작업 공간', detail: '긴 본문\n두 줄', created_at: T1 },
       ],
-      seq: 5,
+      seq: 3, // 원본 순번이 가장 큰 id 보다 작게 나와도(순번을 바꾼 DB) 가장 큰 id 다음부터 쓴다
     },
     claude_usage: {
       columns: ['id', 'at', 'source', 'stage', 'model', 'ref', 'input_tokens', 'output_tokens', 'cache_read', 'cache_create', 'limit_hit'],
@@ -161,9 +164,10 @@ describe('데이터 이전 — 계획', () => {
       .filter((t): t is SQLiteTable => is(t, SQLiteTable))
       .map((t) => getTableConfig(t).name)
       .sort();
-    expect(TARGET_TABLES.map((t) => t.name).sort()).toEqual(all);
-    expect(TARGET_TABLES.find((t) => t.name === 'issue_session')).toMatchObject({ key: 'id', autoIncrement: true });
-    expect(TARGET_TABLES.find((t) => t.name === 'bot_setting')).toMatchObject({ key: 'key', autoIncrement: false });
+    const targets = targetTablesOf();
+    expect(targets.map((t) => t.name).sort()).toEqual(all);
+    expect(targets.find((t) => t.name === 'issue_session')).toMatchObject({ key: 'id', autoIncrement: true });
+    expect(targets.find((t) => t.name === 'bot_setting')).toMatchObject({ key: 'key', autoIncrement: false });
   });
 
   test('값 바꾸기: BIGINT 글·Date·참거짓 글을 SQLite 값으로, 맞지 않으면 예외', () => {
@@ -171,6 +175,8 @@ describe('데이터 이전 — 계획', () => {
     expect(toTarget('integer', 12n)).toBe(12);
     expect(toTarget('timestamp', T0)).toBe(T0.getTime());
     expect(toTarget('timestamp', '2026-11-01T09:00:00.123Z')).toBe(T0.getTime());
+    // integer({ mode: 'timestamp' }) 는 초 단위
+    expect(toTarget('timestamp_s', T0)).toBe(Math.floor(T0.getTime() / 1000));
     expect(toTarget('boolean', 't')).toBe(1);
     expect(toTarget('boolean', false)).toBe(0);
     expect(toTarget('text', 'abc')).toBe('abc');
@@ -288,6 +294,19 @@ describe('데이터 이전 — 옮기기', () => {
     expect(d.db.select().from(schema.issueSession).all()[0]!.feedbackRounds).toBe(0);
   });
 
+  test('엉뚱한 DB·스키마(Dev Agent 테이블이 없음)면 0건을 옮겼다 하지 않고 멈춘다 — --replace 여도 지금 데이터를 지우지 않는다', async () => {
+    const d = memory();
+    d.db.insert(schema.notification).values({ kind: 'system', level: 'info', title: '지금 데이터' }).run();
+    const empty = new FakeSource({ users: { columns: ['id'], rows: [] } });
+    const dir = mkdtempSync(join(tmpdir(), 'dev-agent-import-'));
+    dirs.push(dir);
+    await expect(importInto(d, empty, { replace: true, backupFile: join(dir, 'b.db') })).rejects.toThrow(
+      '원본(시험 원본)에 Dev Agent 의 테이블이 없습니다(bot_setting 이 없음)',
+    );
+    expect(count(d, 'notification')).toBe(1);
+    expect(existsSync(join(dir, 'b.db'))).toBe(false);
+  });
+
   test('꼭 있어야 할 컬럼이 원본에 없으면 아무것도 쓰지 않고 멈춘다', async () => {
     const d = memory();
     const data = javaSource();
@@ -316,13 +335,16 @@ describe('데이터 이전 — 옮기기', () => {
   test('여러 묶음으로 나눠 읽는다(앞 묶음 마지막 키 다음부터)', async () => {
     const d = memory();
     const data = javaSource();
-    data.issue_event!.rows = Array.from({ length: 5 }, (_, i) => ({ id: String(i + 1), session_id: '3', kind: 'INFO', message: `m${i}`, detail: null, created_at: T0 }));
+    data.issue_event!.rows = Array.from({ length: 12 }, (_, i) => ({ id: String(i + 1), session_id: '3', kind: 'INFO', message: `m${i}`, detail: null, created_at: T0 }));
     const source = new FakeSource(data);
-    await importInto(d, source, { batchSize: 2 });
-    expect(count(d, 'issue_event')).toBe(5);
-    expect(source.pages.filter((p) => p.table === 'issue_event').map((p) => p.after)).toEqual([null, '2', '4']);
+    await importInto(d, source, { batchSize: 5 });
+    expect(count(d, 'issue_event')).toBe(12);
+    expect(source.pages.filter((p) => p.table === 'issue_event').map((p) => p.after)).toEqual([null, '5', '10']);
+    expect(d.db.select().from(schema.issueEvent).all().map((e) => e.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     // 글 키 테이블도 같은 방식
-    expect(source.pages.filter((p) => p.table === 'bot_setting').map((p) => p.after)).toEqual([null, 'projects']);
+    const small = new FakeSource(javaSource());
+    await importInto(memory(), small, { batchSize: 2 });
+    expect(small.pages.filter((p) => p.table === 'bot_setting').map((p) => p.after)).toEqual([null, 'projects']);
   });
 
   test('이 홈의 DB 에 데이터가 있으면 멈추고, --replace 면 사본을 뜬 뒤 바꾼다', async () => {

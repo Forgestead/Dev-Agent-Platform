@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { openDatabase } from '../src/db/database.ts';
 import * as schema from '../src/db/schema.ts';
 import { listen } from '../src/http/listen.ts';
-import { IMPORT_BACKUP_FILE, runImport } from '../src/importer/cli.ts';
+import { IMPORT_BACKUP_PREFIX, runImport } from '../src/importer/cli.ts';
 import { capture } from '../src/platform/capture.ts';
 import { cleanEnv } from '../src/platform/child-env.ts';
 import { realPath } from '../src/platform/real-path.ts';
@@ -203,7 +203,7 @@ run('데이터 이전 — 실제 PostgreSQL', () => {
     expect(await runImport(['--import', oldHome], home, (l) => again.push(l))).toBe(1);
     expect(again.join('\n')).toContain('이미 데이터가 있습니다');
     expect(await runImport(['--import', oldHome, '--replace'], home, () => {})).toBe(0);
-    expect(existsSync(join(home, IMPORT_BACKUP_FILE))).toBe(true);
+    expect(readdirSync(home).filter((n) => n.startsWith(`${IMPORT_BACKUP_PREFIX}-`))).toHaveLength(1);
   }, 180_000);
 
   test('옛 내장 DB 가 떠 있으면 그 서버에 붙고, postgres 주소로도 옮긴다', async () => {
@@ -227,6 +227,40 @@ run('데이터 이전 — 실제 PostgreSQL', () => {
       await stopOld();
     }
   }, 180_000);
+
+  test.skipIf(process.platform === 'win32')('옮기는 중에 중단(Ctrl+C·SIGTERM)하면 잠깐 띄운 옛 DB 를 내리고 끝낸다', async () => {
+    writeEnv(oldHome, [`ADMIN_PORT=${freePort()}`, `DB_EMBEDDED_PORT=${freePort()}`]);
+    const home = join(root, 'new-5');
+    writeEnv(home, [`ADMIN_PORT=${freePort()}`]);
+    const child = Bun.spawn([process.execPath, '--no-env-file', resolve(import.meta.dir, '../src/main.ts'), '--import', oldHome], {
+      cwd: home,
+      env: cleanEnv(),
+      stdout: 'pipe',
+      stderr: 'ignore',
+    });
+    // 「잠깐 띄웁니다」가 나오면(pg_ctl start 를 부르는 중) 중단 신호를 보낸다
+    const reader = child.stdout.getReader();
+    let seen = '';
+    while (!seen.includes('잠깐 띄웁니다')) {
+      const { value, done } = await reader.read();
+      if (done) {
+        break;
+      }
+      seen += new TextDecoder().decode(value);
+    }
+    child.kill('SIGINT');
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) {
+        break;
+      }
+      seen += new TextDecoder().decode(value);
+    }
+    const code = await child.exited;
+    expect(code, seen).toBe(130);
+    expect(seen).toContain('중단합니다 — 옛 내장 DB 를 내립니다');
+    expect(existsSync(join(dataDir, 'postmaster.pid'))).toBe(false);
+  }, 120_000);
 
   test('옛 앱이 아직 돌고 있으면(화면 포트가 열려 있음) 옮기지 않는다', async () => {
     const running = listen(0);

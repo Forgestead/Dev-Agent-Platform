@@ -199,7 +199,7 @@ export function databaseCheck(database: Pick<AppDatabase, 'db' | 'file'>, home?:
           '데이터베이스',
           'warn',
           `${detail} — 이 홈에 옛 판(Java)의 데이터(${EMBEDDED_DATA_DIR})가 있지만 옮기지 않았습니다`,
-          '앱을 끄고 이 홈 폴더에서 dev-agent --import . 를 실행하면 옛 데이터를 옮깁니다(이미 새 판에서 쓴 데이터가 있으면 --replace — 사본을 떠 둡니다).',
+          '앱을 끄고 이 홈 폴더에서 dev-agent --import . --replace 를 실행하면 옛 데이터를 옮깁니다. 새 판이 한 번 뜨며 만든 데이터(기본 스킬·알림)는 사본(dev-agent.db.before-import-<시각>)을 떠 둔 뒤 바꿉니다.',
         );
       }
       return check('db', '데이터베이스', 'ok', `${detail} · 옛 판에서 옮김(${imported.value ?? '?'})`);

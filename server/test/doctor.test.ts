@@ -222,7 +222,8 @@ describe('설치 점검 — 항목', () => {
       const pending = databaseCheck(d, home);
       expect(pending.status).toBe('warn');
       expect(pending.detail).toContain('옮기지 않았습니다');
-      expect(pending.hint).toContain('dev-agent --import .');
+      // 설치 점검이 돈다 = 새 판이 이미 떠서 기본 데이터를 만들었다 → --replace 없이는 「이미 데이터가 있습니다」로 멈춘다
+      expect(pending.hint).toContain('dev-agent --import . --replace');
       d.db.insert(botSetting).values({ key: 'imported_from', value: '옛 내장 PostgreSQL(/old) · 2026-12-05T00:00:00.000Z' }).run();
       const done = databaseCheck(d, home);
       expect(done.status).toBe('ok');
