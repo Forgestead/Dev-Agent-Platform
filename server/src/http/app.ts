@@ -4,10 +4,13 @@ import type { AppConfig } from '../config/config.ts';
 import { log } from '../log.ts';
 import { NO_SOURCES, type StatusSources, systemStatus } from '../system/status.ts';
 import { checkAccess } from './access-control.ts';
+import { ParamError } from './params.ts';
 import { serveStatic } from './static.ts';
 
 export interface AppDeps {
   status?: StatusSources;
+  /** 기능 모듈의 라우트(모듈을 옮길 때마다 여기에 더한다). */
+  routes?: readonly ((app: Hono) => void)[];
 }
 
 export type Handler = (req: Request) => Promise<Response>;
@@ -38,6 +41,9 @@ function createApp(config: AppConfig, deps: AppDeps): Hono {
   app.get('/admin.html', (c) => c.redirect('/messenger.html'));
 
   app.get('/api/system/status', (c) => c.json(systemStatus(config, status)));
+  for (const register of deps.routes ?? []) {
+    register(app);
+  }
 
   app.notFound(async (c) => {
     const method = c.req.method;
@@ -56,6 +62,9 @@ function createApp(config: AppConfig, deps: AppDeps): Hono {
   });
 
   app.onError((err, c) => {
+    if (err instanceof ParamError) {
+      return c.json({ ok: false, result: err.message }, 400);
+    }
     // 응답에는 내부 오류 내용을 싣지 않는다
     log.error(`요청 처리 중 오류: ${c.req.method} ${c.req.path} — ${err.message}`);
     return c.json({ ok: false, result: '요청을 처리하지 못했습니다.' }, 500);
