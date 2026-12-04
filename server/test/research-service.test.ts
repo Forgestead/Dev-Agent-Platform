@@ -681,7 +681,7 @@ describe('조회', () => {
     h.agent.running.set('sid-1', { model: 'opus', effort: 'high', stage: 'ANALYZE', startedAt: 1234 });
     const b = await h.service.submit({ question: '둘', projects: ['batch'] });
 
-    const view = h.service.overview(80) as { threads: Record<string, unknown>[]; runningId: number; running: unknown; enabled: boolean; limited: boolean; limitUntil: unknown };
+    const view = h.service.overview(80);
     expect(view.enabled).toBe(true);
     expect(view.threads.map((t) => [t.id, t.state, t.followups])).toEqual([
       [b.id, NEW, 0],
@@ -701,7 +701,7 @@ describe('조회', () => {
     h.agent.script.push(result(DOC));
     await h.settle();
     expect(h.service.overview(1)).toMatchObject({ runningId: null });
-    expect((h.service.overview(1) as { threads: unknown[] }).threads).toHaveLength(1);
+    expect(h.service.overview(1).threads).toHaveLength(1);
     expect(h.service.overview(80).running).toBeUndefined();
   });
 

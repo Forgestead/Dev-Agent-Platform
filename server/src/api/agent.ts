@@ -1,6 +1,39 @@
 /** 이슈 에이전트 API 의 모양 — 서버(`http/issue-routes.ts`)와 화면이 함께 쓴다. */
 import type { LimitInfo } from './usage.ts';
 
+/** 이슈 세션 한 건(화면용 — DB 행 그대로에 시각은 ISO, 상태 판정 셋을 덧붙였다). */
+export interface IssueSessionView {
+  readonly id: number;
+  /** `owner/repo` */
+  readonly projectPath: string;
+  readonly issueNumber: number;
+  readonly issueTitle: string | null;
+  readonly issueUrl: string | null;
+  readonly defaultBranch: string | null;
+  /** NEW · PREPARING · READY · ANALYZING · DESIGN_WAIT · FIXING · VERIFYING · REVIEW_WAIT · PUSHING · DONE · ABORTED · FAILED */
+  readonly state: string;
+  readonly claudeSessionId: string | null;
+  readonly branchName: string | null;
+  readonly designText: string | null;
+  readonly changeSummary: string | null;
+  readonly commitSha: string | null;
+  readonly prUrl: string | null;
+  readonly lastError: string | null;
+  readonly feedbackRounds: number;
+  readonly verifyRounds: number;
+  readonly verifyResult: string | null;
+  readonly workType: string | null;
+  readonly baseBranch: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  /** 사람의 확인을 기다린다(DESIGN_WAIT·REVIEW_WAIT) */
+  readonly waiting: boolean;
+  /** 끝나지 않았다 */
+  readonly active: boolean;
+  /** 아직 시작 전(NEW·PREPARING·READY) */
+  readonly pending: boolean;
+}
+
 /** 실행 중인 에이전트 세션 정보. */
 export interface RunningInfo {
   readonly model: string;
@@ -11,10 +44,7 @@ export interface RunningInfo {
   readonly startedAt: number;
 }
 
-/**
- * `GET /api/agent/overview` — 상단바 상태 칩과 에이전트 화면이 부른다.
- * `sessions`(세션 목록)의 형식은 에이전트 화면을 옮길 때 붙인다.
- */
+/** `GET /api/agent/overview` — 상단바 상태 칩·홈·에이전트 화면이 부른다. */
 export interface AgentOverview {
   readonly enabled: boolean;
   readonly busy: boolean;
@@ -32,5 +62,6 @@ export interface AgentOverview {
   readonly activeRef: string | null;
   readonly nextRef: string | null;
   readonly subscribers: number;
-  readonly sessions: readonly unknown[];
+  /** 최근 세션(`limit` 개) */
+  readonly sessions: readonly IssueSessionView[];
 }

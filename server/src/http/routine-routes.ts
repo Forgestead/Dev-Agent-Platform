@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 
+import type { RoutineList } from '../api/lists.ts';
 import { InputError } from '../platform/input-error.ts';
 import { DAYS, dayList, nextRun, projectList } from '../routine/routine.ts';
 import type { RoutineService } from '../routine/routine-service.ts';
@@ -33,7 +34,7 @@ export function routineRoutes(service: RoutineService, now: () => number = Date.
             nextRunAt: next?.toISOString() ?? null,
           };
         }),
-      });
+      } satisfies RoutineList);
     });
 
     /** 등록(id 없음)·수정. projects·days 는 쉼표 구분. */

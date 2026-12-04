@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, inArray, notInArray } from 'drizzle-orm';
 
+import type { IssueSessionView } from '../api/agent.ts';
 import type { Db } from '../db/database.ts';
 import { issueSession } from '../db/schema.ts';
 import { DESIGN_WAIT, FINISHED, type IssueSession, isActive, isPending, isWaiting, NEW, NOT_ACTIVE, PREPARING, READY, REVIEW_WAIT } from './session.ts';
@@ -22,13 +23,11 @@ export interface NewSession {
 }
 
 /** 화면에 내려가는 세션 모양(시각은 ISO 문자열, 파생 값 포함 — Java 의 JSON 과 같다). */
-export interface IssueSessionView extends Omit<IssueSession, 'createdAt' | 'updatedAt'> {
-  readonly createdAt: string;
-  readonly updatedAt: string;
-  readonly waiting: boolean;
-  readonly active: boolean;
-  readonly pending: boolean;
-}
+/** 화면에 내려가는 세션 모양(화면과 함께 쓴다 — `api/agent.ts`). DB 에 열을 더하면 그 파일에도 더한다(아래 확인이 잡는다). */
+export type { IssueSessionView } from '../api/agent.ts';
+type MissingInView = Exclude<keyof IssueSession, keyof IssueSessionView>;
+/** 화면 계약에 빠진 열이 있으면 여기서 형 오류가 난다. */
+export const VIEW_HAS_ALL_COLUMNS: [MissingInView] extends [never] ? true : never = true;
 
 export function sessionView(s: IssueSession): IssueSessionView {
   return {

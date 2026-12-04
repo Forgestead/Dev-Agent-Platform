@@ -6,6 +6,7 @@ import { AgentError, AgentTimeoutError, type AskDecision, type RunRequest, type 
 import { READ_TOOLS } from '../src/workspace/service.ts';
 import { ABORTED, ASK, DONE, FAILED, NEW, ORIGIN_MESSENGER, RUNNING } from '../src/workspace/workspace.ts';
 import { result } from './support/issue-harness.ts';
+import type { WorkspaceOverview } from '../src/api/lists.ts';
 import { type WorkspaceHarness, workspaceHarness } from './support/workspace-harness.ts';
 
 let h: WorkspaceHarness;
@@ -15,6 +16,12 @@ afterEach(() => {
 });
 
 /** 밖에서 풀어 주는 에이전트 단계(겹침 시험용). */
+/** 켜진 설치의 개요로 좁힌다(꺼져 있으면 시험 실패). */
+function on(ov: WorkspaceOverview): Extract<WorkspaceOverview, { enabled: true }> {
+  expect(ov.enabled).toBe(true);
+  return ov as Extract<WorkspaceOverview, { enabled: true }>;
+}
+
 function held(): { step: (request: RunRequest) => Promise<RunResult>; started: Promise<RunRequest>; finish(r: RunResult): void; fail(e: Error): void } {
   let finish!: (r: RunResult) => void;
   let fail!: (e: Error) => void;
@@ -82,8 +89,8 @@ describe('등록', () => {
     const w = await h.register('paper', { mcp: 'db,gone, db', skills: 'gone,regression-test' });
     expect([w.mcpServers, w.opsMcp, w.skills]).toEqual(['db', true, 'regression-test']);
     const ov = h.service.overview();
-    expect(ov.mcpServers).toEqual([{ name: 'db', description: null, enabled: true }]);
-    expect((ov.workspaces as { mcp: string[]; skills: string[] }[])[0]).toMatchObject({ mcp: ['db'], skills: ['regression-test'] });
+    expect(on(ov).mcpServers).toEqual([{ name: 'db', description: null, enabled: true }]);
+    expect(on(ov).workspaces[0]).toMatchObject({ mcp: ['db'], skills: ['regression-test'] });
     h.close();
 
     // 옮기기 전: 화면이 빈 값을 보내도 Java 에서 옮겨 온 선택은 지우지 않는다
@@ -353,7 +360,7 @@ describe('확인 후 실행', () => {
     await until(() => h.service.thread(t.id, 0)!.pending.length === 1, '첫 확인');
     const detail = h.service.thread(t.id, 0)!;
     expect(detail.pending[0]).toMatchObject({ turnId: t.id, tool: 'Bash', summary: 'npm test', detail: 'npm   test\n\n# run' });
-    expect((h.service.overview().workspaces as { waiting: number; runningThread: number }[])[0]).toMatchObject({ waiting: 1, runningThread: t.id });
+    expect(on(h.service.overview()).workspaces[0]).toMatchObject({ waiting: 1, runningThread: t.id });
     expect(h.service.decide(detail.pending[0]!.id, true, false, null)).toBe(true);
 
     await until(() => h.service.thread(t.id, 0)!.pending.length === 1 && h.service.thread(t.id, 0)!.pending[0]!.tool === 'Edit', '두 번째 확인');
@@ -623,7 +630,7 @@ describe('조회', () => {
     ]);
     const ov = h.service.overview();
     expect(ov).toMatchObject({ enabled: true, models: ['fable', 'opus', 'sonnet', 'haiku'], defaultModel: 'sonnet', limited: false, limitUntil: null });
-    expect((ov.workspaces as { name: string; runningThread: number | null; exists: boolean }[]).map((w) => [w.name, w.runningThread, w.exists])).toEqual([
+    expect(on(ov).workspaces.map((w) => [w.name, w.runningThread, w.exists])).toEqual([
       ['infra', live.id, true],
       ['paper', null, true],
     ]);
