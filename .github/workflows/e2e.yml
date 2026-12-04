@@ -5,14 +5,12 @@ on:
   pull_request:
     paths:
       - 'server/**'
-      - 'src/main/resources/static/**'
       - 'e2e/**'
       - '.github/workflows/e2e.yml'
   push:
     branches: [main]
     paths:
       - 'server/**'
-      - 'src/main/resources/static/**'
       - 'e2e/**'
       - '.github/workflows/e2e.yml'
 

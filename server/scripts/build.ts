@@ -6,7 +6,7 @@ import { bundledPackages, noticesText, packageNotice, uniqueNotices, vendorNotic
 /**
  * 실행 파일 빌드: `bun run build [-- --target=<Bun 대상>] [--outfile=<경로>]`.
  *
- * 화면 파일(전환 동안은 Java 쪽 `src/main/resources/static`)을 실행 파일 안에 넣는다 — 받아서 실행만 해도 화면이 뜨게.
+ * 화면 파일(`server/static`)을 실행 파일 안에 넣는다 — 받아서 실행만 해도 화면이 뜨게.
  * 화면 파일마다 `import … with { type: 'file' }` 를 쓴 모듈을 만들고(`.build/static-assets.ts`), 그것을 등록한 뒤 앱을 시작하는
  * 진입점(`.build/entry.ts`)을 컴파일한다. 파일을 진입점으로 그냥 넘기면 Bun 이 HTML·JS 를 묶어 버려(실측) 내용이 바뀐다.
  *
@@ -16,7 +16,7 @@ import { bundledPackages, noticesText, packageNotice, uniqueNotices, vendorNotic
  */
 
 export const SERVER_DIR = resolve(import.meta.dir, '..');
-export const STATIC_SOURCE = resolve(SERVER_DIR, '../src/main/resources/static');
+export const STATIC_SOURCE = resolve(SERVER_DIR, 'static');
 const BUILD_DIR = join(SERVER_DIR, '.build');
 
 /** 폴더 안의 파일(상대 경로, `/` 구분, 정렬). */
