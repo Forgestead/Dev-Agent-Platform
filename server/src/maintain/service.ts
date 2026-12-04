@@ -45,10 +45,10 @@ const GIT_TIMEOUT_MS = 20_000;
 const PUSH_TIMEOUT_MS = 90_000;
 const STATUS_CACHE_MS = 3000;
 
-/** git 실행 결과. */
 /** 저장소 상태(캐시하는 부분 — `status()` 가 활성 여부·작업 중 여부를 덧붙인다). */
 type RepoStatus = Omit<Extract<MaintainStatus, { enabled: true }>, 'enabled' | 'busy'>;
 
+/** git 실행 결과. */
 export interface GitOut {
   readonly exit: number;
   readonly out: string;
