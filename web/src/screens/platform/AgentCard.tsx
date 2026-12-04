@@ -2,7 +2,7 @@ import type { AgentModels, AgentModelsInfo, ProjectListItem } from '@api/setting
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { api } from '../../lib/api.ts';
-import { changed, useOnChange, useOnShow } from '../../lib/changes.ts';
+import { changed, useRefresh } from '../../lib/changes.ts';
 import { Agent, Arrow, Plus, X } from '../../ui/icons.tsx';
 import { toast } from '../../ui/toast.tsx';
 import { RepoDialog } from './RepoDialog.tsx';
@@ -178,12 +178,11 @@ function Projects({ reload }: { readonly reload: number }) {
   useEffect(() => {
     void load();
   }, [load, reload]);
-  useOnShow(load);
-  useOnChange('projects', load);
+  useRefresh(['projects'], load);
 
   const add = async () => {
     const t = input.trim();
-    if (t === '') {
+    if (t === '' || adding) {
       return;
     }
     setAdding(true);
@@ -199,6 +198,7 @@ function Projects({ reload }: { readonly reload: number }) {
       }
     } catch {
       toast('추가 실패', 'err');
+      void load(); // 서버는 넣었는데 응답만 잃었을 수 있다
     }
     setAdding(false);
   };
@@ -268,7 +268,7 @@ function Projects({ reload }: { readonly reload: number }) {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 void add();
               }
             }}

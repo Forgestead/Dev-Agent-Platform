@@ -1,8 +1,7 @@
 import type { AgentOverview, IssueSessionView } from '@api/agent.ts';
-import type { ResultText } from '@api/settings.ts';
 import { useState } from 'react';
 
-import { postForm } from '../../lib/api.ts';
+import { api } from '../../lib/api.ts';
 import { ago, STATE_NAMES, stateClass } from '../../lib/format.ts';
 import { Agent, Arrow, Check, Send, Terminal, Warn, X } from '../../ui/icons.tsx';
 import { toast } from '../../ui/toast.tsx';
@@ -15,7 +14,7 @@ const ORDER: Readonly<Record<string, number>> = { NEW: 0, PREPARING: 1, ANALYZIN
 const STEPS = ['ANALYZING', 'DESIGN_WAIT', 'FIXING', 'VERIFYING', 'REVIEW_WAIT', 'PUSHING', 'DONE'] as const;
 const isWait = (s: IssueSessionView) => s.state === 'DESIGN_WAIT' || s.state === 'REVIEW_WAIT';
 
-export function IssueCard({ ov, failed, reload }: { readonly ov: AgentOverview | null; readonly failed: boolean; readonly reload: () => void }) {
+export function IssueCard({ ov, reload }: { readonly ov: AgentOverview | null; readonly reload: () => void }) {
   const [cmd, setCmd] = useState('');
   const later = () => setTimeout(reload, 800);
 
@@ -29,7 +28,7 @@ export function IssueCard({ ov, failed, reload }: { readonly ov: AgentOverview |
       return;
     }
     try {
-      toast((await postForm<ResultText>(`/api/agent/sessions/${target}/abort`)).result);
+      toast((await api.issues.abort(target)).result);
     } catch {
       toast('실행 실패', 'err');
     }
@@ -46,7 +45,7 @@ export function IssueCard({ ov, failed, reload }: { readonly ov: AgentOverview |
       return;
     }
     try {
-      toast(((await postForm<ResultText>('/api/issues-command', { cmd: t })).result || '').split('\n')[0] ?? '');
+      toast(((await api.issues.command(t)).result || '').split('\n')[0] ?? '');
     } catch {
       toast('실행 실패', 'err');
     }
@@ -113,7 +112,8 @@ export function IssueCard({ ov, failed, reload }: { readonly ov: AgentOverview |
             value={cmd}
             onChange={(e) => setCmd(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') {
+              // 한글 조합 중의 Enter 는 건너뛴다(조합을 끝내는 Enter 와 두 번 온다)
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 void command();
               }
             }}
@@ -130,7 +130,7 @@ export function IssueCard({ ov, failed, reload }: { readonly ov: AgentOverview |
         </span>
       </div>
       <div id="issueRecent">
-        {failed && ov === null ? null : ov !== null && !ov.enabled ? null : recent.length === 0 ? (
+        {ov === null || !ov.enabled ? null : recent.length === 0 ? (
           <div className="md-empty">세션 이력이 없습니다.</div>
         ) : (
           recent.map((x) => (
@@ -158,7 +158,7 @@ function ActiveSession({ s, busy, onAbort, onDone }: { readonly s: IssueSessionV
   const cur = ORDER[s.state] ?? 0;
   const reply = async (text: string | null) => {
     const t = (text ?? note).trim();
-    if (t === '') {
+    if (t === '' || sending) {
       return;
     }
     if (t === '중단') {
@@ -168,7 +168,7 @@ function ActiveSession({ s, busy, onAbort, onDone }: { readonly s: IssueSessionV
     setSending(true); // 연타 방지
     let ok = false;
     try {
-      const r = await postForm<ResultText>('/api/issues-reply', { text: t, sessionId: s.id });
+      const r = await api.issues.reply(t, s.id);
       ok = /전달했습니다/.test(r.result);
       toast(r.result, ok ? 'ok' : 'err');
     } catch {
@@ -227,7 +227,7 @@ function ActiveSession({ s, busy, onAbort, onDone }: { readonly s: IssueSessionV
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                     void reply(null);
                   }
                 }}
