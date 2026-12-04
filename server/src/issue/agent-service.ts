@@ -1,0 +1,2111 @@
+import { existsSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { AgentTimeoutError, type CodingAgent, type RunInfo, type RunResult, tokensText, UsageLimitError } from '../agent/coding-agent.ts';
+import type { IssueConfig } from '../config/issue.ts';
+import { log } from '../log.ts';
+import { type Alerts, errorText } from '../ops/alerts.ts';
+import type { AgentModels } from '../setting/agent-settings.ts';
+import { CLAUDE, ERROR, GIT, INFO, type IssueEventBus, type IssueEventView, REMOTE, REPLY, STATE } from './event-bus.ts';
+import type { GitRunner } from './git-runner.ts';
+import { type GitHubClient, type Issue, isClosed, isTrustedAssociation, ownerRepo, type Project } from './github-client.ts';
+import type { IssueNotifier } from './notifier.ts';
+import type { AddResult, IssueProjects, OwnRepo } from './projects.ts';
+import type { IssuePrompts } from './prompts.ts';
+import type { IssueReferences } from './references.ts';
+import type { IssueSessionStore } from './session-store.ts';
+import {
+  ABORTED,
+  ANALYZING,
+  DESIGN_WAIT,
+  DONE,
+  FAILED,
+  FIXING,
+  type IssueSession,
+  isActive,
+  isWaiting,
+  NEW,
+  PREPARING,
+  PUSHING,
+  READY,
+  REVIEW_WAIT,
+  sessionRef,
+  VERIFYING,
+} from './session.ts';
+import {
+  ABORT,
+  abbreviate,
+  abortChooseText,
+  APPROVE,
+  askDesign,
+  askReview,
+  closesIssue,
+  commitTypeFor,
+  conventionalTitle,
+  DIFF,
+  feedbackTypeLine,
+  firstLine,
+  hasRealSummary,
+  hasScanLabel,
+  isVerifyOnly,
+  lastLine,
+  looksLikeSentence,
+  norm,
+  parseSelfReply,
+  parseWorkType,
+  section,
+  splitSessionRef,
+  STATUS,
+  uniqueBranch,
+} from './texts.ts';
+import { allOk, checkStatus, parseVerdict, report as checkReport, type Verdict, type VerifyService } from './verify.ts';
+import { WorkQueue } from './work-queue.ts';
+
+/**
+ * GitHub 이슈 수정 에이전트 — 상태 기계 + 사용자와의 주고받기.
+ *
+ * ```
+ * 이슈 스캔(라벨) → NEW 큐 → [ANALYZING] 소스 준비 + 원인 분석·설계 → 알림 → DESIGN_WAIT
+ *   ↳ 답변 「진행」 → [FIXING] 코드 수정 → [VERIFYING] 검사 + 독립 리뷰 → 변경 요약 알림 → REVIEW_WAIT
+ *   ↳ 답변 「진행」 → [PUSHING] 컨벤션 브랜치 커밋·푸시 → 이슈 코멘트·Draft PR → DONE
+ *   ↳ 그 외 답변 = 피드백 → 같은 에이전트 세션에 이어서 재설계·재수정
+ *   ↳ 「중단」 → ABORTED (작업트리 정리)
+ * ```
+ *
+ * 긴 작업(분석·수정·검증·푸시)은 작업 줄(`WorkQueue`)에서 돈다: 같은 세션은 순서대로, 다른 세션끼리는 `concurrency` 건까지.
+ * 사용자 확인은 자기 대화와 에이전트 화면에서만 받는다. **상태 전이는 반드시 `#transition` 을 거친다**(이벤트 기록).
+ *
+ * 다른 흐름과 겹칠 수 있는 자리(선분석 ↔ 중단, 스캔 ↔ 수동 시작)는 DB 의 조건부 쓰기(`claimState`·`updateIf`)로 한쪽만 이긴다.
+ * `await` 사이에 다른 작업이 끼어들 수 있으니, 기다린 뒤에는 세션을 다시 읽거나 조건부로 쓴다.
+ */
+
+const PFX = '[이슈] ';
+
+const SELF_REPLY_GUIDE =
+  '자기방 답변은 「진행」「중단」「diff」「상태」「검증」(리뷰 대기에서 수정 없이 검증만 다시) 또는 「피드백: …」 만 인정합니다. 그 외 메시지는 무시합니다(상세 피드백은 대시보드에서).';
+
+const HELP = `이슈 에이전트 명령:
+• 이슈 상태 — 진행 중 세션/큐 현황
+• 이슈 목록 — 최근 세션 10건
+• 이슈 <owner/repo#123 | repo#123 | 이슈 URL> — 해당 이슈 수동 시작
+• 이슈 스캔 — 라벨 이슈 즉시 스캔
+• 이슈 프로젝트 [추가|삭제 owner/repo] — 대상 프로젝트 보기/추가/삭제
+• 이슈 중단 [repo#n] — 진행 중·대기열 세션 중단
+확인 대기 중 자기방 답변: 진행 / 중단 / diff / 상태 / 피드백: (문장) — 그 외 메시지는 무시(대시보드에선 접두어 없이 피드백)`;
+
+const DISABLED = '이슈 에이전트가 비활성 상태입니다 (ISSUE_ENABLED=false).';
+
+const REF = /([A-Za-z0-9_.\-/]+)?#(\d+)/;
+const URL_REF = /https?:\/\/[^/\s]+\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/(\d+)/;
+
+/** 대기열 즉시 중단의 재시도 상한(NEW→PREPARING 선점 같은 겹침에서 새 상태로 다시 시도). */
+const ABORT_QUEUED_ATTEMPTS = 3;
+
+/** `owner/repo#12`·`repo#12`·`#12`·이슈 URL 에서 저장소(없으면 null)와 번호를 읽는다. 못 읽으면 null. */
+export function parseIssueSpec(spec: string): { path: string | null; number: number } | null {
+  const url = URL_REF.exec(spec);
+  if (url !== null) {
+    return { path: url[1]!, number: Number(url[2]) };
+  }
+  const ref = REF.exec(spec);
+  if (ref !== null) {
+    return { path: ref[1] ?? null, number: Number(ref[2]) };
+  }
+  return null;
+}
+
+/** 메신저 명령 라우터가 넘긴 확인 답변 후보의 처리 결과. */
+export type ReplyOutcome =
+  /** 대기 세션에 전달했다(작업은 뒤에서 진행). */
+  | 'DELIVERED'
+  /** 답변 형식이 아니라 무시했다(대기 단계당 한 번 안내는 이미 보냈다). */
+  | 'IGNORED'
+  /** 대기 세션이 2건 이상인데 세션 참조(repo#n)가 없어 전달하지 않았다(안내는 이미 보냈다). */
+  | 'NEEDS_REF'
+  /** 답변을 기다리는 세션이 없다 — 부르는 쪽(라우터)이 명령 안내를 한다. */
+  | 'NO_WAITING';
+
+/** 검증(플랫폼 검사 + 리뷰어 프롬프트). */
+export type IssueVerifier = Pick<VerifyService, 'enabled' | 'runChecks' | 'reviewerPrompt'>;
+
+export interface IssueAgentDeps {
+  readonly config: IssueConfig;
+  /** 화면 주소에 쓰는 포트. */
+  readonly port: number;
+  readonly github: Pick<
+    GitHubClient,
+    'requiresTrustedAuthor' | 'openIssues' | 'recentOpenIssues' | 'issue' | 'createIssue' | 'issueNotes' | 'comment' | 'createPullRequest'
+  >;
+  readonly git: Pick<
+    GitRunner,
+    | 'repoDir'
+    | 'sessionDir'
+    | 'prepare'
+    | 'cleanup'
+    | 'remoteBranchExists'
+    | 'diffStat'
+    | 'diff'
+    | 'show'
+    | 'hasChanges'
+    | 'changedFiles'
+    | 'commitAndPush'
+    | 'branchName'
+  >;
+  readonly agent: CodingAgent;
+  readonly sessions: IssueSessionStore;
+  readonly events: IssueEventBus;
+  readonly verifier: IssueVerifier;
+  readonly refs: IssueReferences;
+  readonly projects: IssueProjects;
+  readonly notifier: IssueNotifier;
+  readonly prompts: IssuePrompts;
+  readonly usage: { isLimited(): boolean; limitUntilText(): string | null };
+  readonly models: () => AgentModels;
+  readonly alerts: Alerts;
+  readonly now?: () => number;
+  /** 에이전트 세션 id(UUID)를 만든다. */
+  readonly newId?: () => string;
+}
+
+/** 화면 「이슈 목록」의 한 줄. */
+export interface OpenIssueItem {
+  iid: number;
+  title: string;
+  labels: readonly string[];
+  author: string;
+  webUrl: string;
+  /** 처리하지 않는 이유(신뢰할 수 없는 작성자). */
+  blocked?: string;
+  sessionId?: number;
+  state?: string;
+  active?: boolean;
+}
+
+export type OpenIssueList =
+  | { ok: false; result: string }
+  | { ok: true; project: string; target: boolean; archived: boolean; label: string; issues: OpenIssueItem[] };
+
+export interface StartIssueResult {
+  ok: boolean;
+  /** 이번에 대상 프로젝트에 추가했는가. */
+  added: boolean;
+  result: string;
+  ref?: string;
+}
+
+export interface CreateIssueResult {
+  ok: boolean;
+  ref?: string;
+  url?: string;
+  result: string;
+}
+
+/** 이슈 목록·시작이 다루는 저장소 판정. `failure` 가 있으면 대상도 내 저장소도 아니다. */
+type Located = { path: string; target: boolean; archived: boolean; failure: null } | { path: null; target: false; archived: false; failure: string };
+
+interface StartResult {
+  /** 이슈를 큐에 넣었는가. */
+  ok: boolean;
+  message: string;
+}
+
+export class IssueAgentService {
+  readonly #d: IssueAgentDeps;
+  readonly #config: IssueConfig;
+  readonly #queue: WorkQueue;
+  readonly #concurrency: number;
+  readonly #now: () => number;
+  readonly #newId: () => string;
+
+  /** 검증 중인 세션의 리뷰어 에이전트 세션 id(중단 때 함께 끝낸다). */
+  readonly #reviewerSessions = new Map<number, string>();
+  /**
+   * 사용량 한도로 멈춰 리뷰 대기에 둔 세션 → 리셋 뒤 자동으로 이을 일(`FIX` = 수정 이어서, `VERIFY` = 검증 다시).
+   * 다시 띄우면 비워지므로 그때는 사람이 잇는다.
+   */
+  readonly #limitPaused = new Map<number, 'FIX' | 'VERIFY'>();
+  #prefetchBusy = false;
+  /** 중단을 요청받은 세션(요청하는 쪽이 표시하고, 작업하는 쪽이 에이전트의 실패를 중단으로 읽는다). */
+  readonly #abortRequested = new Set<number>();
+  /** 지금 선분석 안에 있는 세션 — 선분석 중단 표시를 남겨도 되는지(끝나는 쪽이 지울 것인지)를 가린다. */
+  readonly #preAnalyzing = new Set<number>();
+  /** 세션별 마지막 확인 재촉 시각(메모리 — 다시 띄우면 한 번 더 알린다). */
+  readonly #lastRemindAt = new Map<number, number>();
+  /** 무시 안내를 보낸 "세션 id:상태" — 대기 단계당 한 번만 안내한다. */
+  readonly #guidedStates = new Set<string>();
+  /**
+   * 세션별 「확인 대기 세대」: 대기 상태(DESIGN_WAIT·REVIEW_WAIT)에 들어갈 때마다 1 올라간다. 답변은 접수할 때 세대를 붙잡고
+   * `#handleReply` 가 비교한다 — 「피드백」 처리가 끝나 같은 대기 상태로 돌아왔을 때, 그 전에 접수된 「진행」이 사용자가 보지 못한
+   * 새 결과를 승인하는 것을 막는다(상태 이름만으로는 구분되지 않는다). 메모리에만 둔다: 다시 띄우면 처리 중이던 답변도 함께 사라지고,
+   * 그 뒤에 접수되는 답변은 그때의 값을 붙잡는다.
+   */
+  readonly #waitGenerations = new Map<number, number>();
+  /** 신뢰할 수 없는 작성자라 건너뛴 이슈(이슈당 한 번만 로그). */
+  readonly #untrustedLogged = new Set<string>();
+
+  constructor(deps: IssueAgentDeps) {
+    this.#d = deps;
+    this.#config = deps.config;
+    this.#concurrency = deps.config.concurrency;
+    this.#queue = new WorkQueue(this.#concurrency);
+    this.#now = deps.now ?? Date.now;
+    this.#newId = deps.newId ?? (() => crypto.randomUUID());
+  }
+
+  /**
+   * 기동 때 한 번: 작업 중이던 세션을 정리한다.
+   * 작업 중(ANALYZING·FIXING·VERIFYING·PUSHING)이던 세션은 어디까지 했는지 알 수 없으므로 실패로 닫는다(다시 시작할 수 있다).
+   * 확인 대기는 그대로 두고 답변을 계속 받는다. 선분석 중이던 세션은 아직 보여 준 것이 없으니 조용히 큐로 되돌린다.
+   */
+  async start(): Promise<void> {
+    const { projects, sessions, events, git } = this.#d;
+    projects.setOnAdded(() => this.#queue.submit(() => this.scan().then(() => {}))); // 대상 프로젝트가 추가되면 바로 스캔
+    if (!this.#config.enabled) {
+      log.info('GitHub 이슈 에이전트 비활성(ISSUE_ENABLED=false)');
+      return;
+    }
+    for (const active of sessions.findActiveAll()) {
+      if (!isWaiting(active)) {
+        active.lastError = `봇 재기동으로 중단됨(상태 ${active.state})`;
+        events.emit(active.id, ERROR, `봇 재기동으로 중단됨 (상태 ${active.state})`);
+        this.#transition(active, FAILED);
+        log.warn(`이슈 세션 ${sessionRef(active)} 재기동으로 FAILED 처리`);
+        await this.#cleanup(active);
+      } else {
+        events.emit(active.id, INFO, '봇 재기동 — 대기 상태 유지, 답변을 계속 받습니다');
+      }
+    }
+    const preparing = sessions.findPreparing();
+    if (preparing !== null) {
+      await this.#cleanup(preparing);
+      events.emit(preparing.id, INFO, '봇 재기동 — 선분석 중단, 큐로 복귀');
+      this.#transition(preparing, NEW);
+    }
+    log.info(`GitHub 이슈 에이전트 활성 — projects=[${projects.projects().join(', ')}] label=${this.#config.label} prefetch=${this.#config.prefetch}`);
+  }
+
+  enabled(): boolean {
+    return this.#config.enabled;
+  }
+
+  /** 넣어 둔 작업이 모두 끝나기를 기다린다(테스트·종료용). */
+  async idle(): Promise<void> {
+    await this.#queue.idle();
+    await this.#d.notifier.flush();
+  }
+
+  // ---------------------------------------------------------------- 폴링 진입점
+
+  /** 라벨 이슈 스캔 → NEW 세션 등록 → 자리가 있으면 다음 건 시작. 돌려주는 값: 새로 큐에 넣은 건수. */
+  async scan(): Promise<number> {
+    const { projects, github, sessions, events, notifier } = this.#d;
+    const label = this.#config.label;
+    if (!this.#config.enabled) {
+      return 0;
+    }
+    if (!hasScanLabel(label)) {
+      log.warn('스캔 라벨(ISSUE_LABEL)이 비어 있어 이슈를 처리하지 않습니다 — 설치 점검에서 고치는 방법을 확인하세요');
+      return 0;
+    }
+    let added = 0;
+    for (const path of projects.projects()) {
+      if (path.trim() === '') {
+        continue;
+      }
+      try {
+        const p = await projects.project(path.trim());
+        for (const is of await github.openIssues(p.path, label)) {
+          if (sessions.findByIssue(p.path, is.iid) !== null) {
+            continue;
+          }
+          const why = this.#untrustedReason(is);
+          if (why !== null) {
+            const key = `${p.path}#${is.iid}`;
+            if (!this.#untrustedLogged.has(key)) {
+              this.#untrustedLogged.add(key); // 스캔 주기마다 같은 줄이 반복되지 않게 이슈당 한 번
+              log.warn(`이슈 ${key} 는 처리하지 않습니다: ${why}`);
+            }
+            continue;
+          }
+          const s = sessions.insertIgnore(newSession(p, is));
+          if (s !== null) {
+            added++;
+            events.emit(s.id, INFO, `라벨 '${label}' 스캔으로 큐 추가`);
+            notifier.sendSelf(`${PFX}큐 추가: ${sessionRef(s)} — ${is.title}\n${is.webUrl}`);
+          }
+        }
+      } catch (e) {
+        log.warn(`GitHub 이슈 스캔 실패 project=${path}: ${errorText(e)}`);
+      }
+    }
+    if (added > 0) {
+      log.info(`이슈 스캔 — ${added}건 큐 추가`);
+    }
+    this.#startNextIfIdle();
+    return added;
+  }
+
+  /**
+   * 이슈 본문 작성자가 저장소 쓰기 관계(OWNER·MEMBER·COLLABORATOR)가 아니면 사유를, 처리해도 되면 null 을 돌려준다.
+   * 이슈 본문은 에이전트 프롬프트로 들어가는 외부 입력이라 기본으로 확인한다(`GITHUB_TRUSTED_AUTHORS_ONLY=false` 로 끌 수 있다).
+   */
+  #untrustedReason(is: Issue): string | null {
+    if (!this.#d.github.requiresTrustedAuthor() || isTrustedAssociation(is.authorAssociation)) {
+      return null;
+    }
+    const association = is.authorAssociation.trim() === '' ? '알 수 없음' : is.authorAssociation;
+    return `작성자 ${is.author} 의 저장소 관계(${association})가 OWNER/MEMBER/COLLABORATOR 가 아닙니다(github.trusted-authors-only)`;
+  }
+
+  /**
+   * 메신저 명령 라우터가 넘긴 글을 확인 답변으로 전달한다(화면 입력과 같은 `#handleReply` 로 간다).
+   * 대기 세션이 1건이면 그 세션으로, 2건 이상이면 글 앞에 세션 참조(#1, shop#1, owner/repo#1)가 있어야 한다.
+   * 답변으로 인정하는 것은 명령(진행·승인·중단·diff·상태·검증)과 「피드백: …」 뿐이다 — 스티커·잡담이 설계 피드백으로
+   * 쓰여 재설계가 돌았던 일이 있었다. 무시·참조 누락 안내는 대기 단계당 한 번 여기서 보낸다.
+   */
+  deliverReply(text: string | null): ReplyOutcome {
+    if (!this.#config.enabled) {
+      return 'NO_WAITING';
+    }
+    // 앞선 답변을 처리하는 중인 세션도 대상이다: 세션별 줄이 순서를 지키고, 그 사이 단계가 바뀌면 #handleReply 가 버린다
+    const waiting = this.#d.sessions.findWaiting();
+    if (waiting.length === 0) {
+      return 'NO_WAITING';
+    }
+    const body = (text ?? '').trim();
+    let target: IssueSession | null = waiting.length === 1 ? waiting[0]! : null;
+    let rest = body;
+    if (waiting.length > 1) {
+      const split = splitSessionRef(body, waiting);
+      if (split === null) {
+        return this.#rejectWithoutTarget(waiting, body);
+      }
+      target = waiting.find((w) => w.id === split.sessionId) ?? null;
+      rest = split.rest;
+    }
+    const accepted = parseSelfReply(rest);
+    if (accepted === null || target === null) {
+      this.#guideIgnored(waiting[0]!, body);
+      return 'IGNORED';
+    }
+    this.#dispatchReply(target, accepted, this.#waitGeneration(target.id));
+    return 'DELIVERED';
+  }
+
+  /** 대기 세션이 여럿인데 참조가 없는 글: 답변 형식이면 참조를 요청하고, 아니면 무시한다. */
+  #rejectWithoutTarget(waiting: readonly IssueSession[], body: string): ReplyOutcome {
+    const first = waiting[0]!;
+    if (body === '' || parseSelfReply(body) === null) {
+      this.#guideIgnored(first, body);
+      return 'IGNORED';
+    }
+    const refs = waiting.map((w) => `#${w.issueNumber}(${w.projectPath.slice(w.projectPath.lastIndexOf('/') + 1)})`).join(', ');
+    this.#d.events.emit(first.id, INFO, `대상 세션이 없는 답변 무시: ${abbreviate(body, 160)}`);
+    const key = `multi:${waiting.map((w) => w.id).join(',')}`;
+    if (!this.#guidedStates.has(key)) {
+      this.#guidedStates.add(key);
+      this.#d.notifier.sendSelf(
+        `${PFX}확인 대기 중인 이슈가 ${waiting.length}건이라 답변 앞에 대상을 붙여 주세요. 예) 「shop#1 진행」「#7 피드백: …」 (대기: ${refs})` +
+          `\n방금 메시지는 적용하지 않았습니다: 「${abbreviate(body, 40)}」`,
+      );
+    }
+    return 'NEEDS_REF';
+  }
+
+  /** 답변이 아닌 글을 무시했다는 기록. 문장처럼 보일 때만 대기 단계당 한 번 안내한다(스티커 같은 짧은 것은 조용히 무시). */
+  #guideIgnored(first: IssueSession, body: string): void {
+    if (body === '') {
+      return;
+    }
+    // 앱 로그에는 글을 남기지 않는다(활동 로그에만)
+    this.#d.events.emit(first.id, INFO, `자기 대화 메시지 무시(명령/피드백: 접두어 아님): ${abbreviate(body, 200)}`);
+    const key = `${first.id}:${first.state}`;
+    if (looksLikeSentence(body) && !this.#guidedStates.has(key)) {
+      this.#guidedStates.add(key);
+      this.#d.notifier.sendSelf(`${PFX}${SELF_REPLY_GUIDE} 방금 메시지는 적용하지 않았습니다: 「${abbreviate(body, 40)}」`);
+    }
+  }
+
+  #dispatchReply(s: IssueSession, reply: string, generation: number): void {
+    const id = s.id;
+    const expected = s.state; // 같은 대기 단계·같은 세대의 답변만 적용한다
+    log.info(`이슈 ${sessionRef(s)} 답변 수신`);
+    this.#d.events.emit(id, REPLY, `자기 대화 답변: ${abbreviate(reply, 200)}`, reply);
+    this.#queue.submitFor(id, () => this.#handleReply(id, reply, expected, generation, null));
+  }
+
+  #waitGeneration(id: number): number {
+    return this.#waitGenerations.get(id) ?? 0;
+  }
+
+  /** 확인 대기 알림: 지금 대기 상태·세대를 실어 보낸다(메신저가 버튼을 그릴 수 있으면 답변 버튼이 붙는다). */
+  #notifyWait(s: IssueSession, text: string): void {
+    this.#d.notifier.sendWait(text, { sessionId: s.id, ref: sessionRef(s), state: s.state, generation: this.#waitGeneration(s.id) });
+  }
+
+  /**
+   * 메신저 버튼용: 세션이 버튼을 만든 때의 대기 상태·세대 그대로면 null, 아니면 지금 상태(지난 버튼 안내용).
+   */
+  staleWaitState(sessionId: number, expectedState: string, expectedGeneration: number): string | null {
+    const s = this.#d.sessions.find(sessionId);
+    if (s === null) {
+      return '없음';
+    }
+    if (!isWaiting(s) || s.state !== expectedState) {
+      return s.state;
+    }
+    return this.#waitGeneration(sessionId) === expectedGeneration ? null : `${s.state}(새 결과)`;
+  }
+
+  /**
+   * 메신저 버튼·답장 입력이 만든 답변을 그 세션·그 대기 세대에 전달한다(대상 지정이 필요 없다).
+   * 대기 상태·세대가 다르면 적용하지 않고 지금 상태를 돌려준다. 전달했으면 null.
+   */
+  replyFromChoice(sessionId: number, expectedState: string, expectedGeneration: number, reply: string): string | null {
+    const stale = this.staleWaitState(sessionId, expectedState, expectedGeneration);
+    if (stale !== null) {
+      return stale;
+    }
+    this.#d.events.emit(sessionId, REPLY, `메신저 버튼 답변: ${abbreviate(reply, 200)}`, reply);
+    this.#queue.submitFor(sessionId, () => this.#handleReply(sessionId, reply, expectedState, expectedGeneration, null));
+    return null;
+  }
+
+  /** 메신저의 이슈 고르기: 대상 프로젝트의 열린 이슈 최근 `limit` 건. 대상 프로젝트가 아니면 빈 목록. 조회 실패는 예외. */
+  async openIssuesForPick(project: string, limit: number): Promise<Issue[]> {
+    return this.#d.projects.projects().includes(project) ? this.#d.github.recentOpenIssues(project, limit) : [];
+  }
+
+  /** 확인 대기가 길어진 세션을 다시 알린다(주기적으로 불린다). */
+  remindWaiting(): void {
+    if (!this.#config.enabled) {
+      return;
+    }
+    for (const w of this.#d.sessions.findWaiting()) {
+      if (!this.#queue.isBusy(w.id)) {
+        this.#remindIfStale(w);
+      }
+    }
+  }
+
+  /** 확인 대기가 길어지면(기본 4시간) 그 간격으로 다시 알린다. 뒤에서 큐가 막혀 있는 것을 사용자가 알 수 있게. */
+  #remindIfStale(s: IssueSession): void {
+    const remindMs = this.#config.waitRemindMs;
+    if (remindMs <= 0) {
+      return;
+    }
+    const now = this.#now();
+    const waitedMs = now - s.updatedAt.getTime();
+    const last = this.#lastRemindAt.get(s.id) ?? 0;
+    if (waitedMs < remindMs || now - last < remindMs) {
+      return;
+    }
+    this.#lastRemindAt.set(s.id, now);
+    const hours = Math.max(1, Math.floor(waitedMs / 3_600_000));
+    const next = this.nextSession();
+    const what = s.state === DESIGN_WAIT ? '설계안 확인' : '변경 내용 리뷰';
+    this.#d.events.emit(s.id, INFO, `확인 대기 ${hours}시간 경과 — 리마인더 발송`);
+    this.#notifyWait(
+      s,
+      `${PFX}⏰ ${sessionRef(s)} ${what}을 ${hours}시간째 기다리고 있습니다.` +
+        (next !== null ? ` 뒤에 ${sessionRef(next)} 이(가) 대기 중입니다.` : '') +
+        `\n답변: 진행 / 중단 / 피드백: …  (대시보드 :${this.#d.port}/agent.html#s=${s.id})`,
+    );
+  }
+
+  /**
+   * 화면에서 넣는 답변 — 자기 대화의 글과 같게 처리한다(진행·중단·diff·피드백).
+   * `sessionId` 가 있으면 화면이 보고 있던 세션이 지금 대기 중일 때만 받는다(세션이 바뀐 뒤 잘못 적용되지 않게).
+   * `note`: 「진행」과 함께 보낸 코멘트(입력칸에 글을 쓴 채 진행을 누른 경우). 설계 확인에서는 설계대로 수정하되
+   * 코멘트를 추가 지시로 넘기고, 리뷰 확인에서는 푸시하지 않고 코멘트를 반영해 추가 수정한다(확인 안 된 변경이 올라가지 않게).
+   * 돌려주는 값: 접수 결과 문구.
+   */
+  injectReply(text: string | null, sessionId: number | null = null, note: string | null = null): string {
+    if (!this.#config.enabled) {
+      return '이슈 에이전트가 비활성 상태입니다.';
+    }
+    const { sessions, events, notifier } = this.#d;
+    const waiting = sessions.findWaiting();
+    let s: IssueSession | null;
+    if (sessionId !== null) {
+      s = sessions.find(sessionId);
+      if (s === null || !isActive(s)) {
+        return `세션 ${sessionId} 은(는) 진행 중이 아닙니다. 화면을 새로고침해 주세요.`;
+      }
+      if (!isWaiting(s)) {
+        return `${sessionRef(s)} 는 지금 ${s.state} 단계라 답변을 받지 않습니다.`;
+      }
+    } else if (waiting.length === 1) {
+      s = waiting[0]!;
+    } else if (waiting.length === 0) {
+      return '확인을 기다리는 세션이 없습니다.';
+    } else {
+      return `확인 대기 중인 세션이 ${waiting.length}건입니다. 대상 세션을 지정해 주세요: ${waiting.map(sessionRef).join(', ')}`;
+    }
+    if (this.#queue.isBusy(s.id)) {
+      return `${sessionRef(s)} 의 이전 답변을 처리하는 중입니다. 잠시 후 다시 시도하세요.`;
+    }
+    const id = s.id;
+    const reply = (text ?? '').trim();
+    if (reply === '') {
+      return '답변 내용이 비어 있습니다.';
+    }
+    const expected = s.state;
+    const generation = this.#waitGeneration(id);
+    // 코멘트는 승인(진행)일 때만 따로 다룬다 — 그 외 답변은 본문 자체가 피드백이다
+    const extra = note === null || note.trim() === '' || !APPROVE.has(norm(reply)) ? null : note.trim();
+    const shown = extra === null ? reply : `${reply} + 코멘트: ${extra}`;
+    log.info(`이슈 ${sessionRef(s)} 답변 주입(관리 API)`);
+    notifier.sendSelf(`${PFX}(관리 페이지 답변) ${abbreviate(shown, 200)}`);
+    events.emit(id, REPLY, `모니터 답변: ${abbreviate(shown, 200)}`, shown);
+    this.#queue.submitFor(id, () => this.#handleReply(id, reply, expected, generation, extra));
+    return `${sessionRef(s)} 에 답변을 전달했습니다: ${abbreviate(shown, 80)}`;
+  }
+
+  /**
+   * 에이전트 화면 「이슈 목록」: 대상 프로젝트(또는 내 저장소)의 열린 이슈(최근 갱신 순 50건)와 이슈마다의 세션 상태.
+   * 화면이 창을 열 때만 부른다(주기 호출 없음).
+   */
+  async openIssueList(project: string | null): Promise<OpenIssueList> {
+    if (!this.#config.enabled) {
+      return { ok: false, result: DISABLED };
+    }
+    const loc = await this.#locate(project);
+    if (loc.failure !== null) {
+      return { ok: false, result: loc.failure };
+    }
+    try {
+      // 대상이면 기억해 둔 저장소 정보로 정규 경로를, 아니면 내 저장소 목록의 경로를 그대로 쓴다(저장소 정보를 기억하지 않는다)
+      const path = loc.target ? (await this.#d.projects.project(loc.path)).path : loc.path;
+      const issues: OpenIssueItem[] = [];
+      for (const is of await this.#d.github.recentOpenIssues(path, 50)) {
+        const item: OpenIssueItem = { iid: is.iid, title: is.title, labels: is.labels, author: is.author, webUrl: is.webUrl };
+        const blocked = this.#untrustedReason(is);
+        if (blocked !== null) {
+          item.blocked = blocked;
+        }
+        const s = this.#d.sessions.findByIssue(path, is.iid);
+        if (s !== null) {
+          item.sessionId = s.id;
+          item.state = s.state;
+          item.active = isActive(s);
+        }
+        issues.push(item);
+      }
+      return { ok: true, project: path, target: loc.target, archived: loc.archived, label: this.#config.label, issues };
+    } catch (e) {
+      log.warn(`GitHub 이슈 목록 조회 실패 project=${loc.path}: ${errorText(e)}`);
+      return { ok: false, result: `이슈 목록 조회 실패: ${messageOf(e)}` };
+    }
+  }
+
+  /**
+   * `project` 가 대상 프로젝트면 그 경로, 아니면 내 저장소 목록(60초 캐시)에서 찾은 정규 경로. 둘 다 아니거나 목록을 못 읽으면 failure.
+   * 목록에 없는 저장소(다른 사람·조직)는 여기서 끊어 GitHub 이슈 조회를 하지 않는다.
+   */
+  async #locate(project: string | null): Promise<Located> {
+    const p = (project ?? '').trim();
+    const resolved = this.#d.projects.resolveProject(p);
+    if (resolved !== null) {
+      return { path: resolved, target: true, archived: false, failure: null };
+    }
+    if (!validRepoPath(p)) {
+      return { path: null, target: false, archived: false, failure: `대상 프로젝트에서 '${p}' 를 찾지 못했습니다. 저장소는 owner/repo 형식이어야 합니다.` };
+    }
+    const own: OwnRepo = await this.#d.projects.findOwnRepo(p);
+    if (!own.found) {
+      return { path: null, target: false, archived: false, failure: own.failure };
+    }
+    return { path: own.path, target: false, archived: own.archived, failure: null };
+  }
+
+  /**
+   * 에이전트 화면 「이슈 목록」의 시작·다시 시작. 순서: ① 대상/내 저장소 판정 ② 보관 저장소 거부(대상이 아닐 때)
+   * ③ 이슈 조회(없음·닫힘·PR)·신뢰 작성자·진행 중 세션 확인 — 여기까지 실패하면 대상 목록을 바꾸지 않는다 ④ 대상이 아니면 추가
+   * ⑤ 수동 시작. 추가 뒤 스캔은 ⑤가 끝난 다음에 건다: 스캔이 먼저 같은 이슈를 집으면 ⑤가 「이미 진행 중」으로 실패하므로
+   * 추가(스캔 보류) → 수동 시작 → 스캔 순서로 하고, 스캔은 세션이 이미 있으면 건너뛴다.
+   */
+  async startIssue(project: string | null, number: number): Promise<StartIssueResult> {
+    const out: StartIssueResult = { ok: false, added: false, result: '' };
+    out.result = await this.#checkAndStart(project, number, out);
+    return out;
+  }
+
+  async #checkAndStart(project: string | null, number: number, out: StartIssueResult): Promise<string> {
+    if (!this.#config.enabled) {
+      return DISABLED;
+    }
+    if (!Number.isInteger(number) || number <= 0) {
+      return '이슈 번호는 양의 정수여야 합니다.';
+    }
+    const loc = await this.#locate(project);
+    if (loc.failure !== null) {
+      return loc.failure;
+    }
+    if (!loc.target && loc.archived) {
+      return `${loc.path} 는 보관(archived)된 저장소라 대상 프로젝트로 추가하지 않습니다.`;
+    }
+    const ref = `${loc.path}#${number}`;
+    let is: Issue;
+    try {
+      is = await this.#d.github.issue(loc.path, number);
+    } catch (e) {
+      log.warn(`GitHub 이슈 조회 실패 ref=${ref}: ${errorText(e)}`);
+      return `이슈 조회 실패: ${messageOf(e)}`;
+    }
+    const why = this.#rejectionReason(loc.path, ref, is);
+    if (why !== null) {
+      return why;
+    }
+    let added = false;
+    if (!loc.target) {
+      const ar: AddResult = await this.#d.projects.addProjectChecked(loc.path, false);
+      if (!ar.present) {
+        return ar.message;
+      }
+      added = ar.added;
+    }
+    return this.#startAfterAdd(loc.path, is, ref, added, out);
+  }
+
+  /** ③의 이슈 단위 검사: 닫힘·신뢰 작성자·진행 중 세션. 통과하면 null. */
+  #rejectionReason(path: string, ref: string, is: Issue): string | null {
+    if (isClosed(is)) {
+      return `${ref} 는 닫힌 이슈입니다.`;
+    }
+    const untrusted = this.#untrustedReason(is);
+    if (untrusted !== null) {
+      return `${ref} 는 처리하지 않습니다: ${untrusted}`;
+    }
+    const existing = this.#d.sessions.findByIssue(path, is.iid);
+    if (existing !== null && isActive(existing)) {
+      return `${sessionRef(existing)} 는 이미 진행 중입니다 (상태 ${existing.state}).`;
+    }
+    return null;
+  }
+
+  /** ⑤ 수동 시작과 그 뒤의 스캔. 추가(added)는 시작이 실패해도 남으므로 문구로 알린다. */
+  async #startAfterAdd(path: string, is: Issue, ref: string, added: boolean, out: StartIssueResult): Promise<string> {
+    out.added = added;
+    out.ref = ref;
+    const addedNote = added ? `${path} 를 대상 프로젝트에 추가했습니다. ` : '';
+    try {
+      const queued = this.#d.sessions.findByIssue(path, is.iid);
+      if (queued !== null && queued.state === NEW) {
+        // ④~⑤ 사이에 주기 스캔이 같은 이슈를 먼저 큐에 넣었다 — 뜻한 결과이므로 성공으로 알린다
+        out.ok = true;
+        return `${addedNote}${ref} 는 이미 큐에 있습니다.`;
+      }
+      const r = this.#enqueueManual(await this.#d.projects.project(path), is, ref);
+      out.ok = r.ok;
+      return addedNote + r.message;
+    } catch (e) {
+      log.warn(`이슈 시작 실패 ref=${ref}: ${errorText(e)}`);
+      return `${added ? `${path} 는 대상 프로젝트에 추가했지만 ` : ''}시작하지 못했습니다: ${messageOf(e)}`;
+    } finally {
+      if (added) {
+        this.#queue.submit(() => this.scan().then(() => {}));
+      }
+    }
+  }
+
+  /**
+   * 화면에서 GitHub 이슈를 등록한다. 대상 프로젝트에 등록된 저장소만 받는다.
+   * `start` 면 스캔 라벨을 붙여 만들고 곧바로 큐에 넣는다(스캔 주기를 기다리지 않는다).
+   */
+  async createIssue(project: string | null, title: string | null, description: string | null, start: boolean): Promise<CreateIssueResult> {
+    if (!this.#config.enabled) {
+      return { ok: false, result: DISABLED };
+    }
+    const t = (title ?? '').trim();
+    if (t === '' || t.length > 255) {
+      return { ok: false, result: t === '' ? '제목을 입력해 주세요.' : '제목은 255자까지입니다.' };
+    }
+    const { projects, github } = this.#d;
+    const resolved = projects.resolveProject((project ?? '').trim());
+    if (resolved === null) {
+      return { ok: false, result: `대상 프로젝트에서 '${project}' 를 찾지 못했습니다: [${projects.projects().join(', ')}]` };
+    }
+    try {
+      const p = await projects.project(resolved);
+      const is = await github.createIssue(p.path, t, (description ?? '').trim(), start ? this.#config.label : null);
+      const ref = `${p.path}#${is.iid}`;
+      const result = start
+        ? `이슈를 등록했습니다. ${await this.#startManual(ref)}`
+        : `${ref} 이슈를 등록했습니다(라벨 없음 — 에이전트는 시작하지 않습니다).`;
+      return { ok: true, ref, url: is.webUrl, result };
+    } catch (e) {
+      log.warn(`GitHub 이슈 등록 실패 project=${resolved}: ${errorText(e)}`);
+      return { ok: false, result: `이슈 등록 실패: ${messageOf(e)}` };
+    }
+  }
+
+  // ---------------------------------------------------------------- 명령 (이슈 …)
+
+  /**
+   * `이슈 <하위 명령>` 처리. 돌려주는 글은 부르는 쪽이 그대로 보낸다.
+   * 하위 명령: 상태 | 중단 | 스캔 | 목록 | 프로젝트 … | <owner/repo#번호 | repo#번호 | 이슈 URL>
+   */
+  async command(rest: string | null): Promise<string> {
+    if (!this.#config.enabled) {
+      return DISABLED;
+    }
+    const { projects, sessions } = this.#d;
+    const r = (rest ?? '').trim();
+    const key = norm(r);
+    if (key === '' || key === '도움말' || key === 'help') {
+      return HELP;
+    }
+    if (STATUS.has(key)) {
+      return this.statusText();
+    }
+    if (key === '목록' || key === 'list') {
+      return this.#listText();
+    }
+    if (key === '스캔' || key === 'scan') {
+      const added = await this.scan();
+      return added > 0
+        ? `이슈 스캔 완료 — ${added}건 큐 추가.`
+        : `이슈 스캔 완료 — 새 이슈 없음(대상 ${projects.projects().length}개 프로젝트, 라벨 '${this.#config.label}').`;
+    }
+    if (key === '프로젝트' || key === 'projects') {
+      const list = projects.projects();
+      return `대상 프로젝트(${list.length}개): ${list.join(', ')}\n추가: 이슈 프로젝트 추가 owner/repo · 삭제: 이슈 프로젝트 삭제 owner/repo`;
+    }
+    if (r.startsWith('프로젝트 ')) {
+      const body = r.slice(5).trim();
+      const gap = body.search(/\s/);
+      const sub = norm(gap < 0 ? body : body.slice(0, gap));
+      const arg = gap < 0 ? '' : body.slice(gap).trimStart();
+      if (sub === '추가' || sub === 'add') {
+        return projects.addProject(arg);
+      }
+      if (sub === '삭제' || sub === '제거' || sub === 'remove') {
+        return projects.removeProject(arg);
+      }
+    }
+    if (ABORT.has(key) || r.startsWith('중단 ')) {
+      const targets = sessions.findAbortable(); // 대기열(NEW·PREPARING·READY) 포함
+      if (targets.length === 0) {
+        return '진행 중인 이슈가 없습니다.';
+      }
+      const split = r.startsWith('중단 ') ? splitSessionRef(r.slice(3), targets) : null;
+      if (split !== null) {
+        return this.#requestAbort(split.sessionId, '사용자 요청');
+      }
+      if (targets.length === 1) {
+        return this.#requestAbort(targets[0]!.id, '사용자 요청');
+      }
+      return abortChooseText(targets);
+    }
+    return this.#startManual(r);
+  }
+
+  async #startManual(spec: string): Promise<string> {
+    const parsed = parseIssueSpec(spec);
+    if (parsed === null) {
+      return `이슈를 인식하지 못했습니다. 형식: owner/repo#123 또는 이슈 URL\n${HELP}`;
+    }
+    const { projects, github } = this.#d;
+    const resolved = projects.resolveProject(parsed.path);
+    if (resolved === null) {
+      return (
+        `대상 프로젝트에서 '${parsed.path}' 를 찾지 못했습니다: [${projects.projects().join(', ')}]` +
+        '\n추가: 이슈 프로젝트 추가 owner/repo (또는 관리 페이지)'
+      );
+    }
+    try {
+      const p = await projects.project(resolved);
+      const is = await github.issue(p.path, parsed.number);
+      const why = this.#untrustedReason(is);
+      if (why !== null) {
+        return `${p.path}#${parsed.number} 는 처리하지 않습니다: ${why}`;
+      }
+      return this.#enqueueManual(p, is, spec.trim()).message;
+    } catch (e) {
+      return `이슈 조회 실패: ${messageOf(e)}`;
+    }
+  }
+
+  /**
+   * 이미 검사를 통과한 이슈를 큐에 넣는다. 끝난 세션이 있으면 처음부터 다시(NEW), 진행 중이면 거부, 없으면 새로 만든다.
+   * 메신저의 `이슈 owner/repo#n` 명령과 화면의 시작이 함께 쓴다.
+   */
+  #enqueueManual(p: Project, is: Issue, spec: string): StartResult {
+    const { sessions, events } = this.#d;
+    const existing = sessions.findByIssue(p.path, is.iid);
+    if (existing !== null) {
+      if (isActive(existing)) {
+        return { ok: false, message: `${sessionRef(existing)} 는 이미 진행 중입니다 (상태 ${existing.state}).` };
+      }
+      // 끝난 세션을 다시 시작: 끝난 상태일 때만 바꾸는 조건부 쓰기(겹친 요청·그 사이 시작된 세션을 덮어쓰지 않는다)
+      const from = existing.state;
+      if (!sessions.restartIfFinished(existing.id, is.title)) {
+        return { ok: false, message: `${sessionRef(existing)} 는 이미 진행 중입니다 (다른 요청이 먼저 시작했습니다).` };
+      }
+      events.clear(existing.id);
+      events.emit(existing.id, INFO, `수동 재시작 (이슈 ${spec})`);
+      events.emit(existing.id, STATE, `${from} → ${NEW}`, NEW);
+    } else {
+      const created = sessions.insertIgnore(newSession(p, is));
+      if (created !== null) {
+        events.emit(created.id, INFO, `수동 시작 (이슈 ${spec})`);
+      }
+    }
+    this.#queue.submit(() => this.#startNextIfIdle());
+    const active = this.#activeCount();
+    return {
+      ok: true,
+      message:
+        `${p.path}#${is.iid} (${is.title}) 를 큐에 넣었습니다.` +
+        (active >= this.#concurrency
+          ? ` 현재 ${active}건 진행 중(동시 ${this.#concurrency}건)이라 자리가 나면 시작합니다.`
+          : ' 곧 분석을 시작합니다.'),
+    };
+  }
+
+  statusText(): string {
+    const { sessions } = this.#d;
+    const active = sessions.findActiveAll();
+    let out: string;
+    if (active.length === 0) {
+      out = `진행 중인 이슈: 없음 (동시 ${this.#concurrency}건)`;
+    } else {
+      out = `진행 중 ${active.length}/${this.#concurrency}건`;
+      for (const s of active) {
+        out +=
+          `\n• ${sessionRef(s)} — ${abbreviate(s.issueTitle, 50)}` +
+          `\n  상태: ${s.state}${this.#queue.isBusy(s.id) ? ' (작업 중)' : ''} · 피드백 ${s.feedbackRounds}회`;
+        if (s.branchName !== null) {
+          out += ` · 브랜치 ${s.branchName}`;
+        }
+      }
+    }
+    const ready = sessions.findReady();
+    const preparing = sessions.findPreparing();
+    const next = ready ?? preparing ?? sessions.findNextNew();
+    const mark = ready !== null ? ' (설계 준비됨)' : preparing !== null ? ' (선분석 중)' : '';
+    return `${out}\n다음 대기: ${next === null ? '없음' : `${sessionRef(next)} — ${next.issueTitle}${mark}`}`;
+  }
+
+  #listText(): string {
+    const list = this.#d.sessions.recent(10);
+    if (list.length === 0) {
+      return '세션 이력이 없습니다.';
+    }
+    let out = '최근 세션:';
+    for (const s of list) {
+      out += `\n• ${sessionRef(s)} [${s.state}] ${s.issueTitle}`;
+      if (s.prUrl !== null && s.prUrl.trim() !== '') {
+        out += `\n   PR: ${s.prUrl}`;
+      }
+    }
+    return out;
+  }
+
+  recent(limit: number): IssueSession[] {
+    return this.#d.sessions.recent(limit);
+  }
+
+  /** 목록용(긴 본문 제외). */
+  recentLight(limit: number): IssueSession[] {
+    return this.#d.sessions.recentLight(limit);
+  }
+
+  // ---------------------------------------------------------------- 상태 전이 (작업 줄)
+
+  /**
+   * 자리(동시 처리 수)가 남으면 READY → NEW 순으로 다음 건을 시작한다. 선분석이 끝난(READY) 세션이 있으면 분석 없이
+   * 바로 설계안을 보여 주고, 없으면 NEW 세션을 분석한다. 그다음 선분석을 할 수 있는지 본다.
+   */
+  #startNextIfIdle(): void {
+    const { usage, sessions } = this.#d;
+    if (usage.isLimited()) {
+      log.info(`Claude 사용량 한도(리셋 ${usage.limitUntilText()}) — 새 세션 시작 보류`);
+      return; // 리셋 뒤 스캔 주기에서 다시 시도한다
+    }
+    this.#resumeAfterLimit(); // 한도로 멈춰 둔 세션부터 잇는다(자리를 세기 전에 — 다시 이은 세션도 활성 건이다)
+    const slots = this.#concurrency - this.#activeCount();
+    for (let i = 0; i < slots; i++) {
+      const ready = sessions.findReady();
+      if (ready !== null) {
+        const id = ready.id;
+        this.#queue.submitFor(id, () => this.#present(id));
+        break; // READY 는 1건뿐이고 보여 준 직후 상태가 바뀌므로 다음 차례에 다시 본다
+      }
+      const next = sessions.findNextNew();
+      if (next === null) {
+        break;
+      }
+      const id = next.id;
+      if (!sessions.claimState(id, NEW, ANALYZING)) {
+        break;
+      }
+      this.#queue.submitFor(id, () => this.#analyze(id));
+    }
+    this.#prefetchIfPossible();
+  }
+
+  /**
+   * 선분석: 자리가 다 찼고(특히 사용자 확인을 기다리는 중) 큐에 NEW 가 있으면, 다음 1건을 뒤에서 미리 분석해 READY 로 둔다.
+   * 사용자에게는 자리가 날 때 보여 준다.
+   */
+  #prefetchIfPossible(): void {
+    const { sessions, usage } = this.#d;
+    if (!this.#config.prefetch || this.#prefetchBusy || usage.isLimited()) {
+      return;
+    }
+    if (this.#activeCount() < this.#concurrency) {
+      return; // 자리가 남아 있으면 바로 분석한다
+    }
+    if (sessions.findReady() !== null || sessions.findPreparing() !== null) {
+      return; // 선분석은 1건만 앞서 간다
+    }
+    const next = sessions.findNextNew();
+    if (next === null) {
+      return;
+    }
+    const id = next.id;
+    this.#queue.submitSerial('issue-prefetch', async () => {
+      this.#prefetchBusy = true;
+      let abortedMidway = false;
+      try {
+        abortedMidway = await this.#preAnalyze(id);
+      } catch (e) {
+        log.error(`선분석 작업 오류: ${errorText(e)}`);
+      } finally {
+        this.#prefetchBusy = false;
+      }
+      if (abortedMidway) {
+        this.#prefetchIfPossible(); // 중단으로 빈 선분석 자리 — 다음 스캔·사용자 동작을 기다리지 않고 다음 건
+      }
+    });
+  }
+
+  async #analyze(id: number): Promise<void> {
+    const { sessions, events, notifier } = this.#d;
+    const s = sessions.find(id);
+    if (s === null || s.state !== ANALYZING) {
+      return; // 선점(NEW→ANALYZING) 뒤 그 사이에 중단됐다
+    }
+    events.emit(id, STATE, `${NEW} → ${ANALYZING}`, ANALYZING);
+    notifier.sendSelf(`${PFX}분석 시작: ${sessionRef(s)} — ${s.issueTitle}\n소스를 받아 원인/설계를 정리합니다. (수 분 소요)`);
+    try {
+      const r = await this.#analyzeCore(s, '분석');
+      s.designText = r.text;
+      this.#toWait(s, DESIGN_WAIT);
+      this.#notifyWait(s, await this.#designMessage(s, r.text));
+    } catch (e) {
+      if (e instanceof UsageLimitError) {
+        // 한도: 실패가 아니라 큐로 되돌려 리셋 뒤 다시 분석한다
+        notifier.notifyLimit(e);
+        events.emit(id, ERROR, `${e.message} — 큐(NEW)로 되돌립니다. 리셋 후 자동 재시작`, errorText(e));
+        this.#transition(s, NEW);
+        return;
+      }
+      await this.#fail(s, '분석 단계', e);
+    }
+  }
+
+  /**
+   * 선분석. 성공하면 READY, 실패하면 FAILED(알림).
+   * 돌려주는 값: 중단되어 끝났으면 true(부르는 쪽이 다음 선분석을 건다). 선점했으면 끝날 때 이 세션의 중단 표시를 지운다.
+   */
+  async #preAnalyze(id: number): Promise<boolean> {
+    const { sessions } = this.#d;
+    this.#preAnalyzing.add(id); // 선점 전에 등록 — 중단 표시를 남겨도 되는지의 기준
+    let claimed = false;
+    try {
+      if (sessions.findReady() !== null || sessions.findPreparing() !== null) {
+        return false; // 선분석은 1건만 앞서 간다(넣은 때와 도는 때 사이의 변화를 다시 본다)
+      }
+      if (!sessions.claimState(id, NEW, PREPARING)) {
+        return false;
+      }
+      claimed = true;
+      return await this.#runPreAnalysis(id);
+    } finally {
+      this.#preAnalyzing.delete(id); // 먼저 등록 해제 → 그다음 표시 제거(#markPreAnalysisAbort 의 확인 순서와 맞물린다)
+      if (claimed) {
+        this.#abortRequested.delete(id); // 남은 표시가 같은 id 의 수동 재시작을 막지 않게
+      }
+    }
+  }
+
+  async #runPreAnalysis(id: number): Promise<boolean> {
+    const { sessions, events, notifier } = this.#d;
+    const s = sessions.find(id);
+    if (s === null) {
+      return false;
+    }
+    events.emit(id, STATE, `${NEW} → ${PREPARING}`, PREPARING);
+    log.info(`이슈 ${sessionRef(s)} 선분석 시작`);
+    try {
+      const r = await this.#analyzeCore(s, '선분석');
+      s.designText = r.text;
+      s.state = READY;
+      if (!sessions.updateIf(s, PREPARING)) {
+        // 그 사이 중단됐으면(ABORTED) 덮어쓰지 않는다
+        log.info(`이슈 ${sessionRef(s)} 선분석 결과 폐기(상태가 PREPARING 이 아님)`);
+        await this.#cleanup(s);
+        return true;
+      }
+      events.emit(id, STATE, `${PREPARING} → ${READY}`, READY);
+      notifier.sendSelf(`${PFX}다음 이슈 선분석 완료: ${sessionRef(s)} — ${s.issueTitle}\n현재 건이 끝나면 바로 설계안을 보여드립니다.`);
+    } catch (e) {
+      const now = sessions.find(id);
+      if (this.#abortRequested.has(id) || now === null || now.state !== PREPARING) {
+        log.info(`이슈 ${sessionRef(s)} 선분석 종료(중단됨): ${messageOf(e)}`);
+        if (now !== null && now.state === ABORTED) {
+          await this.#cleanup(s); // 즉시 중단이 정리한 뒤에 만들어진 작업트리가 남지 않게
+        }
+        return true; // 중단 정리는 #abortQueued(또는 #abort)가 맡는다
+      }
+      if (e instanceof UsageLimitError) {
+        notifier.notifyLimit(e);
+        if (sessions.claimState(id, PREPARING, NEW)) {
+          events.emit(id, STATE, `${PREPARING} → ${NEW} (사용량 한도, 리셋 후 재시도)`, NEW);
+        }
+        return false;
+      }
+      s.state = PREPARING; // 실패 기록의 from 상태(위에서 READY 로 바꿔 둔 채 조건부 쓰기 전에 던졌을 수 있다)
+      await this.#fail(s, '선분석 단계', e);
+      return false;
+    }
+    this.#startNextIfIdle(); // 자리가 비어 있으면 바로 보여 준다
+    return false;
+  }
+
+  /** READY 세션을 사용자에게 보여 준다(DESIGN_WAIT). */
+  async #present(id: number): Promise<void> {
+    const { sessions, events } = this.#d;
+    if (this.#activeCount() >= this.#concurrency || !sessions.claimState(id, READY, DESIGN_WAIT)) {
+      return;
+    }
+    const s = sessions.find(id);
+    if (s === null) {
+      return;
+    }
+    s.state = READY; // 전이 기록의 from 상태
+    this.#toWait(s, DESIGN_WAIT);
+    events.emit(id, INFO, '선분석 결과 제시 — 사용자 확인 대기');
+    this.#notifyWait(s, await this.#designMessage(s, s.designText ?? ''));
+    this.#prefetchIfPossible();
+  }
+
+  /** 분석 공통: 세션 worktree 준비 → 이슈·코멘트 수집 → 에이전트 분석. */
+  async #analyzeCore(s: IssueSession, label: string): Promise<RunResult> {
+    const { projects, github, git, refs, events, prompts } = this.#d;
+    const id = s.id;
+    const p = await projects.project(s.projectPath);
+    const is = await github.issue(p.path, s.issueNumber);
+    const untrusted = this.#untrustedReason(is);
+    if (untrusted !== null) {
+      throw new Error(`신뢰할 수 없는 작성자의 이슈라 분석하지 않습니다: ${untrusted}`);
+    }
+    // 컨벤션: 작업 유형과 관계없이 항상 저장소 기본 브랜치 기준으로 작업트리를 만든다(브랜치 {유형}/{이슈 번호}, PR 대상도 기본 브랜치)
+    const base = p.defaultBranch;
+    s.baseBranch = base;
+    this.#saveIfStateUnchanged(s);
+    events.emit(id, GIT, `소스 준비: fetch → origin/${base} 기준 세션 worktree 생성 (이슈 #${s.issueNumber})`);
+    await git.prepare(p.path, p.httpUrl, base, s.issueNumber);
+    await refs.ensureReferences(s, is.description);
+    const notes = await this.#safeNotes(p.path, s.issueNumber);
+
+    s.claudeSessionId = this.#newId();
+    this.#saveIfStateUnchanged(s); // 도는 동안에도 DB 의 세션 id 로 실행 정보·중단이 찾을 수 있게 바로 저장한다
+    if (this.#abortRequested.has(id)) {
+      throw new Error('중단 요청됨'); // 세션 id 를 저장하기 전에 온 중단 — 프로세스를 띄우지 않는다
+    }
+    const r = await this.#runAgent(s, label, false, this.#config.analyzeTools, prompts.analyzePrompt(is, notes), false);
+    if (r.error) {
+      throw new Error(`${label} 실패: ${abbreviate(r.text, 300)}`);
+    }
+    await this.#applyWorkType(s, r.text, null); // 값만 정한다(저장 없음) — 저장은 아래 조건부 한 번뿐
+    this.#saveIfStateUnchanged(s); // 끝난 사이 중단(ABORTED)됐으면 상태를 되살리지 않고 멈춘다
+    return r;
+  }
+
+  /** 분석 도중 저장: DB 상태가 메모리와 같을 때만 쓴다. 다르면(대기열 즉시 중단 등) 덮어쓰지 않고 예외로 분석을 끝낸다. */
+  #saveIfStateUnchanged(s: IssueSession): void {
+    if (!this.#d.sessions.updateIf(s, s.state)) {
+      throw new Error('세션 상태가 바뀌어 분석을 멈춥니다(중단됨)');
+    }
+  }
+
+  /**
+   * 분석·재설계 결과의 「## 작업 유형」으로 유형을 정한다. 사용자가 피드백으로 지정한 유형(`forcedType`)이 있으면 그것이 먼저다.
+   * 세션 객체의 값만 바꾸고 저장하지 않는다 — 저장은 부르는 쪽이 한다(선분석은 조건부 저장, 상태를 되살리지 않게).
+   */
+  async #applyWorkType(s: IssueSession, design: string, forcedType: string | null): Promise<void> {
+    const type = forcedType ?? parseWorkType(design, this.#config.prefixes) ?? s.workType ?? 'fix';
+    s.workType = type;
+    const base = (await this.#d.projects.project(s.projectPath)).defaultBranch;
+    this.#d.events.emit(s.id, INFO, `작업 유형 ${type} → 브랜치 ${this.#d.git.branchName(type, s.issueNumber)} (${base} 기준, PR → 같은 브랜치)`);
+  }
+
+  async #designMessage(s: IssueSession, design: string): Promise<string> {
+    return `${PFX}설계안 ${sessionRef(s)} — ${s.issueTitle}\n${s.issueUrl}\n\n${design}\n\n${await this.#branchPlan(s)}\n\n${askDesign()}`;
+  }
+
+  /** 승인할 때 확인할 브랜치 계획 한 줄(컨벤션). */
+  async #branchPlan(s: IssueSession): Promise<string> {
+    const p = await this.#d.projects.project(s.projectPath);
+    const branch = this.#d.git.branchName(s.workType ?? 'fix', s.issueNumber);
+    return (
+      `## 브랜치 계획\n${branch} ← ${p.defaultBranch} 기준, PR → ${p.defaultBranch}` + "\n유형을 바꾸려면 피드백으로 '작업 유형: refactor' 처럼 알려 주세요."
+    );
+  }
+
+  #dashboardUrl(s: IssueSession): string {
+    return `http://localhost:${this.#d.port}/agent.html#s=${s.id}`;
+  }
+
+  /** 세션 작업 디렉터리. worktree 를 쓰기 전에 기준 clone 에서 분석된 옛 세션은 기준 clone 으로 본다. */
+  #dirOf(s: IssueSession): string {
+    const { git } = this.#d;
+    const dir = git.sessionDir(s.projectPath, s.issueNumber);
+    if (existsSync(join(dir, '.git'))) {
+      return dir;
+    }
+    const base = git.repoDir(s.projectPath);
+    return isDirectory(join(base, '.git')) && s.claudeSessionId !== null ? base : dir;
+  }
+
+  /** 특정 세션 중단(화면). 활성·선분석·대기열 어느 상태든 된다. */
+  async abortSession(id: number): Promise<string> {
+    const s = this.#d.sessions.find(id);
+    if (s === null) {
+      return '세션을 찾을 수 없습니다.';
+    }
+    if (!isActive(s)) {
+      return `${sessionRef(s)} 는 이미 종료된 세션입니다 (${s.state}).`;
+    }
+    return this.#requestAbort(id, '사용자 요청(대시보드)');
+  }
+
+  /**
+   * 중단 요청. 실행 중인 에이전트 프로세스는 바로 끝내고, 상태 전이는 작업 줄에서 한다:
+   * 대기 중이면 줄의 `#abort` 가 바로 돌고, 작업 중이면 에이전트의 실패를 `#fail` 이 중단으로 읽는다.
+   */
+  async #requestAbort(id: number, reason: string): Promise<string> {
+    const { sessions, agent, events } = this.#d;
+    let s = sessions.find(id);
+    if (s === null || !isActive(s)) {
+      return '진행 중인 이슈가 아닙니다.';
+    }
+    for (let attempt = 1; ; attempt++) {
+      if (await this.#abortQueued(s, reason)) {
+        return `${sessionRef(s)} 중단 요청을 접수했습니다.`; // 대기열은 줄을 기다리지 않고 바로 끝낸다
+      }
+      s = sessions.find(id); // 그 사이 상태가 바뀌었으면 최신 값으로 다시 본다
+      if (s === null || !isActive(s)) {
+        return '진행 중인 이슈가 아닙니다.';
+      }
+      if (!isQueuedState(s.state) || attempt >= ABORT_QUEUED_ATTEMPTS) {
+        break; // 대기열이 아니게 됐다(선점되어 작업 중) — 작업 중 경로로
+      }
+    }
+    this.#abortRequested.add(id);
+    let killed = s.claudeSessionId !== null && agent.kill(s.claudeSessionId);
+    const reviewer = this.#reviewerSessions.get(id);
+    if (reviewer !== undefined) {
+      killed = agent.kill(reviewer) || killed;
+    }
+    if (killed) {
+      events.emit(id, INFO, '중단 요청 — 실행 중인 Claude 프로세스 종료');
+    }
+    this.#queue.submitFor(id, () => this.#abort(id, reason));
+    return `${sessionRef(s)} 중단 요청을 접수했습니다.${killed ? ' (실행 중이던 작업을 종료합니다)' : ''}`;
+  }
+
+  /**
+   * 대기열(NEW·PREPARING·READY) 세션을 바로 ABORTED 로 만든다(조건부 상태 바꾸기 — 선분석·제시와 겹쳐도 한쪽만 이긴다).
+   * 상태가 그 사이 바뀌었으면 false(부르는 쪽이 작업 중 경로로 넘긴다). PREPARING 이면 선분석 프로세스도 끝낸다.
+   */
+  async #abortQueued(s: IssueSession, reason: string): Promise<boolean> {
+    const { sessions, events, agent, notifier } = this.#d;
+    const from = s.state;
+    if (!isQueuedState(from)) {
+      return false;
+    }
+    const id = s.id;
+    const preparing = from === PREPARING;
+    if (preparing) {
+      this.#markPreAnalysisAbort(id); // 상태를 바꾸기 전에 표시 — 선분석의 실패·종료 분기가 중단으로 읽는다
+    }
+    if (!sessions.claimState(id, from, ABORTED)) {
+      if (preparing) {
+        this.#abortRequested.delete(id); // 중단이 성립하지 않았다 — 표시를 남기지 않는다
+      }
+      return false;
+    }
+    events.emit(id, STATE, `${from} → ${ABORTED}`, ABORTED);
+    const cur = sessions.find(id);
+    if (cur === null) {
+      log.warn(`이슈 세션 ${id} 중단 직후 조회 실패 — 정리·알림 생략`);
+      return true;
+    }
+    if (preparing && cur.claudeSessionId !== null && agent.kill(cur.claudeSessionId)) {
+      events.emit(id, INFO, '중단 요청 — 실행 중인 선분석 Claude 프로세스 종료');
+    }
+    cur.lastError = reason;
+    if (!sessions.updateIf(cur, ABORTED)) {
+      log.warn(`이슈 세션 ${sessionRef(cur)} 중단 사유 저장 실패(상태가 ABORTED 가 아님)`);
+      events.emit(id, INFO, '중단 사유 저장 생략 — 상태가 그 사이 바뀜');
+    }
+    await this.#cleanup(cur);
+    events.emit(id, INFO, `중단 (${reason}) — 세션 작업트리 제거`);
+    notifier.sendSelf(`${PFX}중단됨 ${sessionRef(cur)} (${reason}). 작업트리를 정리했습니다. 다시 시작: 이슈 ${sessionRef(cur)}`);
+    this.#startNextIfIdle();
+    return true;
+  }
+
+  /**
+   * 선분석 중단 표시. 선분석이 실제로 돌고 있을 때만 남긴다(끝나는 쪽이 지운다) — 돌고 있지 않은데 남으면
+   * 같은 id 의 수동 재시작을 막는다.
+   */
+  #markPreAnalysisAbort(id: number): void {
+    if (this.#preAnalyzing.has(id)) {
+      this.#abortRequested.add(id);
+    }
+  }
+
+  /** `note`: 「진행」과 함께 온 코멘트(없으면 null) — `injectReply` 참고. */
+  async #handleReply(id: number, reply: string, expectedState: string | null, expectedGeneration: number, note: string | null): Promise<void> {
+    const { sessions, events, notifier, git } = this.#d;
+    const s = sessions.find(id);
+    if (s === null || !isWaiting(s)) {
+      return;
+    }
+    if (expectedState !== null && expectedState !== s.state) {
+      // 같은 대기 단계에 답변이 두 번 들어왔다(두 번 누름, 메신저와 화면에서 함께): 앞 답변으로 단계가 이미 바뀌었으므로 버린다
+      events.emit(id, INFO, `답변 무시 — 대상 단계(${expectedState})가 이미 ${s.state} 로 바뀜: ${abbreviate(reply, 80)}`);
+      notifier.sendSelf(
+        `${PFX}앞선 답변으로 단계가 바뀌어 이 답변은 적용하지 않았습니다: 「${abbreviate(reply, 60)}」\n현재 ${s.state} — 필요하면 다시 답해 주세요.`,
+      );
+      return;
+    }
+    if (expectedGeneration !== this.#waitGeneration(id)) {
+      // 앞 답변(피드백 등) 처리가 끝나 같은 대기 상태로 돌아왔다: 이 답변은 새 결과를 보기 전에 접수된 것이라 적용하지 않는다
+      events.emit(id, INFO, `답변 무시 — 앞 답변 처리 뒤 새 결과가 나옴: ${abbreviate(reply, 80)}`);
+      notifier.sendSelf(
+        `${PFX}앞 답변을 처리하는 사이 새 결과가 나와 이 답변은 적용하지 않았습니다: 「${abbreviate(reply, 60)}」\n` +
+          `${sessionRef(s)} 새 결과를 확인하고 다시 답해 주세요.`,
+      );
+      return;
+    }
+    const raw = reply.trim();
+    const key = norm(raw);
+
+    // 화면 입력이 「이슈 …」 로 시작하면 명령으로 처리한다(메신저의 이슈 명령은 라우터가 먼저 받아 여기로 오지 않는다)
+    if (raw.startsWith('이슈 ') || raw === '이슈') {
+      notifier.sendSelf(PFX + (await this.command(raw.slice(2).trim())));
+      return;
+    }
+    if (STATUS.has(key)) {
+      notifier.sendSelf(PFX + this.statusText());
+      return;
+    }
+    if (DIFF.has(key)) {
+      const d = s.state === REVIEW_WAIT ? await git.diff(this.#dirOf(s), 6000) : '(아직 수정 전입니다)';
+      notifier.sendSelf(`${PFX}${sessionRef(s)} diff\n${d.trim() === '' ? '(변경 없음)' : d}`);
+      return;
+    }
+    if (ABORT.has(key)) {
+      await this.#abort(s.id, '사용자 요청');
+      return;
+    }
+    if (s.state === REVIEW_WAIT && isVerifyOnly(raw)) {
+      // 수정 없이 검증만 다시: 플랫폼 검사 + 독립 리뷰어(새 세션). FAIL 이면 평소처럼 자동 재수정으로 이어진다
+      events.emit(id, INFO, `검증 재실행 요청(코드 수정 없음): ${abbreviate(raw, 80)}`);
+      try {
+        await this.#verify(s);
+      } catch (e) {
+        await this.#fail(s, '검증 단계(재실행)', e);
+      }
+      return;
+    }
+    const approve = APPROVE.has(key);
+    try {
+      if (s.state === DESIGN_WAIT) {
+        if (approve) {
+          await this.#fix(s, null, note);
+        } else {
+          await this.#reviseDesign(s, raw);
+        }
+      } else if (approve && note !== null) {
+        // 코멘트가 붙은 진행: 반영되지 않은 요청을 둔 채 푸시하지 않는다 → 추가 수정 뒤 다시 리뷰 확인
+        events.emit(id, INFO, '진행과 함께 온 코멘트 — 푸시 전에 반영합니다(수정·검증 뒤 다시 리뷰 확인)');
+        await this.#fix(s, note, null);
+      } else if (approve) {
+        await this.#push(s);
+      } else {
+        await this.#fix(s, raw, null);
+      }
+    } catch (e) {
+      await this.#fail(s, `${s.state} 단계`, e);
+    }
+  }
+
+  async #reviseDesign(s: IssueSession, feedback: string): Promise<void> {
+    const { notifier, sessions } = this.#d;
+    s.feedbackRounds += 1;
+    this.#transition(s, ANALYZING);
+    notifier.sendSelf(`${PFX}피드백 반영해 설계를 다시 정리합니다…`);
+    const r = await this.#runAgent(
+      s,
+      `설계 수정 ${s.feedbackRounds}`,
+      true,
+      this.#config.analyzeTools,
+      `사용자 피드백:\n${feedback}\n\n피드백을 반영해 설계안을 수정하고, 같은 출력 형식(## 작업 유형 / ## 원인 / ## 수정 설계 / ## 영향/위험 / ## 검증 방법 / ## 확인 필요)으로 전체를 다시 작성하세요. ` +
+        "피드백이 질문이면 먼저 '## 답변' 절에 답한 뒤 설계안을 이어서 쓰세요. 코드는 아직 수정하지 마세요.",
+      false,
+    );
+    if (r.error) {
+      throw new Error(`설계 수정 실패: ${abbreviate(r.text, 300)}`);
+    }
+    s.designText = r.text;
+    // 사용자가 피드백에서 "작업 유형: refactor" 처럼 직접 지정하면 그것이 먼저, 아니면 설계안
+    const forced = parseWorkType(`## 작업 유형\n${feedbackTypeLine(feedback)}`, this.#config.prefixes);
+    await this.#applyWorkType(s, r.text, forced);
+    sessions.update(s);
+    this.#toWait(s, DESIGN_WAIT);
+    this.#notifyWait(
+      s,
+      `${PFX}설계안(수정 ${s.feedbackRounds}) ${sessionRef(s)}\n\n${r.text}\n\n${await this.#branchPlan(s)}\n\n${askDesign()}`,
+    );
+  }
+
+  /**
+   * 코드 수정. `feedback` 이 null 이면 설계 승인 뒤의 첫 수정이다.
+   * `approveNote`: 설계 승인과 함께 온 코멘트 — 설계안에 더해 따를 추가 지시로 프롬프트에 붙인다.
+   */
+  async #fix(s: IssueSession, feedback: string | null, approveNote: string | null): Promise<void> {
+    const { notifier, refs, projects, events, git, sessions, prompts, usage } = this.#d;
+    const first = feedback === null;
+    if (!first) {
+      s.feedbackRounds += 1;
+    }
+    this.#transition(s, FIXING);
+    notifier.sendSelf(PFX + (first ? '설계 승인 — 코드 수정을 시작합니다. (수 분 소요)' : '피드백 반영해 코드를 추가 수정합니다…'));
+    await refs.ensureReferences(s, null); // 다시 띄운 뒤의 피드백 회차여도 참고 저장소 worktree·안내를 되살린다
+
+    let rebased: string | null = null;
+    if (first) {
+      // 기준 브랜치(저장소 기본 브랜치)가 분석 때와 달라졌으면 작업트리를 그 기준으로 다시 받는다
+      const p = await projects.project(s.projectPath);
+      const want = p.defaultBranch;
+      if (s.baseBranch === null || want !== s.baseBranch) {
+        events.emit(s.id, GIT, `기준 브랜치 변경 ${s.baseBranch} → ${want} (작업 유형 ${s.workType}): 작업트리 재생성`);
+        await git.prepare(p.path, p.httpUrl, want, s.issueNumber);
+        s.baseBranch = want;
+        sessions.update(s);
+        rebased = want;
+      }
+    }
+    const prompt = first
+      ? prompts.fixPrompt(s) +
+        (rebased === null
+          ? ''
+          : `\n\n참고: 작업트리를 origin/${rebased} 기준으로 새로 받았습니다(분석 때와 기준 브랜치가 다름). 파일 내용이 분석 때와 다를 수 있으니 수정 전 다시 읽으세요.`) +
+        (approveNote === null ? '' : `\n\n사용자가 설계를 승인하면서 남긴 추가 지시(설계안과 어긋나면 이 지시가 우선):\n${approveNote}`)
+      : `사용자 피드백:\n${feedback}\n\n피드백을 반영해 코드를 추가 수정하고, 같은 출력 형식(## 변경 요약 / ## 검증 결과 / ## 커밋 메시지)으로 전체 변경 기준으로 다시 출력하세요. ` +
+        "피드백이 질문이면 먼저 '## 답변' 절에 답하세요. git 명령으로 커밋/브랜치를 만들지 마세요.";
+    let r: RunResult;
+    try {
+      r = await this.#runAgent(s, first ? '코드 수정' : `추가 수정 ${s.feedbackRounds}`, true, this.#config.fixTools, prompt, true);
+    } catch (e) {
+      if (e instanceof AgentTimeoutError) {
+        if (await this.#interruptedToReview(s, e.message)) {
+          return;
+        }
+        throw e;
+      }
+      if (e instanceof UsageLimitError) {
+        notifier.notifyLimit(e);
+        if (await this.#interruptedToReview(s, e.message)) {
+          this.#limitPaused.set(s.id, 'FIX'); // 리셋 뒤 자동으로 「이어서 진행」
+          return;
+        }
+        // 아직 아무것도 못 고쳤으면 설계 확인 대기로 되돌려 리셋 뒤 「진행」으로 다시 시작할 수 있게
+        events.emit(s.id, ERROR, `${e.message} — 변경 없음, 설계 확인 대기로 되돌립니다`, errorText(e));
+        this.#toWait(s, DESIGN_WAIT);
+        this.#notifyWait(
+          s,
+          `${PFX}사용량 한도로 수정을 시작하지 못했습니다 ${sessionRef(s)}. 리셋(${usage.limitUntilText()}) 후 「진행」으로 다시 시작하세요.`,
+        );
+        return;
+      }
+      throw e;
+    }
+    await this.#afterFix(s, r);
+  }
+
+  /** 검증 실패 → 자동 재수정(사용자 피드백 회차로 세지 않는다). 같은 에이전트 세션을 이어 가므로 맥락이 유지된다. */
+  async #fixAuto(s: IssueSession, failureReport: string): Promise<void> {
+    const { notifier } = this.#d;
+    this.#transition(s, FIXING);
+    notifier.sendSelf(`${PFX}검증 실패 → 자동 재수정 ${s.verifyRounds}/${this.#config.verify.maxRetries} (${sessionRef(s)})`);
+    const prompt =
+      `자동 검증에서 실패했습니다. 아래 검사 결과와 리뷰어의 수정 요청을 반영해 코드를 고치세요.\n\n${failureReport}` +
+      '\n\n같은 출력 형식(## 변경 요약 / ## 검증 결과 / ## 커밋 메시지)으로 전체 변경 기준으로 다시 출력하세요. ' +
+      'git 명령으로 커밋/브랜치를 만들지 마세요.';
+    let r: RunResult;
+    try {
+      r = await this.#runAgent(s, `검증 반영 수정 ${s.verifyRounds}`, true, this.#config.fixTools, prompt, true);
+    } catch (e) {
+      if (e instanceof AgentTimeoutError) {
+        if (await this.#interruptedToReview(s, e.message)) {
+          return;
+        }
+        throw e;
+      }
+      if (e instanceof UsageLimitError) {
+        notifier.notifyLimit(e);
+        if (await this.#interruptedToReview(s, e.message)) {
+          this.#limitPaused.set(s.id, 'FIX');
+          return;
+        }
+      }
+      throw e;
+    }
+    await this.#afterFix(s, r);
+  }
+
+  /**
+   * 사용량 한도가 풀리면 한도 때문에 리뷰 대기에 멈춰 둔 세션을 자동으로 잇는다 — `FIX` 는 같은 수정 세션을
+   * 「이어서 진행」으로, `VERIFY` 는 검증을 다시. 사용자가 그 사이 직접 답했거나(상태가 바뀜) 작업 중이면 건너뛴다.
+   */
+  #resumeAfterLimit(): void {
+    const { usage, sessions, events, notifier } = this.#d;
+    if (this.#limitPaused.size === 0 || usage.isLimited()) {
+      return;
+    }
+    for (const [id, kind] of [...this.#limitPaused]) {
+      const s = sessions.find(id);
+      if (s === null || s.state !== REVIEW_WAIT) {
+        this.#limitPaused.delete(id); // 이미 사람이 진행·중단했거나 끝났다
+        continue;
+      }
+      if (this.#queue.isBusy(id)) {
+        continue;
+      }
+      this.#limitPaused.delete(id);
+      const verify = kind === 'VERIFY';
+      events.emit(id, REPLY, `자동 재개: 사용량 한도 리셋 → ${verify ? '검증 다시 실행' : '수정 이어서 진행'}`);
+      notifier.sendSelf(`${PFX}사용량 한도가 풀려 ${sessionRef(s)} 을(를) 자동으로 이어갑니다 (${verify ? '검증 재실행' : '수정 계속'}).`);
+      this.#queue.submitFor(id, async () => {
+        const cur = sessions.find(id);
+        if (cur === null || cur.state !== REVIEW_WAIT) {
+          return;
+        }
+        try {
+          if (verify) {
+            await this.#verify(cur);
+          } else {
+            await this.#fix(
+              cur,
+              '이어서 진행 — 사용량 한도로 중단됐던 작업을 중단 지점부터 계속하세요. 이미 반영된 변경은 다시 하지 말고, 남은 항목을 마저 처리한 뒤 전체 기준으로 보고하세요.',
+              null,
+            );
+          }
+        } catch (e) {
+          await this.#fail(cur, `${cur.state} 단계(자동 재개)`, e);
+        }
+      });
+    }
+  }
+
+  /** 수정 세션 결과 처리: diff 기록 → (검증 단계) → 리뷰 대기. */
+  async #afterFix(s: IssueSession, r: RunResult): Promise<void> {
+    const { git, events, sessions, verifier } = this.#d;
+    if (r.error) {
+      // 사용량 한도·API 오류 등으로 세션이 끊겨도 작업트리에 변경이 있으면 버리지 않고 리뷰 대기로(「피드백: 이어서 진행」으로 다시 잇는다)
+      if (await this.#interruptedToReview(s, `수정 세션 오류: ${abbreviate(r.text, 200)}`)) {
+        return;
+      }
+      throw new Error(`수정 실패: ${abbreviate(r.text, 300)}`);
+    }
+    const stat = await git.diffStat(this.#dirOf(s));
+    events.emit(s.id, GIT, `git diff --stat: ${abbreviate(lastLine(stat), 120)}`, stat);
+    s.changeSummary = r.text;
+    sessions.update(s);
+    if (verifier.enabled() && stat.trim() !== '') {
+      await this.#verify(s);
+      return;
+    }
+    await this.#toReviewWait(s, null);
+  }
+
+  /**
+   * 검증 단계: 플랫폼이 직접 돌리는 검사(문법·빌드) + 독립 리뷰어 세션(새 에이전트 세션, 읽기 전용).
+   * 실패하면 실패 보고를 넣어 자동 재수정(상한 `ISSUE_VERIFY_MAX_RETRIES`), 그래도 실패하면 보고와 함께 리뷰 대기로 올린다.
+   */
+  async #verify(s: IssueSession): Promise<void> {
+    const { sessions, notifier, git, events, verifier, github, agent, prompts, usage } = this.#d;
+    const cfg = this.#config.verify;
+    const id = s.id;
+    this.#transition(s, VERIFYING);
+    s.verifyRounds += 1;
+    sessions.update(s);
+    const round = s.verifyRounds;
+    const dir = this.#dirOf(s);
+    notifier.sendSelf(`${PFX}수정 완료 — 검증 ${round}회차 (${sessionRef(s)}): 빌드·정적검사 후 독립 리뷰어가 확인합니다. (수 분)`);
+
+    // 1) 플랫폼 검사
+    const changed = await git.changedFiles(dir);
+    events.emit(id, INFO, `검증 ${round}회차 시작 — 변경 파일 ${changed.length}개`, changed.join('\n'));
+    const checks = await verifier.runChecks(dir, s.projectPath, changed, () => this.#abortRequested.has(id));
+    for (const c of checks) {
+      events.emit(
+        id,
+        c.ok || c.skipped ? INFO : ERROR,
+        `[${checkStatus(c)}] ${c.name}${c.skipped ? '' : ` (${Math.floor(c.elapsedMs / 1000)}s)`}`,
+        c.output,
+      );
+    }
+    if (this.#abortRequested.has(id)) {
+      throw new Error('검증 중 중단 요청');
+    }
+    const checksOk = allOk(checks);
+
+    // 2) 독립 리뷰어
+    let verdict: Verdict = 'UNKNOWN';
+    let reviewText = '';
+    if (cfg.reviewer) {
+      let desc = '';
+      try {
+        desc = (await github.issue(s.projectPath, s.issueNumber)).description;
+      } catch {
+        // 이슈 본문을 다시 읽지 못해도 리뷰는 한다
+      }
+      const prompt = verifier.reviewerPrompt(s, desc, await git.diff(dir, 20_000), checks, round);
+      const reviewerSession = this.#newId();
+      this.#reviewerSessions.set(id, reviewerSession);
+      const models = this.#d.models();
+      events.emit(id, CLAUDE, `▶ 독립 리뷰 시작 (${models.verifyModel}/${models.verifyEffort}, 새 세션)`, prompt);
+      let r: RunResult | null = null;
+      try {
+        r = await agent.run({
+          cwd: dir,
+          sessionId: reviewerSession,
+          resume: false,
+          allowedTools: cfg.tools,
+          systemAppend: prompts.systemPrompt(s),
+          prompt,
+          listener: (kind, message, detail) => {
+            events.emit(id, kind, message, detail);
+          },
+          stage: 'VERIFY',
+        });
+      } catch (e) {
+        if (!(e instanceof UsageLimitError)) {
+          throw e;
+        }
+        notifier.notifyLimit(e); // 리뷰어는 생략하고(판정 없음) 플랫폼 검사 결과만으로 리뷰 대기로 올린다
+        events.emit(id, ERROR, `독립 리뷰 생략: ${e.message} — 리셋 뒤 검증을 자동으로 다시 돌립니다`, errorText(e));
+        this.#limitPaused.set(id, 'VERIFY');
+      } finally {
+        this.#reviewerSessions.delete(id);
+      }
+      if (r === null) {
+        reviewText = `(리뷰어 실행 불가 — 사용량 한도 도달, 판정 없음. 리셋 ${usage.limitUntilText()})`;
+      } else {
+        events.emit(id, CLAUDE, doneLine('독립 리뷰', r, true), r.text);
+        if (r.error) {
+          if (this.#abortRequested.has(id)) {
+            throw new Error('검증 중 중단 요청');
+          }
+          reviewText = `(리뷰어 실행 오류 — 판정 없음) ${abbreviate(r.text, 300)}`;
+        } else {
+          reviewText = r.text;
+          verdict = parseVerdict(r.text);
+        }
+      }
+    }
+
+    // 3) 종합
+    const pass = checksOk && verdict !== 'FAIL';
+    const report =
+      `## 봇 검사\n${checks.length === 0 ? '(없음)' : checkReport(checks)}` +
+      (cfg.reviewer ? `\n\n## 독립 리뷰${verdict === 'UNKNOWN' ? ' (판정 불명)' : ''}\n${reviewText}` : '');
+    const head = `${pass ? '✅ 검증 통과' : '❌ 검증 실패'} (${round}회차)`;
+    s.verifyResult = `${head}\n\n${report}`;
+    sessions.update(s);
+    events.emit(id, pass ? INFO : ERROR, head + (checksOk ? '' : ' — 봇 검사 실패') + (verdict === 'FAIL' ? ' — 리뷰어 FAIL' : ''), report);
+
+    if (pass) {
+      await this.#toReviewWait(s, head + (verdict === 'UNKNOWN' && cfg.reviewer ? ' — 리뷰어 판정을 읽지 못해 봇 검사 결과만 반영' : ''));
+      return;
+    }
+    if (round <= cfg.maxRetries) {
+      await this.#fixAuto(s, report);
+      return;
+    }
+    await this.#toReviewWait(s, `${head} — 자동 재수정 상한(${cfg.maxRetries}회) 도달. 실패 내역을 보고 피드백을 주거나 중단해 주세요.`);
+  }
+
+  /** 리뷰 대기로 전이 + 보고(변경 요약 · 검증 결과 · diff stat). */
+  async #toReviewWait(s: IssueSession, verifyLine: string | null): Promise<void> {
+    const stat = await this.#d.git.diffStat(this.#dirOf(s));
+    this.#toWait(s, REVIEW_WAIT);
+    let verifyBlock = '';
+    if (verifyLine !== null) {
+      // 리뷰어의 「## 근거」 절. 검증 결과에서 바로 찾는다: 리뷰어 글이 `## 판정` 으로 시작하므로 「## 독립 리뷰」 절의 본문은
+      // 늘 비어 있다(Java 는 그 빈 본문에서 근거를 찾아 이 줄이 한 번도 나오지 않았다).
+      const result = s.verifyResult ?? '';
+      const reason = section(result, '근거');
+      verifyBlock =
+        `\n\n## 검증\n${verifyLine}` +
+        (reason.trim() === '' || reason === result.trim() ? '' : `\n리뷰어 근거: ${abbreviate(reason.trim(), 600)}`) +
+        `\n자세한 검사 결과: ${this.#dashboardUrl(s)} (검증 탭)`;
+    }
+    this.#notifyWait(
+      s,
+      `${PFX}수정 완료 ${sessionRef(s)}\n\n${s.changeSummary}${verifyBlock}` +
+        `\n\n## git diff --stat\n${stat.trim() === '' ? '(변경 없음)' : stat.trim()}\n\n${askReview()}`,
+    );
+  }
+
+  async #push(s: IssueSession): Promise<void> {
+    const { git, projects, events, sessions, github, notifier } = this.#d;
+    const dir = this.#dirOf(s);
+    if (!(await git.hasChanges(dir))) {
+      this.#toWait(s, REVIEW_WAIT);
+      this.#notifyWait(s, `${PFX}작업트리에 변경이 없어 푸시할 내용이 없습니다. 피드백을 주시거나 '중단'해 주세요.`);
+      return;
+    }
+    this.#transition(s, PUSHING);
+    const p = await projects.project(s.projectPath);
+    let branch = git.branchName(s.workType ?? 'fix', s.issueNumber); // 컨벤션: {유형}/{이슈 번호}
+    const prBase = p.defaultBranch; // PR 대상 = 기본 브랜치(작업트리 기준과 같다)
+    if (s.baseBranch === null) {
+      s.baseBranch = p.defaultBranch;
+    }
+    await this.#ensureChangeSummary(s); // 중단·한도로 보고가 없으면 diff 로 요약·커밋 메시지를 새로 만든다
+    const commitMsg = this.#commitMessage(s);
+    let sha: string;
+    try {
+      // 사람이 같은 이슈 브랜치를 이미 쓰고 있거나 다시 실행한 경우: 덮지 않고 -ai(-r시각) 로 구분한다
+      branch = await uniqueBranch(branch, (b) => git.remoteBranchExists(dir, b), new Date(this.#now()));
+      events.emit(s.id, GIT, `브랜치 ${branch} 생성 · 커밋 · 푸시`, commitMsg);
+      sha = await git.commitAndPush(dir, branch, commitMsg);
+    } catch (e) {
+      // 푸시 실패(네트워크·권한)는 세션을 죽이지 않는다 — 변경은 작업트리에 그대로 있으니 리뷰 대기로 돌아가 다시 시도할 수 있게
+      events.emit(s.id, ERROR, `푸시 실패: ${abbreviate(messageOf(e), 300)}`, errorText(e));
+      this.#toWait(s, REVIEW_WAIT);
+      this.#notifyWait(
+        s,
+        `${PFX}⚠️ 푸시 실패 ${sessionRef(s)}\n${abbreviate(messageOf(e), 500)}\n변경은 보존되어 있습니다. 「진행」으로 다시 시도하거나 「중단」해 주세요.`,
+      );
+      return;
+    }
+    s.branchName = branch;
+    s.commitSha = sha;
+    sessions.update(s);
+    events.emit(s.id, GIT, `푸시 완료 ${sha} → origin/${branch}`);
+
+    const branchUrl = `${p.webUrl}/tree/${branch}`;
+    const changeSummary = s.changeSummary ?? '';
+    const summary = section(changeSummary, '변경 요약');
+    let prUrl: string | null = null;
+    let extra = '';
+    if (this.#config.createPr) {
+      try {
+        const title = `Draft: ${firstLine(commitMsg)}`;
+        const verify = section(changeSummary, '검증 결과');
+        // PR 본문에는 이슈를 닫는 참조를 쓰지 않는다(이슈 번호 언급만). 닫기는 커밋 메시지의 Resolves 가 기본 브랜치 병합 때 한다.
+        const desc =
+          `이슈: #${s.issueNumber}\n브랜치 \`${branch}\` (${s.baseBranch} 기준) → \`${prBase}\`` +
+          `\n\n## 변경 요약\n${summary}` +
+          (verify.trim() === '' || verify === changeSummary.trim() ? '' : `\n\n## 검증 결과\n${verify}`) +
+          `\n\n---\n_${this.#agentName()} 이슈 에이전트가 생성한 PR입니다. 리뷰 후 Draft 를 해제하세요._`;
+        prUrl = await github.createPullRequest(p.path, branch, prBase, title, desc);
+        s.prUrl = prUrl;
+        sessions.update(s);
+        events.emit(s.id, REMOTE, `Draft PR 생성: ${prUrl}`);
+      } catch (e) {
+        events.emit(s.id, ERROR, `PR 생성 실패: ${abbreviate(messageOf(e), 200)}`);
+        log.warn(`PR 생성 실패 ${sessionRef(s)}: ${errorText(e)}`);
+        extra += `\n⚠️ PR 생성 실패: ${messageOf(e)}`;
+      }
+    }
+    const hasPr = prUrl !== null && prUrl.trim() !== '';
+    if (this.#config.commentOnIssue) {
+      try {
+        const body =
+          `:robot: 수정 브랜치를 푸시했습니다: \`${branch}\` (${sha})\n\n## 변경 요약\n${summary}` +
+          (hasPr ? `\n\nPR: ${prUrl}` : `\n\n브랜치: ${branchUrl}`) +
+          `\n\n_${this.#agentName()} 이슈 에이전트_`;
+        await github.comment(p.path, s.issueNumber, body);
+        events.emit(s.id, REMOTE, `이슈 #${s.issueNumber} 에 코멘트 남김`);
+      } catch (e) {
+        events.emit(s.id, ERROR, `이슈 코멘트 실패: ${abbreviate(messageOf(e), 200)}`);
+        log.warn(`이슈 코멘트 실패 ${sessionRef(s)}: ${errorText(e)}`);
+        extra += `\n⚠️ 이슈 코멘트 실패: ${messageOf(e)}`;
+      }
+    }
+    this.#transition(s, DONE);
+    await this.#cleanup(s);
+    notifier.sendSelf(
+      `${PFX}완료 ${sessionRef(s)} — ${s.issueTitle}\n브랜치: ${branch} (${sha})\n${branchUrl}${hasPr ? `\nPR: ${prUrl}` : ''}${extra}`,
+    );
+    this.#startNextIfIdle();
+  }
+
+  async #abort(id: number, reason: string): Promise<void> {
+    const { sessions, events, notifier } = this.#d;
+    this.#abortRequested.delete(id);
+    const s = sessions.find(id);
+    if (s === null || !isActive(s)) {
+      return;
+    }
+    await this.#cleanup(s);
+    s.lastError = reason;
+    events.emit(s.id, INFO, `중단 (${reason}) — 세션 작업트리 제거`);
+    this.#transition(s, ABORTED);
+    notifier.sendSelf(`${PFX}중단됨 ${sessionRef(s)} (${reason}). 작업트리를 정리했습니다. 다시 시작: 이슈 ${sessionRef(s)}`);
+    this.#startNextIfIdle();
+  }
+
+  async #fail(s: IssueSession, stage: string, e: unknown): Promise<void> {
+    const { events, notifier, alerts } = this.#d;
+    if (this.#abortRequested.has(s.id)) {
+      // 사용자가 중단을 눌러 에이전트가 죽은 것 → 실패가 아니라 중단
+      log.info(`이슈 세션 ${sessionRef(s)} ${stage} 중 사용자 중단`);
+      await this.#abort(s.id, '사용자 요청');
+      return;
+    }
+    log.error(`이슈 세션 ${sessionRef(s)} ${stage} 실패: ${errorText(e)}`);
+    s.lastError = `${stage}: ${abbreviate(messageOf(e), 500)}`;
+    events.emit(s.id, ERROR, `${stage} 실패: ${abbreviate(messageOf(e), 300)}`, errorText(e));
+    this.#transition(s, FAILED);
+    await this.#cleanup(s);
+    notifier.sendSelf(`${PFX}실패 ${sessionRef(s)} (${stage})\n${abbreviate(messageOf(e), 600)}\n다시 시작: 이슈 ${sessionRef(s)}`);
+    alerts.alert(`이슈 에이전트 ${sessionRef(s)} ${stage}`, e);
+    this.#startNextIfIdle();
+  }
+
+  /** 세션 작업트리를 치운다. 실패해도 상태 전이를 막지 않는다. */
+  async #cleanup(s: Pick<IssueSession, 'projectPath' | 'issueNumber'>): Promise<void> {
+    try {
+      await this.#d.git.cleanup(s.projectPath, s.issueNumber);
+    } catch (e) {
+      log.warn(`작업트리 정리 실패 ${sessionRef(s)}: ${errorText(e)}`);
+    }
+  }
+
+  /** 대기 상태로 바꾼다. 답변은 도착하는 순간 `deliverReply`·`injectReply` 가 전달한다. */
+  #toWait(s: IssueSession, state: string): void {
+    this.#transition(s, state);
+    this.#prefetchIfPossible(); // 사용자 확인을 기다리는 동안 다음 이슈를 미리 분석한다
+  }
+
+  /** 상태 전이 + DB 저장 + STATE 이벤트(화면의 단계 표시·타임라인의 원천). */
+  #transition(s: IssueSession, state: string): void {
+    const from = s.state;
+    if (state === DESIGN_WAIT || state === REVIEW_WAIT) {
+      // 상태를 저장하기 전에 올린다 — 새 대기 상태를 본 답변은 새 세대를 본다
+      this.#waitGenerations.set(s.id, this.#waitGeneration(s.id) + 1);
+    }
+    s.state = state;
+    this.#d.sessions.update(s);
+    this.#d.events.emit(s.id, STATE, `${from} → ${state}`, state);
+  }
+
+  /** 에이전트 실행을 감싸 시작·종료·도구 활동을 이벤트로 남긴다. */
+  async #runAgent(s: IssueSession, label: string, resume: boolean, tools: readonly string[], prompt: string, fixStage: boolean): Promise<RunResult> {
+    const { events, agent, prompts, refs } = this.#d;
+    const id = s.id;
+    const sessionId = s.claudeSessionId;
+    if (sessionId === null) {
+      throw new Error('에이전트 세션이 없습니다(분석부터 다시 시작해야 합니다)');
+    }
+    const models = this.#d.models();
+    const modelLabel = fixStage ? `${models.devModel}/${models.devEffort}` : `${models.designModel}/${models.designEffort}`;
+    events.emit(id, CLAUDE, `▶ ${label} 시작 (${modelLabel}${resume ? ', 세션 이어서' : ', 새 세션'})`, prompt);
+    let r: RunResult;
+    try {
+      r = await agent.run({
+        cwd: this.#dirOf(s),
+        sessionId,
+        resume,
+        allowedTools: tools,
+        systemAppend: prompts.systemPrompt(s),
+        prompt,
+        listener: (kind, message, detail) => {
+          events.emit(id, kind, message, detail);
+          this.#killIfAbortRequested(id, sessionId);
+        },
+        stage: fixStage ? 'FIX' : 'ANALYZE',
+      });
+    } finally {
+      await refs.guardReferences(id); // 상한·실패로 끝나도 참고 저장소는 되돌린다
+    }
+    events.emit(id, CLAUDE, doneLine(label, r, true), r.text);
+    return r;
+  }
+
+  /**
+   * 중단 요청이 프로세스가 뜨기 전(끝낼 프로세스가 아직 없을 때)에 왔다면, 프로세스가 뜬 뒤 첫 활동에서 바로 끝낸다.
+   */
+  #killIfAbortRequested(id: number, agentSessionId: string): void {
+    if (this.#abortRequested.has(id) && this.#d.agent.kill(agentSessionId)) {
+      this.#d.events.emit(id, INFO, '중단 요청 — 뒤늦게 뜬 Claude 프로세스 종료');
+    }
+  }
+
+  // ---------------------------------------------------------------- 화면 조회
+
+  isBusy(): boolean {
+    return this.#queue.anyBusy();
+  }
+
+  /** 지금 에이전트가 돌고 있는 세션의 실행 정보(모델·노력·단계·시작 시각). 선분석 세션 포함. */
+  runningInfo(): Map<number, RunInfo> {
+    const { sessions, agent } = this.#d;
+    const out = new Map<number, RunInfo>();
+    if (!this.#config.enabled) {
+      return out;
+    }
+    const all = sessions.findActiveAll();
+    const pre = sessions.findPreparing();
+    if (pre !== null) {
+      all.push(pre);
+    }
+    for (const s of all) {
+      const info = agent.runInfo(s.claudeSessionId) ?? agent.runInfo(this.#reviewerSessions.get(s.id) ?? null);
+      if (info !== null) {
+        out.set(s.id, info);
+      }
+    }
+    return out;
+  }
+
+  /** 작업 중인 세션 id 들(화면이 그 세션의 답변 버튼을 잠근다). */
+  busySessionIds(): number[] {
+    return this.#queue.busyIds();
+  }
+
+  concurrency(): number {
+    return this.#concurrency;
+  }
+
+  /** 활성 세션 전부(오래된 순). */
+  activeSessions(): IssueSession[] {
+    return this.#config.enabled ? this.#d.sessions.findActiveAll() : [];
+  }
+
+  /** 대표 활성 세션: 확인 대기 중인 것이 있으면 그중 첫 건, 없으면 첫 활성 건. */
+  activeSession(): IssueSession | null {
+    const active = this.activeSessions();
+    return active.find(isWaiting) ?? active[0] ?? null;
+  }
+
+  nextSession(): IssueSession | null {
+    if (!this.#config.enabled) {
+      return null;
+    }
+    const { sessions } = this.#d;
+    return sessions.findReady() ?? sessions.findPreparing() ?? sessions.findNextNew();
+  }
+
+  session(id: number): IssueSession | null {
+    return this.#d.sessions.find(id);
+  }
+
+  events(sessionId: number, afterId: number, limit: number): IssueEventView[] {
+    return this.#d.events.events(sessionId, afterId, limit);
+  }
+
+  event(id: number): IssueEventView | null {
+    return this.#d.events.event(id);
+  }
+
+  /**
+   * 세션의 변경 내용. 수정 중·리뷰 대기면 작업트리 diff, 푸시 뒤면 커밋 diff. 그 밖에는 null.
+   */
+  async diffFor(id: number, maxChars: number): Promise<string | null> {
+    const { sessions, git } = this.#d;
+    const s = sessions.find(id);
+    if (s === null) {
+      return null;
+    }
+    try {
+      if (s.commitSha !== null && s.commitSha.trim() !== '') {
+        // 커밋은 기준 clone 과 함께 쓰므로 worktree 를 치운 뒤에도 볼 수 있다
+        const base = git.repoDir(s.projectPath);
+        return isDirectory(join(base, '.git')) ? await git.show(base, s.commitSha, maxChars) : null;
+      }
+      const dir = this.#dirOf(s);
+      if (!existsSync(join(dir, '.git'))) {
+        return null;
+      }
+      if (s.state === FIXING || s.state === REVIEW_WAIT || s.state === PUSHING) {
+        return await git.diff(dir, maxChars);
+      }
+    } catch (e) {
+      return `(diff 조회 실패) ${messageOf(e)}`;
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------- 끊긴 수정의 처리
+
+  /**
+   * 수정 세션이 비정상으로 끝났을 때(상한·한도·오류) 작업트리에 변경이 있으면 버리지 않고 리뷰 대기로 넘긴다 —
+   * 사용자가 diff 를 보고 「피드백: 이어서 진행」으로 같은 에이전트 세션을 이을 수 있다. 변경이 없으면 false(→ 실패 처리).
+   */
+  async #interruptedToReview(s: IssueSession, reason: string): Promise<boolean> {
+    const { git, events, sessions } = this.#d;
+    if (this.#abortRequested.has(s.id)) {
+      return false;
+    }
+    let stat: string;
+    try {
+      stat = await git.diffStat(this.#dirOf(s));
+    } catch {
+      return false;
+    }
+    if (stat.trim() === '') {
+      return false;
+    }
+    events.emit(s.id, ERROR, `수정 단계 중단: ${reason} — 작업트리 변경을 보존하고 리뷰 대기로 넘깁니다`, stat);
+    // 앞 회차의 진짜 요약(## 변경 요약 / ## 커밋 메시지)이 있으면 지우지 않는다 — 안내문이 커밋 제목·PR 본문으로 올라간 일이 있었다
+    const note =
+      `## 중단 안내\n⏱ ${reason}\n세션이 중간에 끊겨 이번 라운드의 보고가 없습니다. 아래 diff --stat 과 대시보드 diff 로 확인하세요.\n` +
+      '이어서 하려면 「피드백: 이어서 진행」(같은 세션을 재개해 남은 작업을 계속), 이대로 올리려면 「진행」(푸시 전에 변경 요약을 다시 생성합니다).';
+    const prev = s.changeSummary;
+    s.changeSummary = prev !== null && hasRealSummary(prev) ? `${prev.trim()}\n\n${note}` : note;
+    sessions.update(s);
+    await this.#toReviewWait(s, null);
+    return true;
+  }
+
+  // ---------------------------------------------------------------- 대상 프로젝트(구현은 IssueProjects)
+
+  get projects(): IssueProjects {
+    return this.#d.projects;
+  }
+
+  // ---------------------------------------------------------------- 도우미
+
+  /**
+   * 푸시 직전: 변경 요약에 에이전트의 진짜 보고가 없으면(중단·한도로 끊김) 읽기 전용 에이전트 세션이 작업트리 diff 를 보고
+   * 「## 변경 요약 / ## 커밋 메시지」를 새로 쓴다. 실패하면 있던 내용 그대로(커밋 메시지는 기본 제목).
+   */
+  async #ensureChangeSummary(s: IssueSession): Promise<void> {
+    const { git, events, agent, prompts, sessions } = this.#d;
+    if (hasRealSummary(s.changeSummary)) {
+      return;
+    }
+    const id = s.id;
+    const dir = this.#dirOf(s);
+    const stat = await git.diffStat(dir);
+    const diff = await git.diff(dir, 60_000);
+    const prompt =
+      `작업트리의 변경을 보고 보고서를 작성하세요(코드를 수정하지 마세요). 이 변경은 이슈 '${s.issueTitle}' 에 대한 것입니다.\n\n` +
+      `--- git diff --stat ---\n${stat}\n\n--- git diff (앞부분, 생략될 수 있음) ---\n${diff}` +
+      '\n\n다음 형식으로만 출력하세요(전체 1500자 이내):\n## 변경 요약\n(모듈/파일 묶음별 한 줄씩, 무엇을 왜 바꿨는지)\n' +
+      `## 커밋 메시지\n(첫 줄은 \`feat|fix|docs|style|refactor|test|chore: 제목\`(50자 이내, 이 작업은 ${commitTypeFor(s.workType)}` +
+      ` 권장), 빈 줄, 본문 2~5줄. 마지막 줄에 'Resolves #${s.issueNumber}')`;
+    events.emit(id, INFO, '변경 요약이 없어 diff 로 다시 생성합니다(읽기 전용 세션)');
+    try {
+      const r = await agent.run({
+        cwd: dir,
+        sessionId: this.#newId(),
+        resume: false,
+        allowedTools: this.#config.analyzeTools,
+        systemAppend: prompts.systemPrompt(s),
+        prompt,
+        listener: (kind, message, detail) => {
+          events.emit(id, kind, message, detail);
+        },
+        stage: 'ANALYZE',
+      });
+      events.emit(id, CLAUDE, doneLine('변경 요약 생성', r, false), r.text);
+      if (!r.error && hasRealSummary(r.text)) {
+        const prev = s.changeSummary;
+        const note = prev === null ? '' : section(prev, '중단 안내');
+        s.changeSummary = r.text.trim() + (note.trim() === '' || note === prev?.trim() ? '' : `\n\n## 중단 안내\n${note}`);
+        sessions.update(s);
+      }
+    } catch (e) {
+      events.emit(id, ERROR, `변경 요약 생성 실패(기존 내용으로 진행): ${abbreviate(messageOf(e), 200)}`);
+    }
+  }
+
+  #commitMessage(s: IssueSession): string {
+    const summary = s.changeSummary;
+    // 「## 커밋 메시지」 절이 없으면 section() 이 본문 전체를 돌려준다 → 그대로 쓰면 보고서 전체가 커밋 제목이 된다 → 기본 제목으로
+    const hasCommitSection = summary !== null && /^##\s*커밋 메시지\s*$/m.test(summary);
+    const sec = hasCommitSection ? section(summary, '커밋 메시지') : '';
+    let msg = sec.replace(/^```.*$/gm, '').trim();
+    if (msg.length < 8) {
+      msg = `${commitTypeFor(s.workType)}: ${abbreviate(s.issueTitle, 60)} (#${s.issueNumber})\n\nResolves #${s.issueNumber}`;
+    } else if (!closesIssue(msg, s.issueNumber)) {
+      // 이슈는 GitHub 정책으로 닫는다: 이 커밋이 기본 브랜치에 병합되면 닫는 낱말(Resolves)이 이슈를 닫는다
+      msg = `${msg}\n\nResolves #${s.issueNumber}`;
+    }
+    // 첫 줄을 컨벤션 유형 접두어로 맞춘다(모델이 빠뜨렸을 때)
+    const nl = msg.indexOf('\n');
+    const head = nl < 0 ? msg : msg.slice(0, nl);
+    const rest = nl < 0 ? '' : msg.slice(nl);
+    return conventionalTitle(head, s.workType) + rest;
+  }
+
+  /** PR 본문·이슈 코멘트 서명에 쓰는 에이전트 이름 — 커밋 작성자(`ISSUE_GIT_USER_NAME`)와 같게. */
+  #agentName(): string {
+    const name = this.#config.gitUserName.trim();
+    return name === '' ? 'dev-agent' : name;
+  }
+
+  async #safeNotes(projectPath: string, issueNumber: number): Promise<string[]> {
+    try {
+      return await this.#d.github.issueNotes(projectPath, issueNumber, 30);
+    } catch {
+      return []; // 코멘트를 못 읽어도 분석은 한다
+    }
+  }
+
+  #activeCount(): number {
+    return this.#d.sessions.findActiveAll().length;
+  }
+}
+
+function newSession(p: Project, is: Issue) {
+  return { projectPath: p.path, issueNumber: is.iid, issueTitle: is.title, issueUrl: is.webUrl, defaultBranch: p.defaultBranch, state: NEW };
+}
+
+function isQueuedState(state: string): boolean {
+  return state === NEW || state === PREPARING || state === READY;
+}
+
+function validRepoPath(p: string): boolean {
+  try {
+    ownerRepo(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** `■ 코드 수정 완료 · 12턴 · 도구 30회 · 토큰 in=… out=… · 95s`. **화면이 읽는 고정 형식**이다. */
+function doneLine(label: string, r: RunResult, withTools: boolean): string {
+  const tools = withTools ? ` · 도구 ${r.toolCalls}회` : '';
+  const done = withTools ? `${label} 완료` : label;
+  return `■ ${done} · ${r.turns}턴${tools} · ${tokensText(r)} · ${Math.floor(r.elapsedMs / 1000)}s${r.error ? ' · 오류' : ''}`;
+}
+
+function messageOf(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
