@@ -198,6 +198,41 @@ describe('질의 실행', () => {
     await expect(h.service.submit({ question: '이어서', parentId: queued.id })).rejects.toThrow('이 스레드는 이어갈 세션이 없습니다');
   });
 
+  test('첫 질문이 Claude 에 닿지 못한 스레드: 후속 질문은 새 세션으로 처음부터 묻고, 다음 질문은 그 세션을 잇는다', async () => {
+    h = researchHarness();
+    h.git.failing.set('prepareReference', new Error('git fetch 실패'));
+    const root = await h.service.submit({ question: '목록', projects: ['batch'] });
+    await h.settle();
+    expect([h.job(root.id).state, h.job(root.id).claudeSessionId]).toEqual([FAILED, 'sid-1']);
+    h.git.failing.delete('prepareReference');
+
+    h.agent.script.push(new AgentError('claude(agent) 실패 (exit=1): No conversation found with session ID: sid-1'), result(DOC));
+    const next = await h.service.submit({ question: '이어서', parentId: root.id });
+    await h.settle();
+    const [first, again] = h.agent.requests;
+    expect([first!.sessionId, first!.resume]).toEqual(['sid-1', true]);
+    expect([again!.sessionId, again!.resume]).toEqual(['sid-2', false]);
+    expect(again!.prompt).toStartWith('다음 질문에 대해');
+    expect(h.log(next.id)).toContain('INFO 이전 대화 세션을 찾지 못해 새 세션으로 시작합니다(앞선 대화 맥락 없음)');
+    expect([h.job(next.id).state, h.job(next.id).claudeSessionId]).toEqual([DONE, 'sid-2']);
+    expect(h.job(root.id).claudeSessionId).toBe('sid-2');
+
+    h.agent.script.push(result(DOC));
+    const third = await h.service.submit({ question: '하나 더', parentId: root.id });
+    await h.settle();
+    expect([h.agent.requests[2]!.sessionId, h.agent.requests[2]!.resume]).toEqual(['sid-2', true]);
+    expect(h.job(third.id).state).toBe(DONE);
+  });
+
+  test('세션이 없다는 오류가 아니거나 첫 질문이면 다시 시도하지 않는다', async () => {
+    h = researchHarness();
+    h.agent.script.push(new AgentError('claude(agent) 실패 (exit=1): No conversation found with session ID: sid-1'));
+    const j = await h.service.submit({ question: '목록', projects: ['batch'] });
+    await h.settle();
+    expect(h.job(j.id).state).toBe(FAILED);
+    expect(h.agent.requests).toHaveLength(1);
+  });
+
   test('이슈 초안: 요청 글이 이슈 틀을 쓴다', async () => {
     h = researchHarness();
     h.agent.script.push(result('# 로그인 오류 수정\n## 배경\n…'));

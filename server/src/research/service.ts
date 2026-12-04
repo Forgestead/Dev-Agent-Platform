@@ -1,4 +1,4 @@
-import { type CodingAgent, type Overrides, type RunResult, UsageLimitError, inputTotal, tokensText } from '../agent/coding-agent.ts';
+import { type CodingAgent, type Overrides, type RunResult, UsageLimitError, inputTotal, isSessionMissing, tokensText } from '../agent/coding-agent.ts';
 import type { IssueConfig } from '../config/issue.ts';
 import type { ResearchConfig } from '../config/research.ts';
 import { CLAUDE, ERROR, GIT, INFO, type IssueEventBus, type IssueEventView, STATE } from '../issue/event-bus.ts';
@@ -409,7 +409,7 @@ export class ResearchService {
       return true;
     }
     const resume = j.parentId !== null;
-    const sid = resume && j.claudeSessionId !== null ? j.claudeSessionId : this.#newId();
+    let sid = resume && j.claudeSessionId !== null ? j.claudeSessionId : this.#newId();
     // 여기까지 `await` 가 없다: 대기열에서 집은 질의가 RUNNING 이 되기 전에는 중단이 끼어들 수 없다
     j.state = RUNNING;
     j.startedAt = new Date(this.#now());
@@ -441,19 +441,40 @@ export class ResearchService {
         `▶ 질의 ${resume ? '이어서 ' : ''}시작 (${j.model}/${j.effort}, 상한 ${Math.floor(config.timeoutMs / 60_000)}분/${config.maxTurns}턴)`,
         prompt,
       );
-      const r = await agent.run({
-        cwd,
-        sessionId: sid,
-        resume,
-        allowedTools: issue.analyzeTools,
-        systemAppend: sys,
-        prompt,
-        listener: (kind, message, detail) => {
-          events.emit(eid, kind, message, detail);
-        },
-        stage: 'ANALYZE',
-        overrides,
-      });
+      const run = (sessionId: string, again: boolean, text: string) =>
+        agent.run({
+          cwd,
+          sessionId,
+          resume: again,
+          allowedTools: issue.analyzeTools,
+          systemAppend: sys,
+          prompt: text,
+          listener: (kind, message, detail) => {
+            events.emit(eid, kind, message, detail);
+          },
+          stage: 'ANALYZE',
+          overrides,
+        });
+      let r: RunResult;
+      try {
+        r = await run(sid, resume, prompt);
+      } catch (e) {
+        if (!resume || aborted() || !isSessionMissing(e)) {
+          throw e;
+        }
+        // 이어 쓸 세션이 없다(첫 질문이 Claude 에 닿기 전에 끝났거나 세션 파일이 정리됐다): 새 세션으로 처음부터 묻고,
+        // 스레드의 다음 질문이 이 세션을 잇도록 첫 질문에도 적는다
+        sid = this.#newId();
+        j.claudeSessionId = sid;
+        jobs.update(j);
+        const root = jobs.find(j.rootId);
+        if (root !== null) {
+          root.claudeSessionId = sid;
+          jobs.update(root);
+        }
+        events.emit(eid, INFO, '이전 대화 세션을 찾지 못해 새 세션으로 시작합니다(앞선 대화 맥락 없음)');
+        r = await run(sid, false, isIssueDraft(j) ? issueDraftPrompt(asked, false) : firstPrompt(asked));
+      }
       await this.#guard(refs, eid);
       if (aborted()) {
         this.#finish(j, ABORTED, null, '사용자 중단');
