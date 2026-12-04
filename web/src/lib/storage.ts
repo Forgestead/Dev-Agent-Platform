@@ -67,6 +67,11 @@ export const KEYS = {
   researchEntries: 'research.entries',
   researchIssued: 'research.issued',
   researchFoldPrefix: 'research.fold.',
+  /** 에이전트: 세션 목록의 프로젝트 거르기 · 「이슈 목록」에서 마지막으로 고른 저장소 · 글자 크기(0~3) · 집중 보기('1' 이면 켬) */
+  agentProjFilter: 'agent.projFilter',
+  agentIssueRepo: 'agent.ilRepo',
+  agentFontSize: 'agent.fz',
+  agentFocus: 'agent.focus',
   /** 다른 화면이 작업 공간 입력칸에 넘겨줄 글(`{text, from, at}`) */
   wsDraft: 'ws.draft',
 } as const;

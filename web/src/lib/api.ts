@@ -1,4 +1,4 @@
-import type { AgentOverview, CreateIssueResult } from '@api/agent.ts';
+import type { AgentDiff, AgentOverview, AgentSessionDetail, CreateIssueResult, OpenIssueList, StartIssueResult } from '@api/agent.ts';
 import type { ActionResult, IssueEventView, MessengerNotify, NotificationList, SystemStatus } from '@api/common.ts';
 import type { ResearchOverview, RoutineList, WorkspaceOverview, WorkspaceThreadRow } from '@api/lists.ts';
 import type { MaintainOverview, MaintainStatus, MaintainSubmit, MaintainThread } from '@api/maintain.ts';
@@ -85,15 +85,24 @@ export const api = {
   notifications: () => getJson<NotificationList>('/api/notifications'),
   usage: () => getJson<UsageSummary>('/api/usage'),
   agentOverview: (limit = 1) => getJson<AgentOverview>(`/api/agent/overview?limit=${limit}`),
+  agent: {
+    /** 세션 상세 + `afterId` 다음 이벤트(본문 없이). 없는 세션이면 `session` 이 null. */
+    session: (id: number, afterId: number, limit: number) => getJson<AgentSessionDetail>(`/api/agent/sessions/${id}?afterId=${afterId}&limit=${limit}`),
+    diff: (id: number) => getJson<AgentDiff>(`/api/agent/sessions/${id}/diff`),
+  },
   issues: {
-    /** 확인 대기 세션에 답한다(진행·피드백 — 자기방 답과 같은 길) */
-    reply: (text: string, sessionId: number) => postForm<ResultText>('/api/issues-reply', { text, sessionId }),
+    /** 확인 대기 세션에 답한다(진행·피드백 — 자기방 답과 같은 길). `note` 는 「진행」과 함께 보내는 글. */
+    reply: (text: string, sessionId: number, note?: string) => postForm<ResultText>('/api/issues-reply', { text, sessionId, note }),
     abort: (sessionId: number) => postForm<ResultText>(`/api/agent/sessions/${sessionId}/abort`),
     /** 수동 시작·스캔 등 메신저 `이슈 …` 명령과 같은 글 */
     command: (cmd: string) => postForm<ResultText>('/api/issues-command', { cmd }),
     /** 이슈 등록(`start` 면 스캔 라벨을 붙여 만들고 바로 시작) */
     create: (project: string, title: string, description: string, start: boolean) =>
       postForm<CreateIssueResult>('/api/issues-create', { project, title, description, start }),
+    /** 「이슈 목록」: 대상 프로젝트 또는 내 저장소의 열린 이슈 + 세션 상태 */
+    list: (project: string, signal?: AbortSignal) => getJson<OpenIssueList>(`/api/issues-list?project=${encodeURIComponent(project)}`, signal),
+    /** 「이슈 목록」의 시작·다시 시작(대상이 아니면 검사 뒤 대상에 추가) */
+    start: (project: string, number: number) => postForm<StartIssueResult>('/api/issues-start', { project, number }),
   },
   /** 활동 로그 한 줄의 본문(목록에는 본문이 없다). 없으면 null. */
   agentEvent: (id: number) => getJson<IssueEventView | null>(`/api/agent/events/${id}`),
@@ -142,7 +151,7 @@ export const api = {
   setSubagents: (on: boolean) => postForm<ResultText>('/api/agent-subagents', { on }),
   setTeams: (on: boolean) => postForm<ResultText>('/api/agent-teams', { on }),
   projects: {
-    list: () => getJson<ProjectList>('/api/issues-projects'),
+    list: (signal?: AbortSignal) => getJson<ProjectList>('/api/issues-projects', signal),
     add: (path: string) => postForm<ResultText>('/api/issues-projects/add', { path }),
     remove: (path: string) => postForm<ResultText>('/api/issues-projects/remove', { path }),
     set: (paths: readonly string[]) => postForm<SetProjectsResult>('/api/issues-projects/set', { path: paths }),
