@@ -1,4 +1,4 @@
-import { asc, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { asc, desc, eq, getTableColumns, inArray, isNull } from 'drizzle-orm';
 
 import type { Db } from '../db/database.ts';
 import { researchJob } from '../db/schema.ts';
@@ -99,16 +99,22 @@ export class ResearchJobStore {
     return this.#db.select().from(researchJob).where(eq(researchJob.id, id)).get() ?? null;
   }
 
-  /** 루트 목록(최신 순). 목록에는 결과·검증 본문을 싣지 않는다. */
+  /** 루트 목록(최신 순). 목록에는 결과·검증 본문을 싣지 않는다 — 화면이 자주 부르므로 질의에서부터 읽지 않는다. */
   findRoots(limit: number): ResearchJob[] {
+    const { resultMd: _result, verifyMd: _verify, ...light } = getTableColumns(researchJob);
     return this.#db
-      .select()
+      .select(light)
       .from(researchJob)
       .where(isNull(researchJob.parentId))
       .orderBy(desc(researchJob.id))
       .limit(limit)
       .all()
       .map((j) => ({ ...j, resultMd: null, verifyMd: null }));
+  }
+
+  /** 지운다(접수를 마치지 못한 질의를 되돌릴 때만 쓴다). */
+  delete(id: number): void {
+    this.#db.delete(researchJob).where(eq(researchJob.id, id)).run();
   }
 
   /** 스레드 전체(루트 + 후속), 오래된 순. */

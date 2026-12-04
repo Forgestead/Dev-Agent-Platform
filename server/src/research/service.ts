@@ -149,10 +149,7 @@ export class ResearchService {
 
   /** 기동 정리: 실행 중이던 질의는 중간 상태를 알 수 없으므로 실패로 닫는다(후속 질문으로 같은 세션을 이어 갈 수는 있다). */
   start(): void {
-    if (!this.enabled) {
-      log.info('질의 워크플로우 비활성(RESEARCH_ENABLED=false 또는 ISSUE_ENABLED=false)');
-      return;
-    }
+    // 꺼진 채 띄워도 닫는다 — 남겨 두면 화면에 영영 「실행 중」으로 보이고 중단도 먹지 않는다
     const { jobs, events } = this.#d;
     for (const j of jobs.findByState(RUNNING)) {
       j.state = FAILED;
@@ -160,6 +157,10 @@ export class ResearchService {
       j.finishedAt = new Date(this.#now());
       jobs.update(j);
       events.emit(eventId(j.id), ERROR, '봇 재기동으로 중단됨');
+    }
+    if (!this.enabled) {
+      log.info('질의 워크플로우 비활성(RESEARCH_ENABLED=false 또는 ISSUE_ENABLED=false)');
+      return;
     }
     this.kick();
   }
@@ -245,7 +246,14 @@ export class ResearchService {
       });
     }
     if (images.length > 0) {
-      job.attachments = attachments.claim(job.id, images).join(',');
+      try {
+        job.attachments = attachments.claim(job.id, images).join(',');
+      } catch (e) {
+        // 거부로 답하는 질문이 대기열에 남아 이미지 없이 돌지 않게 지운다(여기까지 `await` 가 없어 아직 아무도 집지 않았다)
+        attachments.delete(job.id);
+        jobs.delete(job.id);
+        throw e;
+      }
       jobs.setAttachments(job.id, job.attachments);
     }
     const eid = eventId(job.id);
@@ -601,6 +609,7 @@ export class ResearchService {
 
   #finish(j: ResearchJob, state: string, result: string | null, error: string | null): void {
     const { jobs, events, notifications } = this.#d;
+    const from = j.state; // 대기열에서 닫는 질의는 NEW 에서 바로 끝난다
     j.state = state;
     j.resultMd = result;
     j.lastError = error;
@@ -610,7 +619,7 @@ export class ResearchService {
     if (error !== null) {
       events.emit(eid, ERROR, error);
     }
-    events.emit(eid, STATE, `RUNNING → ${state}`, state);
+    events.emit(eid, STATE, `${from} → ${state}`, state);
     const done = state === DONE;
     const aborted = state === ABORTED;
     notifications.add(
@@ -669,6 +678,11 @@ export class ResearchService {
     }
     if (j.state === NEW && this.#runningId !== id) {
       this.#finish(j, ABORTED, null, '사용자 중단(대기열)');
+      return `#${id} 중단 요청을 접수했습니다.`;
+    }
+    if (this.#runningId !== id) {
+      // RUNNING 인데 이 프로세스가 돌리고 있지 않다(기동 정리 전에 남은 것): 기다릴 실행이 없으니 바로 닫는다
+      this.#finish(j, ABORTED, null, '사용자 중단');
       return `#${id} 중단 요청을 접수했습니다.`;
     }
     this.#abortRequested.add(id);
