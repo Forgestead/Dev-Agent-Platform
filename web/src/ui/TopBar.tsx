@@ -13,9 +13,8 @@ import { SUBTITLES } from '../shell/react-screens.tsx';
 import { linkTarget } from '../shell/routes.ts';
 import { shell } from '../shell/shell.ts';
 import { Arrow, Bell, Logo, Moon, Sun, TAB_ICONS, Tool } from './icons.tsx';
-import { Maintain } from './Maintain.tsx';
 import { maintainDialog, useMaintain } from './maintain-store.ts';
-import { batteryView, type ChipView, chipView } from './views.ts';
+import { batteryView, type ChipView, chipView, isUsageSummary } from './views.ts';
 
 /**
  * 공통 상단바(옛 `UI.topbar` 와 같은 모양·id·클래스 — `ui.css` 가 그대로 꾸민다): 브랜드 · 탭 · 에이전트 상태 칩 ·
@@ -54,7 +53,6 @@ export function TopBar({ active }: { readonly active: string }) {
         <MaintainButton />
         <ThemeButton />
       </div>
-      <Maintain />
     </header>
   );
 }
@@ -109,11 +107,15 @@ function Version() {
 }
 
 function Battery() {
-  const [d, setD] = useState<UsageSummary | null | undefined>(() => readJson<UsageSummary>(KEYS.usage, 'session') ?? undefined);
+  // 화면을 옮길 때 비었다 채워지지 않게 직전 값을 먼저(모양이 맞을 때만 — 옛 화면이 오류 응답을 저장했을 수 있다)
+  const [d, setD] = useState<UsageSummary | null | undefined>(() => {
+    const cached = readJson<unknown>(KEYS.usage, 'session');
+    return isUsageSummary(cached) ? cached : undefined;
+  });
   useEvery(async () => {
     try {
       const u = await api.usage();
-      setD(u);
+      setD(isUsageSummary(u) ? u : null);
       writeJson(KEYS.usage, u, 'session');
     } catch {
       setD(null);

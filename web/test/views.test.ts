@@ -4,7 +4,7 @@ import type { AgentOverview } from '@api/agent.ts';
 import type { UsageSummary } from '@api/usage.ts';
 
 import { mdLite } from '../src/lib/md-lite.ts';
-import { batteryView, chipView } from '../src/ui/views.ts';
+import { batteryView, chipView, isUsageSummary } from '../src/ui/views.ts';
 
 const totals = { calls: 3, in: 1500, out: 250 };
 function usage(over: Partial<UsageSummary> = {}): UsageSummary {
@@ -44,6 +44,14 @@ describe('사용량 배터리', () => {
     expect(b).toMatchObject({ cls: 'warn', width: 30, label: '30% (이전 값)' });
     expect(b.title).toContain('5시간 창 70% (리셋 12/05 14:00) · 7일 창 12% (리셋 12/09 09:00)');
     expect(batteryView(usage({ plan, budget: { source: 'plan', capacity: 0, used: 0, usedPct: 90, remainingPct: 10, learned: false } })).cls).toBe('err');
+  });
+
+  test('저장해 둔 값의 모양: 오류 응답·빈 값은 사용량이 아니다(그리지 않는다)', () => {
+    expect(isUsageSummary(usage())).toBe(true);
+    expect(isUsageSummary({ ok: false, result: '요청을 처리하지 못했습니다.' })).toBe(false);
+    expect(isUsageSummary({ budget: {}, limit: {}, windows: {} })).toBe(false);
+    expect(isUsageSummary(null)).toBe(false);
+    expect(isUsageSummary('x')).toBe(false);
   });
 
   test('한도에 걸렸으면 리셋 시각, 조회 실패면 빈 게이지', () => {
