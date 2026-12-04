@@ -106,7 +106,6 @@ async function main(): Promise<void> {
   const notices = noticesText({
     appVersion: pkg.version,
     bunVersion: Bun.version,
-    target: target ?? `bun-${process.platform}-${process.arch}`,
     packages: [...bundledPackages(inputs, process.cwd()).values()].map(packageNotice),
     vendors: vendorNotices(STATIC_SOURCE),
   });

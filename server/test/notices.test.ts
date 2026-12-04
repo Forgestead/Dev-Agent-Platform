@@ -55,14 +55,13 @@ describe('서드파티 목록', () => {
     const text = noticesText({
       appVersion: '3.0.0',
       bunVersion: '1.3.14',
-      target: 'bun-linux-x64-baseline',
       packages: [
         { name: 'hono', version: '4.13.23', license: 'MIT', homepage: 'https://hono.dev', text: 'MIT\n```x```' },
         { name: 'drizzle-orm', version: '0.45.4', license: 'Apache-2.0', homepage: null, text: null },
       ],
       vendors: [{ name: 'highlight.js', version: '11.12.0', text: 'BSD' }],
     });
-    expect(text).toContain('Dev Agent 3.0.0 실행 파일(bun-linux-x64-baseline)');
+    expect(text).toContain('Dev Agent 3.0.0 실행 파일(모든 OS 용 같음)');
     expect(text).toContain('https://github.com/oven-sh/bun/blob/bun-v1.3.14/LICENSE.md');
     expect(text.match(/^## .*/gm)).toEqual(['## Bun 1.3.14 (런타임)', '## hono 4.13.23 — MIT', '## drizzle-orm 0.45.4 — Apache-2.0', '## highlight.js 11.12.0 (화면에 넣은 파일)']);
     expect(text).toContain('````\nMIT\n```x```\n````');

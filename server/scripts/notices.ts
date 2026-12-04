@@ -83,14 +83,13 @@ export function vendorNotices(staticDir: string): { name: string; version: strin
 export function noticesText(opts: {
   readonly appVersion: string;
   readonly bunVersion: string;
-  readonly target: string;
   readonly packages: readonly PackageNotice[];
   readonly vendors: readonly { name: string; version: string | null; text: string | null }[];
 }): string {
   const out: string[] = [
     '# 함께 배포하는 서드파티 소프트웨어',
     '',
-    `Dev Agent ${opts.appVersion} 실행 파일(${opts.target})에 들어 있는 서드파티 소프트웨어와 그 라이선스입니다. 빌드가 실제로 묶은 것만 적었습니다.`,
+    `Dev Agent ${opts.appVersion} 실행 파일(모든 OS 용 같음)에 들어 있는 서드파티 소프트웨어와 그 라이선스입니다. 빌드가 실제로 묶은 것만 적었습니다.`,
     '',
     `## Bun ${opts.bunVersion} (런타임)`,
     '',
