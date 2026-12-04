@@ -1,7 +1,9 @@
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
-import { bundledPackages, noticesText, packageNotice, uniqueNotices, vendorNotices } from './notices.ts';
+import { APP_DIR } from '../src/api/screens.ts';
+import { APP_INDEX } from '../src/http/screens.ts';
+import { bundledPackages, noticesText, packageNotice, uniqueNotices, vendorNotices, webNotices } from './notices.ts';
 
 /**
  * 실행 파일 빌드: `bun run build [-- --target=<Bun 대상>] [--outfile=<경로>]`.
@@ -18,6 +20,21 @@ import { bundledPackages, noticesText, packageNotice, uniqueNotices, vendorNotic
 export const SERVER_DIR = resolve(import.meta.dir, '..');
 export const STATIC_SOURCE = resolve(SERVER_DIR, 'static');
 const BUILD_DIR = join(SERVER_DIR, '.build');
+
+/**
+ * 실행 파일에 넣을 화면 파일. 화면 앱 빌드의 부산물(`app/.vite/` — 라이선스 목록)은 넣지 않는다(서드파티 목록으로 옮긴다).
+ * 화면 앱(`app/index.html`)과 첫 화면의 옛 문서가 없으면 오류 — 화면 없는 실행 파일을 만들지 않는다.
+ */
+export function embeddedFiles(staticDir: string): string[] {
+  const files = listFiles(staticDir).filter((f) => !f.startsWith(`${APP_DIR}/.vite/`));
+  if (!files.includes(APP_INDEX)) {
+    throw new Error(`화면 앱 빌드가 없습니다(${APP_INDEX}): web 에서 bun install · bun run build 를 먼저 실행하세요`);
+  }
+  if (!files.includes('home.html')) {
+    throw new Error(`화면 폴더에 home.html 이 없습니다: ${staticDir}`);
+  }
+  return files;
+}
 
 /** 폴더 안의 파일(상대 경로, `/` 구분, 정렬). */
 export function listFiles(root: string, dir = root): string[] {
@@ -68,10 +85,7 @@ async function main(): Promise<void> {
   if (!statSync(STATIC_SOURCE, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error(`화면 폴더가 없습니다: ${STATIC_SOURCE}`);
   }
-  const files = listFiles(STATIC_SOURCE);
-  if (!files.includes('home.html')) {
-    throw new Error(`화면 폴더에 home.html 이 없습니다: ${STATIC_SOURCE}`);
-  }
+  const files = embeddedFiles(STATIC_SOURCE);
   rmSync(BUILD_DIR, { recursive: true, force: true });
   mkdirSync(BUILD_DIR, { recursive: true });
   writeFileSync(join(BUILD_DIR, 'static-assets.ts'), staticAssetsModule(STATIC_SOURCE, files, BUILD_DIR));
@@ -106,7 +120,10 @@ async function main(): Promise<void> {
   const notices = noticesText({
     appVersion: pkg.version,
     bunVersion: Bun.version,
-    packages: uniqueNotices(bundledPackages(inputs, process.cwd()).map((dir) => packageNotice(dir))),
+    packages: uniqueNotices([
+      ...bundledPackages(inputs, process.cwd()).map((dir) => packageNotice(dir)),
+      ...webNotices(join(STATIC_SOURCE, APP_DIR)),
+    ]),
     vendors: vendorNotices(STATIC_SOURCE),
   });
   const noticesFile = join(dirname(out), 'THIRD_PARTY_NOTICES.md');

@@ -88,6 +88,25 @@ export function uniqueNotices(notices: readonly PackageNotice[]): PackageNotice[
   });
 }
 
+/**
+ * 화면 앱(`web/`)이 묶은 패키지(React 등). 화면 빌드(Vite `build.license`)가 `app/.vite/license.json` 에 남긴 목록을 읽는다 —
+ * 이름·버전·라이선스 식별자·라이선스 글. 파일이 없으면 오류(화면 빌드 없이 실행 파일을 만들지 않는다).
+ */
+export function webNotices(appDir: string): PackageNotice[] {
+  const file = join(appDir, '.vite', 'license.json');
+  if (!existsSync(file)) {
+    throw new Error(`화면 빌드의 라이선스 목록이 없습니다: ${file} — web 에서 bun run build 를 먼저 실행하세요`);
+  }
+  const list = JSON.parse(readFileSync(file, 'utf8')) as { name: string; version: string; identifier?: string | null; text?: string | null }[];
+  return list.map((p) => ({
+    name: p.name,
+    version: p.version,
+    license: p.identifier ?? '알 수 없음',
+    homepage: `https://www.npmjs.com/package/${p.name}`,
+    text: p.text?.trim() || null,
+  }));
+}
+
 /** 화면에 넣은 외부 파일(`vendor/<이름>/`): 라이선스 글과 VERSION.md 의 첫 내용. */
 export function vendorNotices(staticDir: string): { name: string; version: string | null; text: string | null }[] {
   const vendor = join(staticDir, 'vendor');
