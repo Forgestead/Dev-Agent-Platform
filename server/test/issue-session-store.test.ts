@@ -116,6 +116,8 @@ describe('이슈 세션 저장소', () => {
     expect(r.issueTitle).toBe('새 제목');
     expect([r.claudeSessionId, r.branchName, r.designText, r.changeSummary, r.commitSha, r.prUrl, r.lastError]).toEqual([null, null, null, null, null, null, null]);
     expect(r.feedbackRounds).toBe(0);
+    // 앞 실행의 검증 기록도 남지 않는다(회차가 남으면 새 실행의 자동 재수정이 돌지 않는다)
+    expect([r.verifyRounds, r.verifyResult, r.workType, r.baseBranch]).toEqual([0, null, null, null]);
     // 두 번째 요청은 거부(이미 다시 시작됨)
     expect(s.restartIfFinished(a.id, '또')).toBe(false);
 
