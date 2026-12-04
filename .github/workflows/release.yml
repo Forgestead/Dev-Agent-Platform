@@ -1,0 +1,110 @@
+# 새 백엔드(server/)의 실행 파일 릴리스. v3.* 태그를 달면 다섯 가지 실행 파일을 각 OS 의 실행기에서 빌드·확인한 뒤 그 태그의 릴리스에 올린다.
+# (v2.* 는 Java 판 릴리스라 건드리지 않는다.) 릴리스 파일을 바꾸는 PR 과 손으로 돌릴 때(workflow_dispatch)는 빌드·확인까지만 한다.
+name: release
+
+on:
+  push:
+    tags: ['v3.*']
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'server/scripts/build.ts'
+      - 'server/scripts/notices.ts'
+      - 'server/release/**'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.asset }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # x64 는 baseline(AVX2 없는 오래된 CPU 에서도 돈다)
+          - { runner: ubuntu-latest, target: bun-linux-x64-baseline, asset: dev-agent-linux-x64 }
+          - { runner: ubuntu-24.04-arm, target: bun-linux-arm64, asset: dev-agent-linux-arm64 }
+          - { runner: macos-latest, target: bun-darwin-arm64, asset: dev-agent-macos-arm64 }
+          - { runner: macos-15-intel, target: bun-darwin-x64, asset: dev-agent-macos-x64 }
+          - { runner: windows-latest, target: bun-windows-x64-baseline, asset: dev-agent-windows-x64.exe }
+    defaults:
+      run:
+        working-directory: server
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: server/.bun-version
+      - name: 의존성 설치
+        run: bun install --frozen-lockfile
+      - name: 타입 검사
+        run: bun run typecheck
+      - name: 단위 테스트
+        run: bun test
+        timeout-minutes: 20
+        env:
+          SLOW_TESTS: '1'
+      - name: 실행 파일 빌드
+        run: bun run build --target=${{ matrix.target }} --outfile=dist/${{ matrix.asset }}
+      # 그 OS 에서 실제로 띄워 상태 API 와 첫 화면(실행 파일에 넣은 화면)이 답하는지 본다
+      - name: 실행 파일 기동 확인
+        run: ./dist/${{ matrix.asset }} --check
+      - name: systemd 유닛 확인
+        if: matrix.asset == 'dev-agent-linux-x64'
+        run: release/check-systemd.sh dist/${{ matrix.asset }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: |
+            server/dist/${{ matrix.asset }}
+            server/dist/THIRD_PARTY_NOTICES.md
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: 릴리스에 올리기
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 태그와 버전이 같은지
+        run: |
+          version=$(jq -r .version server/package.json)
+          if [ "v$version" != "$TAG" ]; then
+            echo "태그($TAG)가 server/package.json 의 버전(v$version)과 다릅니다. 버전을 올린 커밋에 태그를 다세요."
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: 올릴 파일 모으기
+        run: |
+          mkdir out
+          for dir in artifacts/*/; do
+            find "$dir" -type f ! -name THIRD_PARTY_NOTICES.md -exec cp {} out/ \;
+          done
+          # 서드파티 목록은 모든 실행 파일에 같다
+          cp artifacts/dev-agent-linux-x64/THIRD_PARTY_NOTICES.md out/
+          cp server/release/INSTALL.md server/release/dev-agent.service out/
+          (cd out && sha256sum dev-agent-* > SHA256SUMS.txt)
+          ls -la out
+          cat out/SHA256SUMS.txt
+      - name: 릴리스에 올리기
+        run: |
+          # 릴리스가 없으면 초안으로 만든다 — 노트(PR 의 요약·변경·주의)는 사람이 채우고 공개한다
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            prerelease=$([[ $TAG == *-* ]] && echo --prerelease || true)
+            gh release create "$TAG" --draft --verify-tag $prerelease --title "$TAG" \
+              --notes "실행 파일과 설치 안내(INSTALL.md)를 올렸습니다. 릴리스 노트는 병합한 PR 의 요약·변경 내용·주의를 옮겨 적습니다."
+          fi
+          gh release upload "$TAG" out/* --clobber
