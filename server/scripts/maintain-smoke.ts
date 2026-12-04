@@ -7,7 +7,7 @@
  *
  * 로그인된 Claude Code 가 설치돼 있어야 한다. 임시 폴더에서 돌리고, 끝나면 폴더를 지운다.
  */
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -17,12 +17,13 @@ import { openDatabase } from '../src/db/database.ts';
 import { createHandler } from '../src/http/app.ts';
 import { listen } from '../src/http/listen.ts';
 import { cleanEnv } from '../src/platform/child-env.ts';
+import { realPath, sameFile } from '../src/platform/real-path.ts';
 
 const MODEL = 'haiku';
 const STEP_TIMEOUT_MS = 10 * 60_000;
 const MARK = 'SMOKE-SKILL-OK';
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), 'dev-agent-maintain-smoke-')));
+const root = realPath(mkdtempSync(join(tmpdir(), 'dev-agent-maintain-smoke-')));
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
 
 function git(cwd: string, ...args: string[]): { code: number; out: string } {
@@ -111,7 +112,7 @@ async function events(threadId: number): Promise<string[]> {
 try {
   console.log('1) 켜짐·기본 스킬');
   const ov = await api('GET', '/api/maintain');
-  check('플랫폼 관리가 켜져 있다', ov.enabled === true && ov.repo === repo, JSON.stringify(ov).slice(0, 200));
+  check('플랫폼 관리가 켜져 있다', ov.enabled === true && sameFile(ov.repo, repo), JSON.stringify(ov).slice(0, 200));
   const skills = await api('GET', '/api/skills');
   check('기본 스킬을 심었다', skills.skills.length === 2, skills.skills.map((s: { name: string }) => s.name).join(','));
 
