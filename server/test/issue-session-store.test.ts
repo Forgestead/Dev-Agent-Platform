@@ -1,0 +1,198 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+
+import { type AppDatabase, openMemoryDatabase } from '../src/db/database.ts';
+import { IssueSessionStore, type NewSession, sessionView } from '../src/issue/session-store.ts';
+import { ABORTED, ANALYZING, DESIGN_WAIT, DONE, FAILED, FIXING, NEW, PREPARING, READY, REVIEW_WAIT } from '../src/issue/session.ts';
+
+const databases: AppDatabase[] = [];
+afterEach(() => {
+  for (const d of databases.splice(0)) {
+    d.close();
+  }
+});
+
+/** 시각이 호출마다 1초씩 가는 저장소. */
+function store(): IssueSessionStore {
+  const d = openMemoryDatabase();
+  databases.push(d);
+  let t = Date.UTC(2026, 10, 16, 0, 0, 0);
+  return new IssueSessionStore(d.db, () => (t += 1000));
+}
+
+const issue = (n: number, state: string = NEW, project = 'acme/shop'): NewSession => ({
+  projectPath: project,
+  issueNumber: n,
+  issueTitle: `이슈 ${n}`,
+  issueUrl: `https://github.com/${project}/issues/${n}`,
+  defaultBranch: 'main',
+  state,
+});
+
+describe('이슈 세션 저장소', () => {
+  test('넣고 찾는다. 같은 이슈는 다시 넣지 않는다', () => {
+    const s = store();
+    const a = s.insertIgnore(issue(1))!;
+    expect(a.id).toBeGreaterThan(0);
+    expect(a.state).toBe(NEW);
+    expect(a.feedbackRounds).toBe(0);
+    expect(a.verifyRounds).toBe(0);
+    expect(s.insertIgnore(issue(1))).toBeNull();
+    // 다른 프로젝트의 같은 번호는 다른 이슈다
+    expect(s.insertIgnore(issue(1, NEW, 'acme/api'))).not.toBeNull();
+    expect(s.find(a.id)).toEqual(a);
+    expect(s.findByIssue('acme/shop', 1)?.id).toBe(a.id);
+    expect(s.findByIssue('acme/shop', 2)).toBeNull();
+    expect(s.find(999)).toBeNull();
+  });
+
+  test('통째로 쓰고 고친 시각을 올린다', () => {
+    const s = store();
+    const a = s.insertIgnore(issue(1))!;
+    const before = a.updatedAt.getTime();
+    a.state = DESIGN_WAIT;
+    a.designText = '## 설계';
+    a.claudeSessionId = 'sess-1';
+    a.workType = 'fix';
+    a.baseBranch = 'develop';
+    a.verifyRounds = 2;
+    a.issueTitle = '바뀐 제목';
+    expect(s.update(a)).toBe(true);
+    expect(a.updatedAt.getTime()).toBeGreaterThan(before);
+    const read = s.find(a.id)!;
+    expect(read).toEqual(a);
+    expect(read.createdAt.getTime()).toBe(a.createdAt.getTime());
+  });
+
+  test('updateIf: DB 상태가 기대와 다르면 쓰지 않는다', () => {
+    const s = store();
+    const a = s.insertIgnore(issue(1, PREPARING))!;
+    // 그 사이 사용자가 중단했다
+    const other = s.find(a.id)!;
+    other.state = ABORTED;
+    s.update(other);
+
+    a.state = READY;
+    a.designText = '늦게 온 선분석';
+    expect(s.updateIf(a, PREPARING)).toBe(false);
+    expect(s.find(a.id)!.state).toBe(ABORTED);
+    expect(s.find(a.id)!.designText).toBeNull();
+
+    const b = s.insertIgnore(issue(2, PREPARING))!;
+    b.state = READY;
+    expect(s.updateIf(b, PREPARING)).toBe(true);
+    expect(s.find(b.id)!.state).toBe(READY);
+  });
+
+  test('claimState: 한 번만 선점된다', () => {
+    const s = store();
+    const a = s.insertIgnore(issue(1))!;
+    expect(s.claimState(a.id, NEW, ANALYZING)).toBe(true);
+    expect(s.claimState(a.id, NEW, PREPARING)).toBe(false);
+    expect(s.find(a.id)!.state).toBe(ANALYZING);
+  });
+
+  test('restartIfFinished: 끝난 세션만 NEW 로 되돌리고 결과를 비운다', () => {
+    const s = store();
+    const a = s.insertIgnore(issue(1))!;
+    Object.assign(a, {
+      state: DONE,
+      claudeSessionId: 'sess',
+      branchName: 'fix/1',
+      designText: '설계',
+      changeSummary: '요약',
+      commitSha: 'abc',
+      prUrl: 'https://x/pr/1',
+      lastError: '오류',
+      feedbackRounds: 3,
+      verifyRounds: 2,
+      verifyResult: '보고',
+      workType: 'fix',
+      baseBranch: 'develop',
+    });
+    s.update(a);
+    expect(s.restartIfFinished(a.id, '새 제목')).toBe(true);
+    const r = s.find(a.id)!;
+    expect(r.state).toBe(NEW);
+    expect(r.issueTitle).toBe('새 제목');
+    expect([r.claudeSessionId, r.branchName, r.designText, r.changeSummary, r.commitSha, r.prUrl, r.lastError]).toEqual([null, null, null, null, null, null, null]);
+    expect(r.feedbackRounds).toBe(0);
+    // 두 번째 요청은 거부(이미 다시 시작됨)
+    expect(s.restartIfFinished(a.id, '또')).toBe(false);
+
+    const b = s.insertIgnore(issue(2, FIXING))!;
+    expect(s.restartIfFinished(b.id, 'x')).toBe(false);
+    for (const state of [ABORTED, FAILED]) {
+      const c = s.insertIgnore(issue(10 + state.length, state))!;
+      expect(s.restartIfFinished(c.id, 'x')).toBe(true);
+    }
+  });
+
+  test('상태별 조회', () => {
+    const s = store();
+    const queued = s.insertIgnore(issue(1, NEW))!;
+    const queued2 = s.insertIgnore(issue(2, NEW))!;
+    const preparing = s.insertIgnore(issue(3, PREPARING))!;
+    const ready = s.insertIgnore(issue(4, READY))!;
+    const design = s.insertIgnore(issue(5, DESIGN_WAIT))!;
+    const fixing = s.insertIgnore(issue(6, FIXING))!;
+    const review = s.insertIgnore(issue(7, REVIEW_WAIT))!;
+    s.insertIgnore(issue(8, DONE));
+    s.insertIgnore(issue(9, ABORTED));
+    s.insertIgnore(issue(10, FAILED));
+
+    expect(s.findActiveAll().map((x) => x.id)).toEqual([design.id, fixing.id, review.id]);
+    expect(s.findAbortable().map((x) => x.id)).toEqual([queued.id, queued2.id, preparing.id, ready.id, design.id, fixing.id, review.id]);
+    expect(s.findWaiting().map((x) => x.id)).toEqual([design.id, review.id]);
+    expect(s.findNextNew()?.id).toBe(queued.id);
+    expect(s.findReady()?.id).toBe(ready.id);
+    expect(s.findPreparing()?.id).toBe(preparing.id);
+    // 가장 최근에 바뀐 활성 세션
+    expect(s.findActive()?.id).toBe(review.id);
+    design.lastError = '방금 고침';
+    s.update(design);
+    expect(s.findActive()?.id).toBe(design.id);
+  });
+
+  test('활성 세션이 없으면 null', () => {
+    const s = store();
+    s.insertIgnore(issue(1, NEW));
+    s.insertIgnore(issue(2, DONE));
+    expect(s.findActive()).toBeNull();
+    expect(s.findReady()).toBeNull();
+    expect(s.findWaiting()).toEqual([]);
+  });
+
+  test('최근 목록: 경량 조회는 긴 본문을 뺀다', () => {
+    const s = store();
+    const a = s.insertIgnore(issue(1))!;
+    const b = s.insertIgnore(issue(2))!;
+    a.designText = '긴 설계';
+    a.changeSummary = '긴 요약';
+    a.verifyResult = '긴 보고';
+    a.lastError = '오류';
+    s.update(a);
+
+    expect(s.recent(10).map((x) => x.id)).toEqual([a.id, b.id]);
+    expect(s.recent(1).map((x) => x.id)).toEqual([a.id]);
+    expect(s.recent(10)[0]!.designText).toBe('긴 설계');
+
+    const light = s.recentLight(10);
+    expect(light.map((x) => x.id)).toEqual([a.id, b.id]);
+    expect(light[0]!.designText).toBeNull();
+    expect(light[0]!.changeSummary).toBeNull();
+    expect(light[0]!.verifyResult).toBeNull();
+    expect(light[0]!.lastError).toBe('오류');
+    expect(Object.keys(light[0]!).sort()).toEqual(Object.keys(a).sort());
+  });
+
+  test('화면 모양: 시각은 ISO 문자열, 파생 값 포함', () => {
+    const s = store();
+    const a = s.insertIgnore(issue(1, DESIGN_WAIT))!;
+    const v = sessionView(a);
+    expect(v.createdAt).toBe(a.createdAt.toISOString());
+    expect(v.updatedAt.endsWith('Z')).toBe(true);
+    expect([v.waiting, v.active, v.pending]).toEqual([true, true, false]);
+    expect(sessionView(s.insertIgnore(issue(2, READY))!).pending).toBe(true);
+    expect(sessionView(s.insertIgnore(issue(3, DONE))!).active).toBe(false);
+  });
+});
