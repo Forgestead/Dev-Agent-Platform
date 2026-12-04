@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
 import { githubConfig } from '../src/config/github.ts';
-import { EXPIRATION_HEADER, GitHubClient, GitHubError, MAX_RESPONSE_BYTES, classify, isTrustedAssociation, ownerRepo } from '../src/issue/github-client.ts';
+import { EXPIRATION_HEADER, GitHubClient, GitHubError, MAX_RESPONSE_BYTES, classify, isSuccess, isTrustedAssociation, ownerRepo } from '../src/issue/github-client.ts';
 import { FakeGitHubServer, json } from './support/fake-github.ts';
 
 /** 가짜 HTTP 서버만 쓴다(실제 GitHub 호출 없음). */
@@ -110,6 +110,20 @@ describe('GitHub 클라이언트', () => {
     const e = await failure(() => client().project('own/repo'));
     expect(e.message).not.toContain(TOKEN);
     expect(e.message).toContain('***');
+  });
+
+  test('넘겨주는 응답(3xx)은 성공이 아니다 — 이름이 바뀐 저장소', async () => {
+    const moved = json(301, '{"message": "Moved Permanently", "url": "https://api.github.com/repositories/1"}', { location: 'https://api.github.com/repositories/1' });
+    server.on('GET /repos/own/old/issues', moved).on('POST /repos/own/old/issues/1/comments', moved).on('GET /repos/own/old', moved);
+
+    const e = await failure(() => client().openIssues('own/old', 'ai-fix'));
+    expect(e.status).toBe(301);
+    expect(e.kind).toBe('OTHER');
+    expect(e.message).toBe('GitHub 301 저장소가 옮겨졌거나 이름이 바뀜(새 이름으로 다시 등록하세요): Moved Permanently');
+    expect((await failure(() => client().comment('own/old', 1, '글'))).status).toBe(301);
+    expect(await client().probeRepo('own/old')).toMatchObject({ ok: false, status: 301 });
+    expect(isSuccess(200) && isSuccess(201) && isSuccess(204)).toBe(true);
+    expect(isSuccess(304) || isSuccess(199)).toBe(false);
   });
 
   test('404·403 은 접근 불가, 한도는 따로', async () => {
@@ -305,7 +319,7 @@ describe('GitHub 클라이언트의 보호', () => {
     try {
       other.on('GET /stolen', json(200, '{"id": 9}'));
       server.on('GET /repos/own/moved', { status: 302, body: '', headers: { Location: `${other.url}/stolen` } });
-      await expect(client().project('own/moved')).rejects.toThrow('저장소 조회 실패');
+      await expect(client().project('own/moved')).rejects.toThrow('GitHub 302 저장소가 옮겨졌거나 이름이 바뀜');
       await Bun.sleep(50);
       expect(other.requests).toHaveLength(0);
     } finally {

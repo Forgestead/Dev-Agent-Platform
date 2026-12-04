@@ -33,6 +33,14 @@ export class GitHubError extends Error {
   }
 }
 
+/**
+ * 성공한 응답인가(2xx). 넘겨주는 응답(3xx)은 따라가지 않으므로 성공이 아니다 — 이름이 바뀐 저장소는 301 과 안내 본문을 주는데,
+ * 그것을 결과로 읽으면 이슈 목록이 조용히 비고 코멘트·PR 이 만들어지지 않은 채 성공으로 남는다.
+ */
+export function isSuccess(status: number): boolean {
+  return status >= 200 && status < 300;
+}
+
 /** 상태 코드와 한도 헤더로 실패 종류를 가른다. 403 은 한도 소진(remaining=0, retry-after, 문구)이면 RATE_LIMITED. */
 export function classify(status: number, remainingZero: boolean, retryAfter: boolean, message: string | null): GitHubErrorKind {
   const m = (message ?? '').toLowerCase();
@@ -361,7 +369,7 @@ export class GitHubClient {
     try {
       const raw = await this.#exchange('GET', apiPath);
       const tokenExpiration = raw.headers.get(EXPIRATION_HEADER);
-      if (raw.status < 400) {
+      if (isSuccess(raw.status)) {
         return { ok: true, status: raw.status, kind: null, message: '', tokenExpiration };
       }
       const e = this.#failure(raw);
@@ -378,7 +386,7 @@ export class GitHubClient {
 
   async #send(method: string, path: string, body?: Json): Promise<Raw> {
     const raw = await this.#exchange(method, path, body);
-    if (raw.status >= 400) {
+    if (!isSuccess(raw.status)) {
       throw this.#failure(raw);
     }
     return raw;
@@ -445,7 +453,9 @@ export class GitHubClient {
             ? '응답 한도 초과'
             : kind === 'REJECTED'
               ? '요청 거부'
-              : '오류';
+              : raw.status >= 300 && raw.status < 400
+                ? '저장소가 옮겨졌거나 이름이 바뀜(새 이름으로 다시 등록하세요)'
+                : '오류';
     const detail = this.#sanitize(message);
     return new GitHubError(kind, raw.status, `GitHub ${raw.status} ${label}${detail === '' ? '' : `: ${detail}`}`);
   }
