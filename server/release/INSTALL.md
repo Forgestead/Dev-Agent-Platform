@@ -1,6 +1,6 @@
 # Dev Agent 설치 (실행 파일)
 
-Dev Agent 는 이 PC 에서 도는 에이전트 운용 플랫폼입니다. 실행 파일 하나를 받아 실행하면 브라우저 화면(`http://127.0.0.1:8777/`)이 뜹니다. JDK·Node.js·DB 서버를 따로 설치하지 않아도 됩니다.
+Dev Agent 는 이 PC 에서 도는 에이전트 운용 플랫폼입니다. 실행 파일 하나를 받아 실행하면 브라우저 화면(`http://127.0.0.1:8777/`)이 뜹니다. 앱 자체는 JDK·Node.js·DB 서버가 필요 없습니다(이슈 에이전트가 빌드하는 대상 저장소의 도구는 아래 「준비」).
 
 ## 1. 받기
 
@@ -28,7 +28,7 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 
 ## 2. 준비
 
-- **Claude Code**: 에이전트가 Claude Code 를 씁니다. 설치한 뒤 터미널에서 `claude` 를 한 번 실행해 **구독 계정으로 로그인**해 둡니다(API 키는 쓰지 않습니다).
+- **Claude Code**: 에이전트가 Claude Code 를 씁니다. 설치한 뒤 터미널에서 `claude` 를 한 번 실행해 **구독 계정으로 로그인**해 둡니다. API 키로 쓰려면 앱을 띄우는 환경에 `ANTHROPIC_API_KEY` 를 둡니다(README 「Claude 계정과 약관」).
 - **Git**: 이슈 에이전트·작업 공간이 씁니다. `git --version` 이 답하면 됩니다.
 - Windows 는 **Git Bash** 도 필요합니다(Git for Windows 에 들어 있습니다). Claude Code 가 명령을 실행할 때 씁니다.
 - Node.js 는 없어도 됩니다. 있으면 화면 스크립트 문법 검사(`node --check`)와 npx 로 띄우는 MCP 서버를 쓸 수 있습니다.
@@ -85,11 +85,15 @@ Move-Item $HOME\Downloads\dev-agent-windows-x64.exe .\dev-agent.exe
 ```sh
 # 옛 판을 실행하던 폴더에서 바로 바꿀 때
 ./dev-agent --import .
-# 다른 폴더의 옛 설치를 옮길 때
+# 다른 폴더의 옛 설치를 옮길 때(그다음 옛 .env 를 이 폴더에 복사합니다)
 ./dev-agent --import /path/to/old-home
+# 2.x 서버 배포(Docker PostgreSQL)처럼 옛 홈에 DB 주소가 없을 때
+PGPASSWORD=… ./dev-agent --import postgres://<사용자>@<DB 주소>:5432/<DB>
 ```
 
-- 옛 판의 `.env` 는 키 이름이 같아서 그대로 쓸 수 있습니다. `DB_*` 줄은 더 쓰지 않습니다.
+- **`.env` 는 옮기지 않습니다.** 키 이름이 같으니 옛 홈의 `.env` 를 새 홈에 복사합니다(같은 폴더에서 바꾸면 그대로 씁니다). `DB_*` 줄은 더 쓰지 않습니다.
+- **루틴 시각은 이 PC 의 시간대로 읽습니다**(옛 판은 늘 한국 시간). 시간대가 한국이 아닌 서버면 유닛에 `Environment=TZ=Asia/Seoul` 을 더하거나 루틴 시각을 다시 맞춥니다.
+- 옛 서버 배포의 systemd 유닛은 새 유닛으로 바꿉니다(아래 6). 옛 유닛의 DB 주소 조회 스크립트(`/usr/local/libexec/dev-agent/resolve-db.sh`)와 `After=docker.service` 는 더 필요 없습니다.
 - `ISSUE_WORK_DIR` 를 옛 판과 같은 곳으로 두면 첨부·되돌리기 지점·세션을 이어서 씁니다.
 - 새 판을 이미 한 번 띄웠다면 `--replace` 를 붙입니다. 지금 데이터의 사본(`dev-agent.db.before-import-<시각>`)을 떠 둔 뒤 바꿉니다.
 
@@ -105,6 +109,7 @@ journalctl -u dev-agent -f        # 로그
 ```
 
 - `User=` 계정으로 `claude` 에 로그인해 두어야 합니다. 로그인 정보는 그 계정의 `~/.claude` 에 있습니다.
+- `<TOOLS_PATH>` 에는 `claude`·`git` 과 함께 **대상 저장소를 빌드할 도구가 있는 폴더**(JDK 의 `bin`·Maven·Gradle·Node)도 넣습니다. 서비스는 로그인 셸의 PATH 를 물려받지 않습니다. JDK 가 여럿이면 `Environment=JAVA_HOME=…` 도 줍니다.
 - 화면의 「재시작」은 종료 코드 10 으로 끝나고, systemd 가 다시 띄웁니다. 「종료」는 다시 띄우지 않습니다.
 - 감시자 없이 직접 실행했을 때는 「재시작」을 거부합니다. 끄고 다시 실행하면 됩니다.
 
