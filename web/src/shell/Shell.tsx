@@ -3,6 +3,8 @@ import { useEffect } from 'react';
 import { Shown } from '../lib/awake.tsx';
 import { notices } from '../lib/notices.ts';
 import { toggleTheme } from '../lib/theme.ts';
+import { Guard } from '../ui/Guard.tsx';
+import { Maintain } from '../ui/Maintain.tsx';
 import { maintainDialog } from '../ui/maintain-store.ts';
 import { Toasts } from '../ui/toast.tsx';
 import { TopBar } from '../ui/TopBar.tsx';
@@ -75,13 +77,17 @@ export function Shell() {
     <>
       <Shown when={!covered}>
         <div className="app">
-          <TopBar active={current?.legacy === false ? current.id : ''} />
+          <Guard name="상단바">
+            <TopBar active={current?.legacy === false ? current.id : ''} />
+          </Guard>
           {st.visited.map((id) => {
             const Screen = REACT_SCREENS[id];
             return Screen === undefined ? null : (
               <Shown key={id} when={st.current === id}>
                 <div className="screen" hidden={st.current !== id}>
-                  <Screen hash={st.hashes[id] ?? ''} />
+                  <Guard name={`${screenById(id)?.label ?? id} 화면`}>
+                    <Screen hash={st.hashes[id] ?? ''} />
+                  </Guard>
                 </div>
               </Shown>
             );
@@ -89,6 +95,11 @@ export function Shell() {
         </div>
         <Toasts />
       </Shown>
+      {/* 플랫폼 관리 창은 옛 화면 틀이 덮고 있어도 위에 뜬다(모달) — 덮였다고 조회를 쉬면 안 되므로 위 울타리 밖에 둔다
+          (「재시작 적용」 뒤 옛 화면 탭에서 다시 열린 창이 갱신을 멈췄다) */}
+      <Guard name="플랫폼 관리 창">
+        <Maintain />
+      </Guard>
       {st.visited.map((id) => {
         const src = st.srcs[id];
         const s = screenById(id);
