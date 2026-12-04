@@ -10,6 +10,7 @@ import {
   conventionalTitle,
   feedbackTypeLine,
   firstLine,
+  hasFeedbackPrefix,
   hasRealSummary,
   hasScanLabel,
   isVerifyOnly,
@@ -150,6 +151,20 @@ describe('자기 대화 답변', () => {
     }
     expect(parseSelfReply('검증만 한번 더')).toBe('검증만 한번 더');
     expect(parseSelfReply('재검증')).toBe('재검증');
+  });
+
+  test('검증을 말해도 잘못을 짚는 글·「피드백:」 을 붙인 글은 검증 재실행이 아니다', () => {
+    for (const text of ['검증 로직이 틀렸어요', '입력값 검증이 빠졌어요', '검증에서 왜 이게 통과했지', '검증 단계에 버그가 있어 보여요', 'verify step is broken']) {
+      expect(isVerifyOnly(text)).toBe(false);
+    }
+    for (const text of ['피드백: 검증만 다시', 'fb: 재검증', '피드백 검증']) {
+      expect(hasFeedbackPrefix(text)).toBe(true);
+      expect(isVerifyOnly(text)).toBe(false);
+    }
+    expect(hasFeedbackPrefix('검증만 다시')).toBe(false);
+    expect(hasFeedbackPrefix(null)).toBe(false);
+    // 접두어를 붙인 글은 접두어를 뗀 본문이 피드백으로 간다
+    expect(parseSelfReply('피드백: 검증 로직이 틀렸어요')).toBe('검증 로직이 틀렸어요');
   });
 
   test('스티커와 짧은 추임새는 문장으로 보지 않는다', () => {

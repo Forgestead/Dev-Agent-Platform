@@ -337,6 +337,29 @@ describe('이슈 에이전트: 확인 답변', () => {
     expect(states(h).slice(-2)).toEqual(['REVIEW_WAIT → VERIFYING', 'VERIFYING → REVIEW_WAIT']);
   });
 
+  test('검증을 말하는 피드백은 검증 재실행이 아니라 피드백이다', async () => {
+    const h = setup();
+    await toReviewWait(h);
+    // 잘못을 짚는 글, 「피드백:」 을 붙여 쓴 글(접두어를 떼면 명령처럼 읽혀도), 화면 입력 — 모두 추가 수정으로 간다
+    const feedback: [() => unknown, string][] = [
+      [() => h.service.deliverReply('피드백: 검증 로직이 틀렸어요'), '검증 로직이 틀렸어요'],
+      [() => h.service.deliverReply('피드백: 검증 단계 설명을 README 에 써 줘'), '검증 단계 설명을 README 에 써 줘'],
+      [() => h.service.injectReply('입력값 검증이 빠졌어요', 1), '입력값 검증이 빠졌어요'],
+    ];
+    let round = 0;
+    for (const [send, text] of feedback) {
+      h.agent.script.push(result(SUMMARY), PASS);
+      send();
+      await h.settle();
+      round += 1;
+      expect(h.session(1).state).toBe('REVIEW_WAIT');
+      expect(h.session(1).feedbackRounds).toBe(round);
+      const fix = h.agent.requests.at(-2)!;
+      expect(fix.stage).toBe('FIX');
+      expect(fix.prompt).toContain(text);
+    }
+  });
+
   test('낡은 버튼: 대기 상태·세대가 다르면 적용하지 않는다', async () => {
     const h = setup();
     await toDesignWait(h);
@@ -468,6 +491,25 @@ describe('이슈 에이전트: 검증 실패', () => {
     expect(lastSent(h)).toContain('✅ 검증 통과 (1회차) — 리뷰어 판정을 읽지 못해 봇 검사 결과만 반영');
   });
 
+  test('리뷰어가 상한을 넘기거나 오류로 끝나도 끝난 수정을 버리지 않는다', async () => {
+    for (const failure of [new AgentTimeoutError(false, 3_600_000, 40, 3_600_000), new Error('claude(agent) 실패 (exit=1)')]) {
+      const h = setup();
+      await toDesignWait(h);
+      h.agent.script.push(result(SUMMARY), failure);
+      h.service.deliverReply('진행');
+      await h.settle();
+
+      const s = h.session(1);
+      expect(s.state).toBe('REVIEW_WAIT');
+      expect(s.verifyResult).toStartWith('✅ 검증 통과 (1회차)');
+      expect(s.verifyResult).toContain('## 독립 리뷰 (판정 불명)\n(리뷰어 실행 실패 — 판정 없음) ');
+      expect(h.git.calls.some((c) => c.startsWith('cleanup'))).toBe(false); // 작업트리가 남아 있다
+      expect(h.alerts).toEqual([]);
+      expect(h.log(1).some((line) => line.startsWith('ERROR 독립 리뷰 실패(판정 없이 진행): '))).toBe(true);
+      expect(lastSent(h)).toContain('리뷰어 판정을 읽지 못해 봇 검사 결과만 반영');
+    }
+  });
+
   test('리뷰어를 끄면 봇 검사만 한다', async () => {
     const h = setup({ env: { ISSUE_VERIFY_REVIEWER: 'false' } });
     await toDesignWait(h);
@@ -528,6 +570,45 @@ describe('이슈 에이전트: 중단·실패', () => {
     expect(h.alerts).toEqual([]); // 실패로 알리지 않는다
     expect(states(h).at(-1)).toBe('FIXING → ABORTED');
     expect(h.log(1)).toContain('INFO 중단 요청 — 실행 중인 Claude 프로세스 종료');
+  });
+
+  test('푸시 직전에 들어온 중단: 커밋·푸시하지 않고 중단한다', async () => {
+    const h = setup();
+    await toReviewWait(h);
+    // 「진행」 뒤 원격 브랜치를 확인하는 동안 중단이 들어온다
+    h.git.before.set('remoteBranchExists', async () => {
+      expect(h.session(1).state).toBe('PUSHING');
+      expect(await h.service.abortSession(1)).toStartWith('acme/shop#1 중단 요청을 접수했습니다.');
+    });
+    h.service.deliverReply('진행');
+    await h.settle();
+
+    expect(h.session(1).state).toBe('ABORTED');
+    expect(h.git.pushed).toEqual([]);
+    expect(h.github.pulls).toEqual([]);
+    expect(h.alerts).toEqual([]);
+    expect(states(h).slice(-2)).toEqual(['REVIEW_WAIT → PUSHING', 'PUSHING → ABORTED']);
+  });
+
+  test('푸시 전 요약을 만드는 세션도 중단이 끝낸다', async () => {
+    const h = setup();
+    await toDesignWait(h);
+    h.agent.script.push(new AgentTimeoutError(false, 1, 1, 1)); // 요약 없이 리뷰 확인으로
+    h.service.deliverReply('진행');
+    await h.settle();
+    expect(h.session(1).state).toBe('REVIEW_WAIT');
+
+    h.agent.script.push(async (request) => {
+      h.agent.killable.add(request.sessionId);
+      expect(await h.service.abortSession(1)).toBe('acme/shop#1 중단 요청을 접수했습니다. (실행 중이던 작업을 종료합니다)');
+      expect(h.agent.killed).toContain(request.sessionId);
+      throw new Error('claude(agent) 실패 (exit=143)');
+    });
+    h.service.deliverReply('진행');
+    await h.settle();
+
+    expect(h.session(1).state).toBe('ABORTED');
+    expect(h.git.pushed).toEqual([]);
   });
 
   test('분석 실패 → FAILED, 오류 알림, 다음 건으로', async () => {
@@ -630,6 +711,19 @@ describe('이슈 에이전트: 상한·사용량 한도', () => {
     h.usage.limited = false;
     h.agent.script.push(result(DESIGN));
     await h.service.scan();
+    await h.settle();
+    expect(h.session(1).state).toBe('DESIGN_WAIT');
+  });
+
+  test('스캔 라벨이 비어 있어도 주기가 큐의 세션을 다시 시작한다', async () => {
+    const h = setup({ env: { ISSUE_LABEL: '' } });
+    h.agent.script.push(limit());
+    expect(await h.service.command('acme/shop#1')).toContain('acme/shop#1');
+    await h.settle();
+    expect(h.session(1).state).toBe('NEW'); // 한도로 큐에 되돌아갔다
+
+    h.agent.script.push(result(DESIGN));
+    expect(await h.service.scan()).toBe(0); // 라벨로 찾지는 않는다
     await h.settle();
     expect(h.session(1).state).toBe('DESIGN_WAIT');
   });
