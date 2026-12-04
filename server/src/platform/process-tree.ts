@@ -84,11 +84,14 @@ export async function killTree(pid: number): Promise<void> {
  * 이미 끝난 `pid` 가 남긴 자손을 강제 종료한다(정상 종료 뒤의 정리).
  *
  * Windows 는 부모가 죽어도 자손의 부모 번호가 그대로라 찾을 수 있다(남은 node·빌드 프로세스가 작업 폴더의 파일을 잠근다).
- * 유닉스는 부모가 죽으면 자손이 init 으로 넘어가 찾을 것이 없다.
+ * 유닉스는 부모가 죽으면 자손이 init 으로 넘어가 찾을 것이 없다 → 목록을 뜨지 않고 끝낸다(실행마다 `ps` 를 띄우지 않게).
  * 목록에 `pid` 가 있으면 아무것도 하지 않는다 — 아직 살아 있거나, 그 번호를 다른 프로세스가 다시 쓰고 있는 것이다
  * (그 프로세스의 자손을 죽이면 안 된다).
  */
-export async function killOrphansOf(pid: number): Promise<void> {
+export async function killOrphansOf(pid: number, windows: boolean = isWindows()): Promise<void> {
+  if (!windows) {
+    return;
+  }
   const table = await listProcesses();
   if (table.some((row) => row.pid === pid)) {
     return;
