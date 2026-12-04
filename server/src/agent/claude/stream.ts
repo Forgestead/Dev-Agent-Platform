@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
 
 import { isLimitText } from '../../usage/limit-text.ts';
@@ -23,7 +24,8 @@ const SUBAGENT_TOOLS = new Set(['Agent', 'Task']);
 const PATH_TOOLS = new Set(['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 
 export class RunStream {
-  readonly #cwd: string;
+  /** 작업 디렉터리와 그 실제 경로(링크를 푼 것). Claude Code 는 실제 경로로 알려 준다(macOS 의 `/var` → `/private/var`). */
+  readonly #roots: readonly string[];
   readonly #listener: Listener | null;
   readonly #now: () => number;
   readonly #onRateLimit: (info: RateLimitInfo) => void;
@@ -49,7 +51,7 @@ export class RunStream {
   cliVersion: string | null = null;
 
   constructor(cwd: string, listener: Listener | null, now: () => number, onRateLimit: (info: RateLimitInfo) => void) {
-    this.#cwd = cwd;
+    this.#roots = [...new Set([cwd, realPath(cwd)])];
     this.#listener = listener;
     this.#now = now;
     this.#onRateLimit = onRateLimit;
@@ -134,7 +136,7 @@ export class RunStream {
       this.#subagentStart.set(id, this.#now());
       this.#subagentDesc.set(id, str(input.description));
     }
-    this.#emit('TOOL', describeTool(name, input, this.#cwd), null);
+    this.#emit('TOOL', describeTool(name, input, this.#roots), null);
   }
 
   #toolResult(block: Block): void {
@@ -208,7 +210,7 @@ export function parseResult(result: StreamMessage, toolCalls: number, elapsedMs:
 }
 
 /** 도구 호출 한 줄 요약: `Read src/main/A.java`, `Bash gradlew test`, `Grep /pattern/ in src`. */
-export function describeTool(name: string, input: Record<string, unknown>, cwd: string): string {
+export function describeTool(name: string, input: Record<string, unknown>, cwd: string | readonly string[]): string {
   const optPath = str(input.path).trim() === '' ? '' : ` in ${rel(str(input.path), cwd)}`;
   let arg: string;
   if (PATH_TOOLS.has(name)) {
@@ -235,14 +237,24 @@ export function describeTool(name: string, input: Record<string, unknown>, cwd: 
 }
 
 /** 작업 디렉터리 아래의 절대 경로는 상대 경로로, 그 밖에는 그대로(역슬래시만 `/` 로). */
-function rel(path: string, cwd: string): string {
+function rel(path: string, cwd: string | readonly string[]): string {
   if (path !== '' && isAbsolute(path)) {
-    const r = relative(cwd, path);
-    if (r !== '' && r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r)) {
-      return r.replaceAll('\\', '/');
+    for (const root of typeof cwd === 'string' ? [cwd] : cwd) {
+      const r = relative(root, path);
+      if (r !== '' && r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r)) {
+        return r.replaceAll('\\', '/');
+      }
     }
   }
   return path.replaceAll('\\', '/');
+}
+
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
 }
 
 export function abbreviate(s: string | null | undefined, max: number): string {

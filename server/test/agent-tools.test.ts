@@ -48,6 +48,12 @@ describe('도구 호출 요약', () => {
     expect(describeTool('Read', { file_path: resolve('/work/repo-other/C.java') }, cwd)).toContain('repo-other/C.java');
   });
 
+  test('작업 디렉터리를 여러 표기로 줄 수 있다(링크를 푼 실제 경로)', () => {
+    const real = resolve('/private/work/repo');
+    expect(describeTool('Write', { file_path: join(real, 'a.txt') }, [cwd, real])).toBe('Write a.txt');
+    expect(describeTool('Write', { file_path: join(cwd, 'a.txt') }, [cwd, real])).toBe('Write a.txt');
+  });
+
   test('명령·검색은 인자를 요약한다', () => {
     expect(describeTool('Bash', { command: 'gradlew test --tests Foo' }, cwd)).toBe('Bash gradlew test --tests Foo');
     expect(describeTool('Grep', { pattern: 'userMetric', path: 'src' }, cwd)).toBe('Grep /userMetric/ in src');
