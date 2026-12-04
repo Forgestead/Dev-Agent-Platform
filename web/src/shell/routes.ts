@@ -25,6 +25,23 @@ export function targetOf(url: string, origin: string): Target | null {
   return screen === null ? null : { screen, hash: u.hash === '#' ? '' : u.hash };
 }
 
+/**
+ * 문서 안 링크(`<a href>`)의 목적지. 같은 문서 안의 `#…` 링크(`href="#"`·`#maintain`)는 탭 이동이 아니다(null) —
+ * `/` 를 첫 화면으로 읽는 `targetOf` 에 그대로 넘기면 홈으로 가 버린다. 상대 주소는 지금 문서 주소(`base`) 기준.
+ */
+export function linkTarget(href: string, base: string, origin: string): Target | null {
+  if (href === '' || href.startsWith('#')) {
+    return null;
+  }
+  let u: URL;
+  try {
+    u = new URL(href, base);
+  } catch {
+    return null;
+  }
+  return targetOf(u.href, origin);
+}
+
 /** Alt+숫자 → 화면 */
 export function screenByKey(key: string): Screen | null {
   return SCREENS.find((s) => s.key === key) ?? null;

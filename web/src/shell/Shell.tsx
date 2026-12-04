@@ -7,7 +7,7 @@ import { maintainDialog } from '../ui/maintain-store.ts';
 import { Toasts } from '../ui/toast.tsx';
 import { TopBar } from '../ui/TopBar.tsx';
 import { REACT_SCREENS } from './react-screens.tsx';
-import { screenById, screenByKey, targetOf } from './routes.ts';
+import { linkTarget, screenById, screenByKey } from './routes.ts';
 import { shell, useShell } from './shell.ts';
 
 /** 같은 출처의 화면 링크를 누르면 탭 이동으로 바꾼다(문서를 새로 읽지 않게). */
@@ -19,7 +19,7 @@ function onDocumentClick(e: MouseEvent): void {
   if (a === null || a.getAttribute('target') === '_blank' || a.hasAttribute('download')) {
     return;
   }
-  const t = targetOf(a.getAttribute('href') ?? '', location.origin);
+  const t = linkTarget(a.getAttribute('href') ?? '', location.href, location.origin);
   if (t !== null) {
     e.preventDefault();
     shell.open(t);
@@ -28,8 +28,9 @@ function onDocumentClick(e: MouseEvent): void {
 
 function onDocumentOver(e: MouseEvent): void {
   const a = e.target instanceof Element ? e.target.closest('a[href]') : null;
-  if (a !== null) {
-    shell.warm(a.getAttribute('href') ?? '');
+  const t = a === null ? null : linkTarget(a.getAttribute('href') ?? '', location.href, location.origin);
+  if (t !== null) {
+    shell.warm(t.screen.path);
   }
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { screenByKey, targetOf, titleOf } from '../src/shell/routes.ts';
+import { linkTarget, screenByKey, targetOf, titleOf } from '../src/shell/routes.ts';
 
 const ORIGIN = 'http://127.0.0.1:8777';
 
@@ -19,6 +19,17 @@ describe('탭 이동의 목적지', () => {
     expect(targetOf('/agent/x', ORIGIN)).toBeNull();
     expect(targetOf('/app/', ORIGIN)).toBeNull();
     expect(targetOf('http://[bad', ORIGIN)).toBeNull();
+  });
+
+  test('문서 안 링크: # 링크는 탭 이동이 아니고(홈으로 가지 않는다), 상대 주소는 지금 문서 기준', () => {
+    const base = `${ORIGIN}/messenger`;
+    expect(linkTarget('#', base, ORIGIN)).toBeNull();
+    expect(linkTarget('#maintain', base, ORIGIN)).toBeNull();
+    expect(linkTarget('', base, ORIGIN)).toBeNull();
+    expect(linkTarget('agent#ref=x', base, ORIGIN)).toMatchObject({ screen: { id: 'agent' }, hash: '#ref=x' });
+    expect(linkTarget('/research.html', base, ORIGIN)?.screen.id).toBe('research');
+    expect(linkTarget('https://github.com/a/b', base, ORIGIN)).toBeNull();
+    expect(linkTarget('/api/bundle', base, ORIGIN)).toBeNull();
   });
 
   test('단축키와 제목', () => {

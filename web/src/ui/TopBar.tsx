@@ -10,7 +10,7 @@ import { badgeOf, mergeNotices, notices, useNotices } from '../lib/notices.ts';
 import { KEYS, readJson, readText, writeJson, writeText } from '../lib/storage.ts';
 import { toggleTheme, useTheme } from '../lib/theme.ts';
 import { SUBTITLES } from '../shell/react-screens.tsx';
-import { targetOf } from '../shell/routes.ts';
+import { linkTarget } from '../shell/routes.ts';
 import { shell } from '../shell/shell.ts';
 import { Arrow, Bell, Logo, Moon, Sun, TAB_ICONS, Tool } from './icons.tsx';
 import { Maintain } from './Maintain.tsx';
@@ -178,7 +178,7 @@ function Notices() {
       void maintainDialog.open();
       return;
     }
-    const t = targetOf(href, location.origin);
+    const t = linkTarget(href, location.href, location.origin);
     if (t !== null) {
       e.preventDefault();
       notices.setOpen(false);
