@@ -119,6 +119,44 @@ CREATE TABLE IF NOT EXISTS maintain_turn (
 CREATE INDEX IF NOT EXISTS idx_maintain_turn_thread ON maintain_turn (thread_id, id);
 -- 플랫폼 관리 이벤트도 issue_event 를 공유하며 session_id = 2000000000 + maintain_turn.id
 
+-- 작업 공간: 사용자가 등록한 로컬 폴더. 이 폴더를 작업 디렉터리로 한 Claude 세션과 대화하며 일한다(이슈 없이 바로)
+CREATE TABLE IF NOT EXISTS workspace (
+    id          BIGSERIAL    PRIMARY KEY,
+    name        VARCHAR(80)  NOT NULL,
+    path        TEXT         NOT NULL,                   -- 실제 경로(절대)
+    mode        VARCHAR(8)   NOT NULL DEFAULT 'bypass',  -- 권한: bypass(묻지 않고 실행) / ask(파일 수정·명령 실행 전에 화면에서 확인)
+    ops_mcp     BOOLEAN      NOT NULL DEFAULT false,     -- MCP 를 싣는가(고른 서버가 있으면 true). mcp_servers 가 NULL 인 1.18 행은 true = 등록된 서버 전부
+    mcp_servers TEXT,                                    -- 이 작업 공간 세션에 실을 사용자 정의 MCP 서버 이름(쉼표 구분)
+    skills      TEXT,                                    -- 이 작업 공간에 실을 플랫폼 스킬 이름(쉼표 구분)
+    created_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+-- 작업 공간 대화: 요청 1건 = 1행. 같은 대화(thread_id = 첫 행의 id)는 Claude 세션 하나를 --resume 으로 이어간다
+CREATE TABLE IF NOT EXISTS workspace_turn (
+    id                 BIGSERIAL    PRIMARY KEY,
+    workspace_id       BIGINT       NOT NULL,
+    thread_id          BIGINT       NOT NULL DEFAULT 0,
+    question           TEXT         NOT NULL,
+    answer_md          TEXT,                             -- 답변(마크다운)
+    state              VARCHAR(16)  NOT NULL,            -- NEW/RUNNING/DONE/FAILED/ABORTED
+    claude_session_id  TEXT,
+    model              VARCHAR(32),                      -- NULL 이면 에이전트 설정의 '개발' 모델
+    last_error         TEXT,
+    turns              INT          NOT NULL DEFAULT 0,
+    input_tokens       BIGINT       NOT NULL DEFAULT 0,
+    output_tokens      BIGINT       NOT NULL DEFAULT 0,
+    elapsed_ms         BIGINT       NOT NULL DEFAULT 0,
+    changed            TEXT,                             -- 이 차례에 바뀐 파일(줄마다 "A|M|D 상대경로", 요청 전후 스냅샷 비교)
+    origin             VARCHAR(16),                      -- 접수 경로: NULL = 화면, messenger = 메신저(끝나면 메신저로 답)
+    reverted_at        TIMESTAMPTZ,                      -- 화면에서 이 차례의 변경을 되돌린 시각
+    created_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    started_at         TIMESTAMPTZ,
+    finished_at        TIMESTAMPTZ,
+    updated_at         TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_turn_thread ON workspace_turn (workspace_id, thread_id, id);
+-- 작업 공간 이벤트도 issue_event 를 공유하며 session_id = 3000000000 + workspace_turn.id
+
 -- 관리 페이지에서 등록한 사용자 정의 MCP 서버(사용 중인 서버가 work/mcp-servers.json 에 쓰인다). 비밀값은 ${ENV} 자리표시자만.
 CREATE TABLE IF NOT EXISTS mcp_server (
     name         VARCHAR(32)  PRIMARY KEY,                -- 도구 접두어 mcp__<name>__

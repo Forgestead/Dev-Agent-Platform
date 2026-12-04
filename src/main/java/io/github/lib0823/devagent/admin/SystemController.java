@@ -4,6 +4,7 @@ import io.github.lib0823.devagent.boot.Bootstrap;
 import io.github.lib0823.devagent.config.IssueProperties;
 import io.github.lib0823.devagent.issue.IssueAgentService;
 import io.github.lib0823.devagent.maintain.MaintainService;
+import io.github.lib0823.devagent.workspace.WorkspaceService;
 import io.github.lib0823.devagent.messenger.MessengerService;
 import io.github.lib0823.devagent.ops.Doctor;
 import io.github.lib0823.devagent.platform.Os;
@@ -43,18 +44,20 @@ public class SystemController {
     private final IssueAgentService issues;
     private final ResearchService research;
     private final MaintainService maintain;
+    private final WorkspaceService workspaces;
     private final MessengerService messenger;
     private final IssueProperties issueProps;
     private final Doctor doctor;
     private final String version;
 
     public SystemController(ConfigurableApplicationContext ctx, IssueAgentService issues, ResearchService research, MaintainService maintain,
-                            MessengerService messenger,
+                            WorkspaceService workspaces, MessengerService messenger,
                             IssueProperties issueProps, Doctor doctor, ObjectProvider<BuildProperties> build) {
         this.ctx = ctx;
         this.issues = issues;
         this.research = research;
         this.maintain = maintain;
+        this.workspaces = workspaces;
         this.messenger = messenger;
         this.issueProps = issueProps;
         this.doctor = doctor;
@@ -129,7 +132,7 @@ public class SystemController {
     // ---------------------------------------------------------------- 내부
 
     private int busyCount() {
-        return issues.busySessionIds().size() + (research.busy() ? 1 : 0) + (maintain.busy() ? 1 : 0);
+        return issues.busySessionIds().size() + (research.busy() ? 1 : 0) + (maintain.busy() ? 1 : 0) + workspaces.busyCount();
     }
 
     /** systemd | direct — 판별은 {@link RunMode}. */

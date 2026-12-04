@@ -188,6 +188,7 @@ public class AdminController {
     private static final Map<String, String> NOTICE_HINTS = Map.of(
             MessengerService.NOTICE_ISSUE, "설계·리뷰 확인 요청, 진행·완료·한도 안내. 끄면 확인은 에이전트 화면과 알림함에서 합니다.",
             MessengerService.NOTICE_RESEARCH, "메신저로 접수한 질문(질문 …)의 완료 알림. 결과는 리서치 탭에 있습니다.",
+            MessengerService.NOTICE_WORKSPACE, "메신저로 보낸 작업 공간 요청(작업 …)의 결과와 실행 전 확인 요청. 결과는 작업 공간 탭에도 있습니다.",
             MessengerService.NOTICE_SYSTEM, "플랫폼 시작됨 · 오류 알림.");
 
     /** 플랫폼이 자기방으로 보내는 알림의 유형별 켜짐 상태(메신저 탭 "메신저 알림" 카드). */

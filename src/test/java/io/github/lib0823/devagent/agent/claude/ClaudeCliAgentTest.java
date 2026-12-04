@@ -2,6 +2,7 @@ package io.github.lib0823.devagent.agent.claude;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.lib0823.devagent.agent.CodingAgent;
 import io.github.lib0823.devagent.agent.CodingAgent.Stage;
 import org.junit.jupiter.api.Test;
 
@@ -57,6 +58,25 @@ class ClaudeCliAgentTest {
         String d = ClaudeCliAgent.describeTool("Bash", json("{'command':'" + cmd + "'}"), CWD);
         assertTrue(d.length() < 240, d);
         assertTrue(d.endsWith("…"), d);
+    }
+
+    // ── 작업 공간 권한 방식 ─────────────────────────────
+
+    @Test
+    void permissionModeFollowsWorkspaceSetting() {
+        assertEquals("acceptEdits", ClaudeCliAgent.permissionMode(null, false));            // 이슈·리서치·플랫폼 관리
+        assertEquals("bypassPermissions", ClaudeCliAgent.permissionMode(CodingAgent.Permission.BYPASS, false));
+        assertEquals("manual", ClaudeCliAgent.permissionMode(CodingAgent.Permission.ASK, true));
+        assertEquals("acceptEdits", ClaudeCliAgent.permissionMode(CodingAgent.Permission.ASK, false)); // 확인 도구가 없으면 기본으로
+    }
+
+    /** 묻지 않고 실행이어도 금지 목록(로컬 API curl·.env 읽기)은 그대로 — 작업 공간은 FIX 단계라 편집은 허용. */
+    @Test
+    void workspaceSessionKeepsCommonDenyList() {
+        java.util.List<String> d = deny(Stage.FIX, false);
+        assertTrue(d.contains("Bash(curl:*)"), d.toString());
+        assertTrue(d.contains("Read(**/.env)"), d.toString());
+        assertTrue(EDIT_TOOL_NAMES.stream().noneMatch(d::contains), d.toString());
     }
 
     // ── T-023: --disallowedTools 조립 ─────────────────────────────
@@ -116,6 +136,15 @@ class ClaudeCliAgentTest {
             String needle = pattern.substring(pattern.indexOf("*api/") + 1, pattern.lastIndexOf('*'));
             assertTrue(("curl -s -X POST http://localhost:8777/" + api + " -d project=a/b").contains(needle), pattern);
         }
+    }
+
+    @Test
+    void maintainDeniesWorkspaceApprovalsAndRequestsButNotTheList() {
+        java.util.List<String> d = deny(Stage.FIX, true);
+        for (String api : java.util.List.of("api/workspaces/approvals", "api/workspaces/*/ask", "api/workspaces/turns/*/revert")) {
+            assertTrue(d.contains("Bash(curl *" + api + "*)"), api + " " + d);
+        }
+        assertTrue(!d.contains("Bash(curl *api/workspaces*)"), d.toString());   // 작업 중인지 보는 목록 조회는 된다
     }
 
     @Test

@@ -240,9 +240,13 @@ public class McpConfigService {
 
     /** 자식 프로세스(claude.exe)에 넣을 env — 사용자 정의 서버의 비밀값은 여기로만 흐른다. */
     public Map<String, String> env() {
+        return env(custom);
+    }
+
+    private Map<String, String> env(List<McpServer> servers) {
         Map<String, String> m = new LinkedHashMap<>();
         // 사용자 정의 서버가 참조하는 ${NAME} 은 봇 설정(.env)에서 찾아 자식 env 로만 넘긴다
-        for (McpServer s : custom) {
+        for (McpServer s : servers) {
             for (String name : placeholderNames(s.getUrl() + "\n" + s.getHeaders() + "\n" + s.getArgs())) {
                 if (!isAllowedPlaceholder(name)) {
                     // 이미 저장된 서버도 앱 비밀은 받지 못한다. 값은 로그에 쓰지 않는다.
@@ -269,6 +273,36 @@ public class McpConfigService {
         return available() && props.agentEnabled();
     }
 
+    /** 한 세션에 싣는 MCP 구성: 설정 파일·허용 도구·자식 env·모델 안내. */
+    public record Selection(Path config, List<String> tools, Map<String, String> env, String usageHint) {
+    }
+
+    /**
+     * 세션에 실을 MCP. {@code picked} 가 null 이면 기본(이슈 에이전트 설정 {@link #agentEnabled()} 이면 사용 중인 서버 전부),
+     * 아니면 그 이름의 서버만(작업 공간처럼 세션마다 고르는 경우 — 사용 중이 아니거나 없는 이름은 빠진다). 실을 것이 없으면 null.
+     */
+    public Selection forSession(java.util.Collection<String> picked) {
+        if (picked == null) {
+            return agentEnabled() ? new Selection(configPath, tools, env(), usageHint()) : null;
+        }
+        List<McpServer> cs = custom.stream().filter(s -> picked.contains(s.getName())).toList();
+        if (cs.isEmpty()) {
+            return null;
+        }
+        if (cs.size() == custom.size() && configPath != null) {
+            return new Selection(configPath, tools, env(), usageHint());
+        }
+        try {
+            Path file = writeConfig(cs, "mcp-servers-" + Integer.toHexString(String.join(",", cs.stream().map(McpServer::getName).sorted().toList()).hashCode()) + ".json");
+            List<String> t = new ArrayList<>();
+            cs.forEach(s -> t.addAll(s.allowedTools()));
+            return new Selection(file, t, env(cs), usageHint(cs));
+        } catch (IOException e) {
+            log.warn("고른 MCP 서버 설정 파일 생성 실패(MCP 없이 진행): {}", e.toString());
+            return null;
+        }
+    }
+
     private Path workDir() {
         return Path.of(issueProps.workDir() == null || issueProps.workDir().isBlank() ? "work" : issueProps.workDir()).toAbsolutePath();
     }
@@ -277,12 +311,13 @@ public class McpConfigService {
      * 모델에게 주는 MCP 도구 안내. 시스템 프롬프트에 그대로 붙인다.
      */
     public String usageHint() {
-        if (!available()) {
-            return "";
-        }
+        return available() ? usageHint(custom) : "";
+    }
+
+    private static String usageHint(List<McpServer> servers) {
         StringBuilder sb = new StringBuilder("관리자가 등록한 MCP 도구를 쓸 수 있습니다: ");
-        sb.append(String.join(", ", serverNames())).append(".\n");
-        for (McpServer s : custom) {
+        sb.append(String.join(", ", servers.stream().map(McpServer::getName).toList())).append(".\n");
+        for (McpServer s : servers) {
             sb.append("- ").append(s.getName()).append(": ")
                     .append(s.getDescription() == null || s.getDescription().isBlank() ? "관리자가 등록한 MCP 서버" : s.getDescription().strip()).append("\n");
         }
@@ -293,14 +328,19 @@ public class McpConfigService {
     // ---------------------------------------------------------------- 내부
 
     private Path writeConfig() throws IOException {
+        return writeConfig(custom, "mcp-servers.json");
+    }
+
+    /** 서버 목록을 작업 디렉터리의 {@code fileName} 에 쓴다(고른 서버만 담는 파일은 이름이 조합마다 달라 서로 덮지 않는다). */
+    private Path writeConfig(List<McpServer> list, String fileName) throws IOException {
         ObjectNode root = json.createObjectNode();
         ObjectNode servers = root.putObject("mcpServers");
-        for (McpServer s : custom) {
+        for (McpServer s : list) {
             servers.set(s.getName(), customNode(s));
         }
-        Path dir = Path.of(issueProps.workDir() == null || issueProps.workDir().isBlank() ? "work" : issueProps.workDir()).toAbsolutePath();
+        Path dir = workDir();
         Files.createDirectories(dir);
-        Path file = dir.resolve("mcp-servers.json");
+        Path file = dir.resolve(fileName);
         Files.writeString(file, json.writerWithDefaultPrettyPrinter().writeValueAsString(root), StandardCharsets.UTF_8);
         return file;
     }

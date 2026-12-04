@@ -5,6 +5,7 @@ import io.github.lib0823.devagent.messenger.MessengerService;
 import io.github.lib0823.devagent.issue.IssueAgentService;
 import io.github.lib0823.devagent.issue.IssueAgentService.ReplyOutcome;
 import io.github.lib0823.devagent.research.ResearchService;
+import io.github.lib0823.devagent.workspace.WorkspaceService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -18,6 +19,7 @@ import java.util.regex.Pattern;
  * <ul>
  *   <li>{@code 이슈 …} → {@link IssueAgentService#command}, 답은 {@code [이슈]} 접두어로 자기 대화에</li>
  *   <li>{@code 질문 …}·{@code 질의 …} → {@link ResearchService#submitFromMessenger}, 답은 {@code [질의]}</li>
+ *   <li>{@code 작업 …}·{@code 새작업 …} → {@link WorkspaceService#messengerCommand}(작업 공간 요청·상태·허용/거부·중단), 답은 {@code [작업]}</li>
  *   <li>그 외 → 확인 대기 답변 후보({@link IssueAgentService#deliverReply}). 대기 세션이 없으면 명령 안내 한 번</li>
  * </ul>
  * 사용자가 보낸 명령의 답은 알림이 아니므로 {@link MessengerService#sendToSelf} 로 항상 보낸다(알림 유형 끄기 대상 아님).
@@ -33,12 +35,15 @@ public class MessengerCommandRouter {
     static final String CMD_ISSUE = "이슈";
     static final String CMD_QUESTION = "질문";
     static final String CMD_QUESTION_ALIAS = "질의";
+    static final String CMD_WORK = "작업";
+    static final String CMD_WORK_NEW = "새작업";
 
     static final String GUIDE = """
             [안내] 쓸 수 있는 명령입니다.
             • 이슈 스캔 · 이슈 상태 · 이슈 목록 · 이슈 owner/repo#12 — 이슈 에이전트
             • 이슈 중단 [repo#n] — 작업 중·대기열 이슈 세션 멈춤
             • 질문 <저장소>: <질문> — 소스를 훑어 문서로 답하는 리서치 접수
+            • 작업 <작업 공간>: <요청> · 새작업 … · 작업 상태 · 작업 허용 / 거부 <이유> · 작업 중단 — 작업 공간
             • (확인 대기 중일 때) 진행 · 중단 · diff · 상태 · 피드백: … — 대기가 2건 이상이면 앞에 repo#n""";
 
     static final String FAILURE = "명령을 처리하지 못했습니다. 로그를 확인해 주세요.";
@@ -53,17 +58,24 @@ public class MessengerCommandRouter {
     private final IssueAgentService issues;
     private final ResearchService research;
     private final MessengerMenus menus;   // null 이면 고르기 버튼 없이 글만(옛 생성자)
+    private final WorkspaceService workspaces;   // null 이면 작업 명령을 받지 않는다(옛 생성자 — 테스트)
 
     public MessengerCommandRouter(MessengerService messenger, IssueAgentService issues, ResearchService research) {
-        this(messenger, issues, research, null);
+        this(messenger, issues, research, null, null);
+    }
+
+    public MessengerCommandRouter(MessengerService messenger, IssueAgentService issues, ResearchService research, MessengerMenus menus) {
+        this(messenger, issues, research, menus, null);
     }
 
     @Autowired
-    public MessengerCommandRouter(MessengerService messenger, IssueAgentService issues, ResearchService research, MessengerMenus menus) {
+    public MessengerCommandRouter(MessengerService messenger, IssueAgentService issues, ResearchService research, MessengerMenus menus,
+                                  WorkspaceService workspaces) {
         this.messenger = messenger;
         this.issues = issues;
         this.research = research;
         this.menus = menus;
+        this.workspaces = workspaces;
     }
 
     /** 자기 대화의 글 하나를 처리한다. 처리 실패는 예외로 새지 않고 일반 오류 안내로 답한다. */
@@ -79,6 +91,13 @@ public class MessengerCommandRouter {
             switch (word) {
                 case CMD_ISSUE -> routeIssue(rest);
                 case CMD_QUESTION, CMD_QUESTION_ALIAS -> routeQuestion(rest);
+                case CMD_WORK, CMD_WORK_NEW -> {
+                    if (workspaces == null) {
+                        routeReply(body);
+                    } else {
+                        routeWork(rest, CMD_WORK_NEW.equals(word));
+                    }
+                }
                 default -> routeReply(body);
             }
         } catch (RuntimeException e) {
@@ -90,7 +109,7 @@ public class MessengerCommandRouter {
 
     private static String kindOf(String word) {
         return switch (word) {
-            case CMD_ISSUE, CMD_QUESTION, CMD_QUESTION_ALIAS -> word;
+            case CMD_ISSUE, CMD_QUESTION, CMD_QUESTION_ALIAS, CMD_WORK, CMD_WORK_NEW -> word;
             default -> "기타";
         };
     }
@@ -121,6 +140,17 @@ public class MessengerCommandRouter {
         } catch (IllegalArgumentException e) {
             return e.getMessage();   // 사용법 오류는 사용자에게 보여 주는 문장이다
         }
+    }
+
+    /** 작업 공간 명령: 접수·상태·허용/거부·중단. 결과와 실행 전 확인은 끝나거나 생길 때 작업 공간이 알림({@code workspace} 유형)으로 보낸다. */
+    private void routeWork(String rest, boolean fresh) {
+        String reply;
+        try {
+            reply = workspaces.messengerCommand(rest, fresh);
+        } catch (IllegalArgumentException e) {
+            reply = e.getMessage();
+        }
+        messenger.sendToSelf(WorkspaceService.PFX + reply);
     }
 
     private void routeReply(String body) {

@@ -8,6 +8,7 @@ import io.github.lib0823.devagent.issue.IssueAgentService.ReplyOutcome;
 import io.github.lib0823.devagent.issue.IssueNotifier;
 import io.github.lib0823.devagent.notify.NotificationService;
 import io.github.lib0823.devagent.research.ResearchService;
+import io.github.lib0823.devagent.workspace.WorkspaceService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -66,6 +67,27 @@ class MessengerCommandRouterTest {
 
         verify(research).submitFromMessenger("batch: 스케줄 목록");
         assertEquals(List.of("[질의] #7 접수"), port.sent);
+    }
+
+    @Test
+    void workCommandsGoToWorkspaceAndAnswerWithPrefix() {
+        WorkspaceService workspaces = mock(WorkspaceService.class);
+        MessengerCommandRouter r = new MessengerCommandRouter(messenger, issues, research, null, workspaces);
+        when(workspaces.messengerCommand("paper: 표 채워 줘", false)).thenReturn("「paper」 접수");
+        when(workspaces.messengerCommand("infra: 디스크 확인", true)).thenReturn("「infra」 접수 (새 대화");
+
+        r.route("작업 paper: 표 채워 줘");
+        r.route("새작업 infra: 디스크 확인");
+
+        assertEquals(List.of("[작업] 「paper」 접수", "[작업] 「infra」 접수 (새 대화"), port.sent);
+        verify(issues, never()).deliverReply(anyString());
+    }
+
+    @Test
+    void workWordWithoutWorkspaceServiceFallsBackToReplyGuide() {
+        router.route("작업 상태");
+        verify(issues).deliverReply("작업 상태");
+        assertEquals(List.of(MessengerCommandRouter.GUIDE), port.sent);
     }
 
     @Test

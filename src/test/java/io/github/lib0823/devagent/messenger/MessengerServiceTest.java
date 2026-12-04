@@ -50,7 +50,7 @@ class MessengerServiceTest {
     }
 
     @Test
-    void tc011_noticeKindsAreIssueResearchSystemOnly() {
-        assertEquals(List.of("issue", "research", "system"), List.copyOf(MessengerService.NOTICES.keySet()));
+    void tc011_noticeKindsAreIssueResearchWorkspaceSystem() {
+        assertEquals(List.of("issue", "research", "workspace", "system"), List.copyOf(MessengerService.NOTICES.keySet()));
     }
 }

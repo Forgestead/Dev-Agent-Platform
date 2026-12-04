@@ -7,6 +7,7 @@ const SCREENS = [
   { name: '홈', path: '/home.html', marker: /이슈 에이전트/ },
   { name: '에이전트', path: '/agent.html', marker: '세션을 선택하세요' },
   { name: '리서치', path: '/research.html', marker: '아직 스레드가 없습니다' },
+  { name: '작업 공간', path: '/workspace.html', marker: /폴더를 등록하면|작업 공간이 꺼져/ },
   { name: '메신저', path: '/messenger.html', marker: '메신저 알림' },
   { name: '플랫폼', path: '/platform.html', marker: '스킬' },
 ] as const;
@@ -19,19 +20,19 @@ async function scrollWidth(page: Page): Promise<number> {
   return page.evaluate(() => document.documentElement.scrollWidth);
 }
 
-test('TC-024 390px: 다섯 화면 가로 넘침 없음, 탭 아이콘 이동, 종 버튼 알림함', { tag: ['@core'] }, async ({ page }, testInfo) => {
+test('TC-024 390px: 여섯 화면 가로 넘침 없음, 탭 아이콘 이동, 종 버튼 알림함', { tag: ['@core'] }, async ({ page }, testInfo) => {
   const errors = collectConsoleErrors(page);
   await page.setViewportSize({ width: NARROW, height: 844 });
 
-  // Each screen opened directly: no horizontal overflow, 5 tabs + bell + theme visible and >= 44px.
+  // Each screen opened directly: no horizontal overflow, 6 tabs + bell + theme visible and >= 44px.
   for (const s of SCREENS) {
     await page.goto(s.path);
     const marker = page.getByText(s.marker).first();
     await expect(marker).toBeVisible();
     expect(await scrollWidth(page), `${s.path} scrollWidth`).toBeLessThanOrEqual(NARROW);
     const tabs = page.locator('nav.nav a');
-    await expect(tabs).toHaveCount(5);
-    for (let i = 0; i < 5; i++) {
+    await expect(tabs).toHaveCount(6);
+    for (let i = 0; i < 6; i++) {
       const tab = tabs.nth(i);
       await expect(tab).toBeVisible();
       await expect(tab).toHaveAttribute('aria-label', /.+/);
@@ -52,7 +53,7 @@ test('TC-024 390px: 다섯 화면 가로 넘침 없음, 탭 아이콘 이동, �
     await shot(page, testInfo, `direct-${s.path.replace(/\W/g, '')}`);
   }
 
-  // Tab shell: move through the five screens with the icon tabs only.
+  // Tab shell: move through the six screens with the icon tabs only.
   await page.goto('/home.html');
   await expect(page.getByRole('heading', { name: /이슈 에이전트/ })).toBeVisible();
   let scope: Scope = page;
@@ -84,8 +85,8 @@ for (const width of [768, 1440]) {
     await page.goto('/home.html');
     await expect(page.getByRole('heading', { name: /이슈 에이전트/ })).toBeVisible();
     const tabs = page.locator('nav.nav a');
-    await expect(tabs).toHaveCount(5);
-    for (let i = 0; i < 5; i++) await expect(tabs.nth(i).locator('.nl')).toBeVisible();
+    await expect(tabs).toHaveCount(6);
+    for (let i = 0; i < 6; i++) await expect(tabs.nth(i).locator('.nl')).toBeVisible();
     await expect(page.locator('#noticeBtn')).toBeVisible();
     await expect(page.locator('#themeBtn')).toBeVisible();
     // Single row: brand, nav and the right group share the same top band.
