@@ -107,7 +107,8 @@ export class IssueNotifier {
         try {
           await this.#channel.send(body, last ? wait : null);
         } catch (e) {
-          log.warn(`이슈 에이전트 자기방 전송 실패: ${(e as Error).message}`);
+          // 오류 이름만: 어댑터 오류 글에는 자격 증명이 든 주소가 있을 수 있다(메신저 코어와 같은 규칙)
+          log.warn(`이슈 에이전트 자기방 전송 실패: ${e instanceof Error ? e.name : typeof e}`);
         }
       });
     });
