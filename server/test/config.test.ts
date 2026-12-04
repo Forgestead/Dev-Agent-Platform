@@ -24,6 +24,15 @@ describe('.env 읽기', () => {
     expect(readEnvFile(join(dir, 'missing')).size).toBe(0);
   });
 
+  test('값 없이 주석만 있으면 빈 값이다(주석 글이 값이 되지 않는다) — # 으로 시작하는 값은 따옴표로', () => {
+    const file = join(dir, 'empty-comment.env');
+    writeFileSync(file, ['USAGE_CREDENTIALS_FILE=                  # 비우면 ~/.claude/.credentials.json', 'TAB=\t# 설명', 'HASH="#abc"'].join('\n'), 'utf8');
+    const m = readEnvFile(file);
+    expect(m.get('USAGE_CREDENTIALS_FILE')).toBe('');
+    expect(m.get('TAB')).toBe('');
+    expect(m.get('HASH')).toBe('#abc');
+  });
+
   test('CRLF 줄바꿈과 값 안의 $ 를 그대로 읽는다', () => {
     const file = join(dir, 'crlf.env');
     writeFileSync(file, 'A=1\r\nB=pa$$word$HOME\r\n', 'utf8');

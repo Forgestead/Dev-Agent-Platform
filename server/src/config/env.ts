@@ -44,6 +44,11 @@ function parseValue(value: string): string {
   if (quoted !== null) {
     return quoted[2] ?? '';
   }
+  // `KEY=   # 설명` 처럼 값 없이 주석만 있으면 빈 값이다(값은 앞뒤 공백을 떼고 들어오므로 ` #` 으로는 못 잡는다 —
+  // 그대로 두면 주석 글이 값이 된다). `#` 으로 시작하는 진짜 값은 따옴표로 감싼다
+  if (value.startsWith('#')) {
+    return '';
+  }
   const comment = value.indexOf(' #');
   return comment >= 0 ? value.slice(0, comment).trim() : value;
 }
