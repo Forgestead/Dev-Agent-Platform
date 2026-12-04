@@ -32,6 +32,7 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 - **Git**: 이슈 에이전트·작업 공간이 씁니다. `git --version` 이 답하면 됩니다.
 - Windows 는 **Git Bash** 도 필요합니다(Git for Windows 에 들어 있습니다). Claude Code 가 명령을 실행할 때 씁니다.
 - Node.js 는 없어도 됩니다. 있으면 화면 스크립트 문법 검사(`node --check`)와 npx 로 띄우는 MCP 서버를 쓸 수 있습니다.
+- **대상 저장소의 빌드 도구**: 이슈 에이전트가 고친 뒤 대상 저장소를 이 PC 에서 직접 빌드해 확인합니다. 그 저장소가 쓰는 도구(JDK·Maven·Gradle·Node 등)를 설치해 둡니다. Maven 저장소는 오프라인(`mvn -o`)으로 빌드하므로, 앱을 돌릴 계정으로 한 번 빌드해 의존성 캐시를 채워 둡니다.
 
 ## 3. 실행
 
@@ -109,7 +110,20 @@ journalctl -u dev-agent -f        # 로그
 
 macOS·Windows 는 아직 서비스 등록 파일을 주지 않습니다. 직접 실행합니다.
 
-## 7. 새 버전으로 바꾸기
+## 7. 다른 기기에서 접속하기 (선택)
+
+앱은 이 PC(`127.0.0.1`)에서만 받습니다. **로그인이 없으므로 공개 인터넷에 열지 않습니다.** 휴대폰·다른 PC 에서 쓰려면 Tailscale 같은 사설망으로 엽니다.
+
+```sh
+sudo tailscale serve --bg --https=8443 http://127.0.0.1:8777
+tailscale serve status        # 8443 → 127.0.0.1:8777 이 보여야 합니다
+```
+
+- 접속 주소는 `https://<MagicDNS 이름>:8443` 입니다. 이 주소를 `.env` 의 `ACCESS_ALLOWED_ORIGINS` 에 적고 다시 실행합니다. 적지 않으면 그 주소로 온 요청은 화면까지 모두 거부됩니다(다른 사이트가 이 PC 의 앱을 부르는 것을 막는 보호).
+- tailnet 의 HTTPS 인증서가 꺼져 있으면 Tailscale 관리 콘솔 → DNS → 「HTTPS Certificates」를 켭니다.
+- 공개 인터넷에 여는 `tailscale funnel` 은 쓰지 않습니다.
+
+## 8. 새 버전으로 바꾸기
 
 1. 앱을 끕니다. 서비스면 `sudo systemctl stop dev-agent` 입니다.
 2. 실행 파일을 새 것으로 바꿉니다. 이름은 그대로 둡니다. 받은 파일은 처음 설치 때처럼 실행 권한을 주고, macOS 면 격리 표시도 지웁니다.
