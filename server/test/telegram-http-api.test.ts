@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 
+import { type Listener, listen } from '../src/http/listen.ts';
 import { TelegramApiError } from '../src/messenger/telegram/api.ts';
 import { TelegramHttpApi } from '../src/messenger/telegram/http-api.ts';
 import { config } from './support/fake-telegram.ts';
@@ -10,7 +11,7 @@ const TOKEN = '222222:FAKE-token-for-tests'; // 시험용 가짜 값
 
 type Handler = (req: Request) => Response | Promise<Response>;
 
-let server: ReturnType<typeof Bun.serve>;
+let listener: Listener;
 let lastPath: string | null;
 let lastBody: string | null;
 let status: number;
@@ -23,25 +24,23 @@ beforeEach(() => {
   status = 200;
   replyBody = '{"ok":true,"result":[]}';
   handler = null;
-  server = Bun.serve({
-    hostname: '127.0.0.1',
-    port: 0,
-    fetch: async (req) => {
-      if (handler !== null) {
-        return handler(req);
-      }
-      lastPath = new URL(req.url).pathname;
-      lastBody = await req.text();
-      return new Response(replyBody, { status, headers: { 'Content-Type': 'application/json' } });
-    },
+  // 서버는 listen 으로만 띄운다(Bun 의 기본 유휴 제한을 끈다 — CLAUDE.md)
+  listener = listen(0);
+  listener.serve(async (req) => {
+    if (handler !== null) {
+      return handler(req);
+    }
+    lastPath = new URL(req.url).pathname;
+    lastBody = await req.text();
+    return new Response(replyBody, { status, headers: { 'Content-Type': 'application/json' } });
   });
 });
 
 afterEach(() => {
-  void server.stop(true);
+  void listener.server.stop(true);
 });
 
-const base = () => `http://127.0.0.1:${server.port}`;
+const base = () => `http://127.0.0.1:${listener.port}`;
 const api = (token: string = TOKEN, maxResponseBytes?: number) =>
   new TelegramHttpApi(config('1', `${base()}/`, token), maxResponseBytes === undefined ? {} : { maxResponseBytes });
 
@@ -110,8 +109,8 @@ describe('Telegram Bot API 호출(HTTP)', () => {
   });
 
   test('연결 실패는 원인 오류의 이름만, cause·토큰 없음', async () => {
-    const port = server.port;
-    await server.stop(true);
+    const port = listener.port;
+    await listener.server.stop(true);
     const dead = new TelegramHttpApi(config('1', `http://127.0.0.1:${port}`, TOKEN));
     const e = await failure(() => dead.call('getMe', {}, 2_000));
     expect(e.message.startsWith('Telegram getMe 실패: 연결 실패(')).toBe(true);

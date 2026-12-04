@@ -59,7 +59,7 @@ export class TelegramHttpApi implements TelegramApi {
       },
       Math.max(1, timeoutMs),
     );
-    timer.unref?.();
+    // unref 하지 않는다: 끝나면 지우고, Windows 의 Bun 은 unref 한 타이머만 남은 기다림을 풀지 않았다(platform/deadline.ts)
     const onAbort = () => abort.abort();
     signal?.addEventListener('abort', onAbort, { once: true });
     let headersReceived = false;
