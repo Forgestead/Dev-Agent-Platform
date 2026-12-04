@@ -128,21 +128,25 @@ export interface SessionData {
   readonly lastEventId: number;
 }
 
-/** id 로 겹침을 빼고 id 순으로(id 가 없는 이벤트 — 기록 실패 — 는 받은 순서대로 끝에). */
+/**
+ * id 로 겹침을 빼고 id 순으로. id 가 없는 이벤트(기록 실패 — 실시간으로만 받는다)는 받은 자리에 둔다: 앞에 있던 이벤트 바로 뒤
+ * (끝에 모아 두면 뒤에 온 이벤트들이 그 위로 쌓여 오래된 오류가 가장 새 일처럼 보인다).
+ */
 export function byId(events: readonly IssueEventView[]): IssueEventView[] {
   const seen = new Set<number>();
-  const out: IssueEventView[] = [];
+  const out: { e: IssueEventView; key: number }[] = [];
+  let before = 0;
   for (const e of events) {
     if (e.id > 0) {
       if (seen.has(e.id)) {
         continue;
       }
       seen.add(e.id);
+      before = e.id;
     }
-    out.push(e);
+    out.push({ e, key: e.id > 0 ? e.id : before + 0.5 });
   }
-  const key = (e: IssueEventView) => (e.id > 0 ? e.id : Number.MAX_SAFE_INTEGER);
-  return out.sort((a, b) => key(a) - key(b)); // 안정 정렬
+  return out.sort((a, b) => a.key - b.key).map((x) => x.e); // 안정 정렬 — 같은 자리의 기록 실패 이벤트는 받은 순서대로
 }
 
 /**

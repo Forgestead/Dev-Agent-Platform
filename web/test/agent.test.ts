@@ -125,9 +125,20 @@ describe('세션 목록의 프로젝트 거르기', () => {
 describe('세션 상세와 실시간 이벤트 합치기', () => {
   const s = session();
 
-  test('id 순으로, 겹치지 않게(id 없는 이벤트는 끝에 받은 순서대로)', () => {
-    const out = byId([ev(3, 'INFO', 'c'), ev(1, 'INFO', 'a'), ev(0, 'INFO', 'x'), ev(3, 'INFO', 'c2'), ev(2, 'INFO', 'b'), ev(0, 'INFO', 'y')]);
+  test('id 순으로, 겹치지 않게(id 없는 이벤트는 받은 자리 — 앞에 있던 이벤트 바로 뒤에)', () => {
+    const out = byId([ev(1, 'INFO', 'a'), ev(3, 'INFO', 'c'), ev(0, 'INFO', 'x'), ev(3, 'INFO', 'c2'), ev(0, 'INFO', 'y'), ev(2, 'INFO', 'b')]);
     expect(out.map((e) => e.message)).toEqual(['a', 'b', 'c', 'x', 'y']);
+    expect(byId([ev(0, 'INFO', 'first'), ev(1, 'INFO', 'a')]).map((e) => e.message)).toEqual(['first', 'a']);
+  });
+
+  test('기록에 실패한 실시간 이벤트(id 0)는 뒤에 온 이벤트들 아래에 깔리지 않는다', () => {
+    let d = mergeSession(null, 1, s, [ev(1, 'STATE', 'a'), ev(2, 'INFO', 'b')], true);
+    d = addLiveEvent(d, ev(0, 'ERROR', '기록 실패한 오류'));
+    d = addLiveEvent(d, ev(3, 'TOOL', 'Read'));
+    d = addLiveEvent(d, ev(4, 'TOOL', 'Edit'));
+    // 놓쳤던 것까지 증분으로 읽어 합쳐도 오류는 받은 자리(2 뒤)에 남는다
+    d = mergeSession(d, 1, s, [ev(3, 'TOOL', 'Read'), ev(4, 'TOOL', 'Edit'), ev(5, 'STATE', 'c')], false);
+    expect(d.events.map((e) => e.message)).toEqual(['a', 'b', '기록 실패한 오류', 'Read', 'Edit', 'c']);
   });
 
   test('실시간 이벤트는 조회 커서를 옮기지 않고, 늦게 온 조회 결과는 id 순으로 끼워 넣는다', () => {
