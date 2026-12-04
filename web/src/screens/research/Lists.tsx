@@ -42,11 +42,25 @@ export function RoutineList({
       return null;
     }
   };
+  /** 실행을 부탁한 루틴(연타로 두 번 돌지 않게 — 실행마다 새 리서치가 생긴다) */
+  const [running, setRunning] = useState<ReadonlySet<number>>(new Set());
   const run = async (id: number) => {
-    const r = await post(() => api.routines.run(id));
-    if (r?.ok) {
-      await onRan(r.jobId);
-      reload();
+    if (running.has(id)) {
+      return;
+    }
+    setRunning((prev) => new Set(prev).add(id));
+    try {
+      const r = await post(() => api.routines.run(id));
+      if (r?.ok) {
+        await onRan(r.jobId);
+        reload();
+      }
+    } finally {
+      setRunning((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
   const enable = async (r: RoutineView, on: boolean) => {
@@ -101,7 +115,7 @@ export function RoutineList({
                 ↗
               </button>
             ) : null}
-            <button type="button" onClick={() => void run(r.id)} title="지금 한 번 실행">
+            <button type="button" disabled={running.has(r.id)} onClick={() => void run(r.id)} title="지금 한 번 실행">
               ▶
             </button>
             <button type="button" onClick={() => void enable(r, !r.enabled)} title={r.enabled ? '끄기' : '켜기'}>

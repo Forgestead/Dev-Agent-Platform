@@ -31,6 +31,8 @@ export function AskForm({
 }) {
   const atts = useAttachments();
   const [busy, setBusy] = useState(false);
+  /** 루틴 저장 중(연타로 같은 루틴이 둘 생기지 않게 — 서버는 이름이 같아도 받는다) */
+  const [savingRoutine, setSavingRoutine] = useState(false);
   const qRef = useRef<HTMLTextAreaElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const { options, entries, routine } = ask;
@@ -97,7 +99,7 @@ export function AskForm({
   };
 
   const saveRoutine = async () => {
-    if (routine === null) {
+    if (routine === null || savingRoutine) {
       return;
     }
     const q = ask.question.trim();
@@ -120,6 +122,7 @@ export function AskForm({
       toast('루틴에는 이미지를 붙일 수 없어 글만 저장합니다', 'warn');
     }
     const cur = routine.id !== null ? routines.find((x) => x.id === routine.id) : undefined;
+    setSavingRoutine(true);
     try {
       const r = await api.routines.save({
         ...(routine.id !== null ? { id: routine.id } : {}),
@@ -142,6 +145,8 @@ export function AskForm({
       }
     } catch (e) {
       toast(`저장 실패: ${errorText(e)}`, 'err');
+    } finally {
+      setSavingRoutine(false);
     }
   };
 
@@ -282,7 +287,7 @@ export function AskForm({
             <button type="button" className="btn sm" onClick={() => ask.setRoutine(null)}>
               취소
             </button>
-            <button type="button" className="btn sm primary" onClick={() => void saveRoutine()}>
+            <button type="button" className="btn sm primary" disabled={savingRoutine} onClick={() => void saveRoutine()}>
               루틴 저장
             </button>
           </div>

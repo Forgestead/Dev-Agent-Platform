@@ -81,6 +81,8 @@ export function useAsk() {
     }
   };
 
+  const pickOr = (v: string, list: readonly string[]) => (list.includes(v) ? v : (list[0] ?? ''));
+
   /** 처음 읽기: 저장해 둔 칩을 되살리고(지금 대상인 것만, 없고 대상이 하나면 그것), 모델·노력·검증은 기본값으로. */
   const applyOptions = (o: ResearchOptions) => {
     setOptions(o);
@@ -90,8 +92,9 @@ export function useAsk() {
     }
     setEntries(es, false);
     es.forEach((e) => void loadBranches(e.p));
-    setModel(o.defaultModel);
-    setEffort(o.defaultEffort);
+    // 기본값이 선택지 밖이면(설정에 목록에 없는 값) 첫 선택지로 — 옛 선택 상자와 같다. 그대로 두면 빈 칸이 되고 서버가 접수를 거부한다
+    setModel(pickOr(o.defaultModel, o.models));
+    setEffort(pickOr(o.defaultEffort, o.efforts));
     setVerify(o.defaultVerify !== false);
   };
 
