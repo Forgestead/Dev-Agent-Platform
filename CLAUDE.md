@@ -21,6 +21,22 @@ LLM 호출은 전부 **Claude Code CLI(headless)** 다. 코딩은 저장소 work
 
 **포트-어댑터 구조(11-16)**: 코어는 포트만 의존한다 — `messenger/MessengerPort`(자기 대화 받기·보내기만 — 방 목록·다른 방 읽기·그룹 전송 없음. 알림 유형 켜고 끄기는 코어 `MessengerService`), `agent/CodingAgent`. 구현체는 `messenger/none/`(메신저 없음 — 기본), `messenger/telegram/`(Telegram 봇 1:1 대화), `agent/claude/` 에만 있고 `platform.messenger|coding-agent` 값(`@ConditionalOnProperty`, 기본 none/claude-cli)으로 하나씩 뜬다. 활성 구현체 `GET /api/platform`. **코어 패키지(issue/research/command/admin)에서 어댑터 클래스(`ClaudeCli*`, 메신저 어댑터)를 직접 참조하지 말 것.** **메신저의 사용자·메시지 id 는 어댑터가 정하는 문자열**이다(Slack `ts`, Discord snowflake 등): 코어는 같은지만 비교한다. `receiveSelf` 는 자기 대화의 새 글을 시간순으로 돌려주고 글마다 `cursorAfter` 를 준다(코어는 커서를 해석하지 않고 `bot_setting.messenger_cursor.<provider>` 에 저장만 한다). 새 메신저/코딩 에이전트는 포트 구현 빈 추가 + 설정값 변경. 모든 포트는 `health()`(즉시 응답, 호출 없음, `platform/PortHealth`·`CallStats`)를 구현해야 하고 코딩 에이전트 포트는 토큰 없는 `selfTest()` 도 — 플랫폼 탭 "연동" 카드(`PlatformController`: `GET /api/platform`, `POST /api/platform/test?port=`)가 이를 보여 준다. 구현체 전환·자격증명은 화면에 두지 않는다(.env + 재시작).
 
+## Git 작업 규칙 (이 저장소)
+
+이 저장소 자체를 고칠 때의 규칙이다. 이슈 에이전트가 **대상 프로젝트**에 쓰는 브랜치·커밋 규칙(`issue.convention`, 아래 이슈 에이전트 절)과는 별개다.
+
+- **브랜치**: 오래 사는 브랜치는 `main` 하나다. 작업은 `main` 에서 딴 짧은 브랜치에서 한다 — `feature/<기능>` · `fix/<버그>` · `refactor/<주제>` · `docs/<주제>` · `ci/<주제>` · `chore/<주제>`(영문 소문자, 낱말은 `-` 로). 한 브랜치에는 한 가지 일만 담는다.
+- **`main` 에 직접 푸시하지 않는다** — 모든 변경은 PR 로 들어간다. GitHub 브랜치 보호로 막혀 있다(관리자 포함, 강제 푸시·삭제 금지, 리뷰 승인은 요구하지 않음). 플랫폼 관리 창(렌치 버튼)으로 고칠 때도 저장소가 `main` 에 있으면 「푸시」가 거부되니 브랜치를 먼저 딴다.
+- **PR 병합은 머지 커밋**(`gh pr merge <번호> --merge`) — 스쿼시·리베이스로 합치지 않는다. 브랜치의 커밋을 이력에 그대로 남기려는 것이다(따로 자란 줄기를 합칠 때 스쿼시하면, 원래 브랜치를 지운 뒤 그 커밋들이 사라진다 — 2.8.0 legacy 병합). 병합하면 GitHub 이 작업 브랜치를 자동으로 지운다(`delete_branch_on_merge`). 로컬 브랜치는 `git branch -d` 로 직접 지운다.
+- **브랜치를 지우기 전에** 그 브랜치에만 있는 커밋이 없는지 확인한다: `git rev-list --count origin/main..<브랜치>` 가 0.
+- **커밋 메시지**: `type(scope): 제목` — type 은 `feat`·`fix`·`refactor`·`docs`·`test`·`build`·`ci`·`chore`·`style`, scope 는 선택(`workspace`·`issue` 등 패키지·기능 이름). 제목은 한국어 한 줄(72자 이내, 마침표 없음). 지시서·이슈 번호와 버전은 끝 괄호에 둔다 — 예: `feat: Telegram / 명령 메뉴 추가 (T-035, 2.6.0)`. 무엇을 왜 바꿨는지는 본문에 적는다.
+- **버전**: 사용자에게 보이는 변경은 같은 PR 안에서 `build.gradle` 의 `version` 을 올린다(기준은 아래 버전 절).
+- **PR 을 올리기 전에** 다음을 확인하고, 결과를 PR 본문에 적는다.
+  - `gradlew test bootJar` 통과. 환경 탓에 실패하는 테스트가 있으면 무엇이고 `main` 에서도 실패하는지 적는다.
+  - 바꾼 화면 스크립트는 `node --check` 를 통과해야 한다.
+  - 화면·API 를 바꿨으면 e2e core 를 돌린다: `e2e/scripts/start-app.sh` 로 QA 인스턴스(포트 8778)를 띄우고, `QA_BASE_URL=http://127.0.0.1:8778 npx playwright test core`. **`QA_HOME` 은 `e2e/test-results` 밖에 둔다** — Playwright 가 시작할 때 그 폴더를 비우면서 QA 의 내장 DB 까지 지운다(그러면 DB 오류로 대부분 실패한다). 끝나면 `e2e/scripts/stop-app.sh`.
+- **에이전트 세션**(Claude Code·플랫폼 관리 등): 브랜치를 따고 커밋하는 것까지는 해도 된다. 푸시·PR 병합·브랜치 삭제·GitHub 설정 변경은 사람이 시킬 때만 한다. `.env`·토큰은 절대 커밋하지 않는다.
+
 ## 실행 · 빌드 · 배포 (소스 실행)
 
 - 빌드: JDK 17 로 `.\gradlew.bat test bootJar`. 산출물 `build/libs/dev-agent.jar`. 실행 방식은 둘뿐이다 — 서버는 systemd unit(`deploy/README.md`), 개발 PC 는 `java -jar build/libs/dev-agent.jar`(감시자 없음, 화면의 「재시작」은 거부됨). 새 빌드는 재시작해야 반영된다.
