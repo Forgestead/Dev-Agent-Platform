@@ -28,8 +28,11 @@ export const DEFAULT_MAINTAIN_MAX_TURNS = 300;
 export const DEFAULT_MAINTAIN_MAX_ANSWER_CHARS = 40_000;
 
 /**
- * 편집 + 빌드·테스트 + 로컬 커밋 + 로컬 API(curl). Java 판의 기본값에 TypeScript 백엔드(`server/`)의 확인 명령을 더했다 —
- * 세션은 저장소 루트에서 돌므로 `bun --cwd server …` 로 부른다(경로·`cd …&&` 를 붙이면 허용 규칙의 접두가 달라져 거부된다).
+ * 편집 + 빌드·테스트 + 로컬 커밋 + 로컬 API(curl). Java 판의 기본값에 TypeScript 백엔드(`server/`)의 확인 명령 셋을 더했다 —
+ * 세션은 저장소 루트에서 돌므로 `--cwd server` 로 부른다(경로·`cd …&&` 를 붙이면 허용 규칙의 접두가 달라져 거부된다).
+ * **`--no-env-file` 을 반드시 붙이고 명령을 셋으로 좁힌다**: Bun 은 실행한 폴더의 `.env` 를 읽으므로 `bun --cwd server …` 를 통째로
+ * 허용하면 `bun --cwd server -e 'console.log(process.env.GITHUB_TOKEN)'` 로 토큰이 세션에 들어온다(실측 — `.env` 읽기 금지·`cleanEnv` 를
+ * 우회한다). `bun run …` 에 붙여도 스크립트 안에서 다시 띄운 bun 은 `.env` 를 읽으므로 시험은 `bun test` 를 바로 부른다.
  */
 export const DEFAULT_MAINTAIN_TOOLS: readonly string[] = [
   'Read',
@@ -51,8 +54,9 @@ export const DEFAULT_MAINTAIN_TOOLS: readonly string[] = [
   'Bash(git branch:*)',
   'Bash(git mv:*)',
   'Bash(git rm:*)',
-  'Bash(bun --cwd server:*)',
-  'Bash(bun run --cwd server:*)',
+  'Bash(bun --no-env-file --cwd server test:*)',
+  'Bash(bun run --no-env-file --cwd server typecheck:*)',
+  'Bash(bun run --no-env-file --cwd server build:*)',
   'Bash(./gradlew:*)',
   'Bash(./gradlew.bat:*)',
   'Bash(gradlew:*)',

@@ -24,11 +24,11 @@ export function systemPrompt(repoDir: string, port: number, windows: boolean = i
     '강제 푸시·reset --hard·기록을 고치는 명령(rebase, commit --amend)은 사용자가 분명히 요청했을 때만.\n' +
     '- .env 는 읽지도 고치지도 출력하지도 마세요(토큰·비밀번호). 설정 키는 .env.example 과 CLAUDE.md 로 확인하고, ' +
     '.env 를 바꿔야 하면 사용자에게 무엇을 넣을지 알려 주세요.\n' +
-    '- 코드를 고쳤으면 확인을 통과시킵니다. `server/` 는 `bun --cwd server test` 와 `bun run --cwd server typecheck`, ' +
+    '- 코드를 고쳤으면 확인을 통과시킵니다. `server/` 는 `bun --no-env-file --cwd server test` 와 `bun run --no-env-file --cwd server typecheck`(빌드는 `bun run --no-env-file --cwd server build` — `--no-env-file` 을 빼면 거부됩니다), ' +
     `Java(\`src/\`)는 \`${gradlew} test bootJar\`, 화면 스크립트는 \`node --check\`. 실패한 채로 끝내지 말고, 못 고쳤으면 무엇이 실패하는지 그대로 알리세요.\n` +
     '- 커밋은 사용자가 요청했을 때 합니다. 요청이 없었다면 변경 내용을 요약하고 커밋할지 물어보세요. ' +
     '커밋 메시지는 CLAUDE.md 의 규칙(`git log` 의 기존 형식)을 따릅니다.\n' +
-    `- 명령은 경로·\`cd …&&\` 없이 그대로 실행합니다(현재 디렉터리가 저장소 루트, 접두가 달라지면 권한에서 거부됨 — \`server/\` 는 \`bun --cwd server …\`).${shellNote}\n` +
+    `- 명령은 경로·\`cd …&&\` 없이 그대로 실행합니다(현재 디렉터리가 저장소 루트, 접두가 달라지면 권한에서 거부됨 — \`server/\` 는 위의 \`bun --no-env-file --cwd server …\` 형태로).${shellNote}\n` +
     `- 플랫폼 상태는 로컬 API 로 봅니다: \`curl -s ${api}/api/system/status\`, \`/api/issues\`, \`/api/research\`, \`/api/skills\`. ` +
     '이슈 세션·리서치·작업 공간이 작업 중인지는 `/api/system/status` 의 `busy` 로 확인하세요(작업 공간 API 는 이 세션에서 막혀 있습니다).\n' +
     '- 스킬 등록·수정: 본문을 Write 도구로 임시 파일에 쓴 뒤 ' +
