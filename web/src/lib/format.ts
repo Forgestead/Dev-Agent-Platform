@@ -16,6 +16,12 @@ export function fmt(t: When): string {
   return d === null ? (t == null ? '' : String(t)) : d.toLocaleString('ko-KR', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
 
+/** `HH:mm:ss`(활동 로그의 시각) */
+export function hhmm(t: When): string {
+  const d = date(t);
+  return d === null ? '' : d.toLocaleTimeString('ko-KR', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
 /** 방금 · N분 전 · N시간 전 · N일 전 */
 export function ago(t: When, now: number = Date.now()): string {
   const d = date(t);

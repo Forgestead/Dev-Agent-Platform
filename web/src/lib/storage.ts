@@ -61,4 +61,12 @@ export const KEYS = {
   maintReopen: 'da-maint-reopen',
   maintThread: 'da-maint-thread',
   maintModel: 'da-maint-model',
+  /** 왼쪽 목록 폭(뒤에 화면 이름 — `da-side-research`) */
+  sidePrefix: 'da-side-',
+  /** 리서치: 고른 프로젝트·브랜치(`[{p, b}]`) · 이슈로 등록한 초안(질의 id → 이슈 주소) · 접기(뒤에 ask·routines, 값 1/0) */
+  researchEntries: 'research.entries',
+  researchIssued: 'research.issued',
+  researchFoldPrefix: 'research.fold.',
+  /** 다른 화면이 작업 공간 입력칸에 넘겨줄 글(`{text, from, at}`) */
+  wsDraft: 'ws.draft',
 } as const;

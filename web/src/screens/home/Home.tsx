@@ -63,10 +63,10 @@ export function Home(_props: ScreenProps) {
   };
   const loadRest = async () => {
     const [research, usage, platform, routines, workspaces, recent, st] = await Promise.all([
-      quiet(() => api.research(30)),
+      quiet(() => api.research.overview(30)),
       quiet<unknown>(() => api.usage()),
       quiet(() => api.platform()),
-      quiet(() => api.routines()),
+      quiet(() => api.routines.list()),
       quiet(() => api.workspaces()),
       quiet(() => api.workspacesRecent(6)),
       quiet(() => api.status()),
