@@ -146,9 +146,20 @@ LLM 호출은 전부 **Claude Code CLI(headless)** 다. 코딩은 저장소 work
   - 전환 동안 Java 쪽에는 버그 수정만 한다. 고친 것은 `server/` 에도 반영한다.
   - 기능을 옮길 때 그 기능의 단위 테스트도 함께 옮긴다(테스트가 그 기능의 명세다).
   - 옮긴 기능의 설명은 이 절에 적고, Java 를 지울 때 문서 전체를 새 구조로 다시 쓴다.
-- **실행**: `server/` 에서 `bun install` 뒤 `bun run dev`(포트는 `ADMIN_PORT`, 기본 8777 — Java 앱과 겹치니 함께 띄울 때는 바꾼다). 홈은 실행한 현재 디렉터리다. 화면은 Java 쪽 정적 파일(`src/main/resources/static`)을 그대로 내준다(`DEV_AGENT_STATIC_DIR` 로 바꿀 수 있다). 빌드한 실행 파일에는 아직 화면이 들어 있지 않다(릴리스 작업에서 넣는다 — 그때까지 실행 파일은 `DEV_AGENT_STATIC_DIR` 를 줘야 화면이 뜬다). Bun 버전은 `server/.bun-version` 한 곳에서 정하고(CI 가 이 파일을 읽는다) `@types/bun` 도 같은 번호로 고정한다.
-- **확인**: `bun test`(Vitest 가 아니다 — `bun:sqlite` 같은 Bun 내장 모듈을 쓰기 때문), `bun run typecheck`, `bun run build`, `dist/dev-agent --check`(빈 포트로 띄워 상태 API 를 스스로 불러 보고 끝낸다).
-- **지금 옮겨진 것(뼈대)**: 설정 읽기, 접근 보호, 정적 파일, `GET /api/system/status`, OS·자식 프로세스 환경 정리.
+- **실행**: `server/` 에서 `bun install` 뒤 `bun run dev`(포트는 `ADMIN_PORT`, 기본 8777 — Java 앱과 겹치니 함께 띄울 때는 바꾼다). 홈은 실행한 현재 디렉터리다(`bun run dev` 면 `server/` — 거기에 `.env` 와 `dev-agent.db` 가 생긴다, 둘 다 git 제외). 화면은 Java 쪽 정적 파일(`src/main/resources/static`)을 그대로 내준다(`DEV_AGENT_STATIC_DIR` 로 바꿀 수 있다). 빌드한 실행 파일에는 아직 화면이 들어 있지 않다(릴리스 작업에서 넣는다 — 그때까지 실행 파일은 `DEV_AGENT_STATIC_DIR` 를 줘야 화면이 뜬다). Bun 버전은 `server/.bun-version` 한 곳에서 정하고(CI 가 이 파일을 읽는다) `@types/bun` 도 같은 번호로 고정한다.
+- **확인**: `bun test`(Vitest 가 아니다 — `bun:sqlite` 같은 Bun 내장 모듈을 쓰기 때문), `bun run typecheck`, `bun run build`, `dist/dev-agent --check`(임시 홈에서 첫 기동 — 설정 틀·DB 만들기 — 을 하고 빈 포트로 띄워 상태 API 를 스스로 불러 본 뒤 끝낸다. 실행한 폴더에는 아무것도 남기지 않는다).
+- **지금 옮겨진 것**: 설정 읽기, 접근 보호, 정적 파일, `GET /api/system/status`, OS·자식 프로세스 환경 정리, DB(SQLite 스키마·마이그레이션), 설정 저장소(`bot_setting`), 첫 기동의 `.env` 틀, 옛 설정 키 경고.
+- **DB (SQLite)**
+  - 홈 폴더의 `dev-agent.db` 파일 하나다(WAL 모드라 실행 중에는 `-wal`·`-shm` 이 옆에 생긴다). 기동 때 `db/database.ts` 의 `openDatabase` 가 열고(없으면 만든다) 마이그레이션을 적용한다. 상태 API 의 `db` 는 `embedded`(지금 화면이 「내장」으로 보여 준다).
+  - **스키마는 `db/schema.ts` 한 곳**이다. 고쳤으면 `bun run db:generate <이름>` 을 돌린다 → `db/migrations/<번호>_<이름>.sql` 과 목록 `index.ts` 가 만들어진다(둘 다 커밋). SQL 을 손으로 쓰지 않는다. 잊으면 `test/db.test.ts` 의 「마이그레이션을 적용한 DB 가 schema.ts 와 같다」가 실패한다. Java 의 `ensureTable()` + `db/schema.sql` 두 곳 관리를 대신한다.
+  - **이미 병합된 마이그레이션 파일은 고치거나 지우지 않는다**(적용 여부를 이름으로만 본다 — `schema_migration` 테이블). 고칠 것이 있으면 새 마이그레이션을 더한다.
+  - 마이그레이션 SQL 을 폴더에서 읽지 않고 `with { type: 'text' }` 로 가져온다(실행 파일 하나로 묶으면 폴더가 없다). drizzle 의 `migrate()` 를 쓰지 않고 `db/migrate.ts` 가 적용한다: 마이그레이션 하나가 트랜잭션 하나, 모르는 마이그레이션이 적용된 DB(더 새 버전이 쓰던 것)는 손대지 않고 기동을 멈춘다, 쓰던 DB 를 올릴 때는 적용 전 사본을 `dev-agent.db.before-upgrade` 로 떠 둔다.
+  - 형식: 시각은 밀리초 정수(코드에서 `Date`, API 응답에서 ISO 문자열 `…Z`), 참·거짓은 0/1, 글 길이 제한은 DB 에 두지 않는다, id 는 AUTOINCREMENT(지운 번호를 다시 쓰지 않는다). 테이블·컬럼 이름은 Java 판과 같다(데이터 이전 도구가 그대로 옮긴다).
+  - **macOS 에서는 `bun:sqlite` 가 OS 의 SQLite 를 쓴다**(실측: 컴파일 옵션에 `BUG_COMPATIBLE_20160819`·`ENABLE_SQLLOG`). 그래서 SQLite 버전이 사용자의 macOS 버전을 따른다(macOS 13 은 3.39) → 스키마·질의에 새 SQL 기능을 쓰기 전에 도입 버전을 확인한다. 시각 기본값에 `unixepoch('subsec')`(3.42) 대신 `julianday` 식을 쓴 이유다. 또 macOS 에서는 정상 종료 뒤에도 `-wal`·`-shm` 파일이 남는다(Apple 판의 동작, 문제 아님).
+  - 사본 뜨기: 실행 중에는 파일을 그냥 복사하지 않는다(`-wal` 에 아직 합쳐지지 않은 내용이 있다). 앱을 끄고 `dev-agent.db` 를 복사하거나, 실행 중이면 `sqlite3 dev-agent.db ".backup 사본.db"`. 코드에서는 `db/migrate.ts` 의 `snapshot`(`VACUUM INTO`).
+  - 기능 코드는 `AppDatabase.db`(Drizzle, 형식이 붙은 질의)를 쓴다. `sqlite`(원본 연결)는 마이그레이션·사본·닫기에만. 테스트는 `openMemoryDatabase()`.
+  - `setting/settings.ts` 의 `Settings` 가 `bot_setting` 전체를 메모리에 두고 읽는다(Java `SettingService` 의 캐시와 같은 뜻). 이 저장소만 쓰기를 하므로, `bot_setting` 을 다른 곳에서 직접 고치지 말 것. 키별 접근자(대상 프로젝트·에이전트 모델 등)는 그 기능을 옮길 때 더한다.
+- **첫 기동**: `.env` 가 없으면 `boot/env-template.ts` 가 틀(`boot/env.template`)을 만든다(권한 600). 틀에 값이 채워진 키는 `ISSUE_ENABLED=false` 하나뿐이어야 한다 — 새 키는 주석이나 빈 값으로 넣는다. `boot/legacy-env.ts` 가 더 읽지 않는 키(`GITLAB_*`, `DB_*`·`SPRING_DATASOURCE_*`)를 이름만 모아 기동 로그로 알린다(설치 점검을 옮길 때 그 항목에도 연결한다).
 - **구조와 지킬 것**
   - `http/app.ts` 의 `createHandler` 가 접근 보호(`http/access-control.ts` 의 `checkAccess` — Java `AccessControlFilter` 와 같은 규칙)를 **라우터 앞**에 둔다. 경로 표기(`/api;x/…`·`/%61pi/…`)와 무관하게 모든 요청이 지나가게 하려는 것이니 Hono 미들웨어로 옮기지 말 것. 새 라우트에 Origin 확인을 따로 넣지 않고, Origin 없는 호출까지 막을 라우트만 `fromPage(req)` 를 쓴다.
   - 자식 프로세스를 띄우는 코드는 환경을 `platform/child-env.ts` 의 `cleanEnv()` 로 만든다(비밀 변수 제거, 새 비밀 설정 키는 `SECRET_KEYS` 에 추가). `test/child-env.test.ts` 가 Bun 의 spawn·셸(`$`)·`child_process`·Claude Agent SDK 를 쓰는 파일에 `cleanEnv` 가 있는지 확인한다 — 파일에 그 이름이 있는지만 보므로, 호출마다 환경을 넘겼는지는 리뷰에서 본다(Agent SDK 는 `env` 를 주지 않으면 `process.env` 를 통째로 넘긴다).
