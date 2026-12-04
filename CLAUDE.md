@@ -3,9 +3,9 @@
 **Dev Agent** 는 로컬에서 도는 에이전트 운용 플랫폼이다: GitHub 이슈 수정 에이전트 + 메신저 봇(선택, `MessengerPort` 어댑터) + 질의·루틴 + 작업 공간 + 플랫폼 관리를 한 프로그램에 담았다. 제품 이름은 Dev Agent 하나만 쓴다(실행 파일 이름 `dev-agent`).
 이 문서는 이 저장소에서 작업하는 Claude(및 사람)가 먼저 알아야 할 것만 적는다. 상세는 `README.md`, 사용자용 설치 안내는 `server/release/INSTALL.md`.
 
-- **스택**: TypeScript · Bun · Hono, DB 는 SQLite(홈 폴더의 파일 하나), 에이전트 엔진은 Claude Agent SDK. 목적은 설치형 제품의 품질이다: JDK·DB 서버 없이 실행 파일 하나로 설치, 빠른 기동. 아직 없는 것은 React 화면뿐이다(지금 화면은 정적 HTML — 계획과 작업 목록은 조직 프로젝트 「Dev Agent 스택 전환」(비공개)에 있다).
+- **스택**: TypeScript · Bun · Hono, DB 는 SQLite(홈 폴더의 파일 하나), 에이전트 엔진은 Claude Agent SDK. 목적은 설치형 제품의 품질이다: JDK·DB 서버 없이 실행 파일 하나로 설치, 빠른 기동. 화면은 React 로 옮기는 중이다 — 화면 앱(`web/`, React·Vite)이 상단바·탭 전환을 맡고, 아직 옮기지 않은 화면은 옛 정적 HTML(`server/static`)을 그 안의 틀로 띄운다(아래 화면 절). 계획과 작업 목록은 조직 프로젝트 「Dev Agent 스택 전환」(비공개)에 있다.
 - **LLM 호출**은 전부 Claude Agent SDK 로 이 PC 에 설치된 **Claude Code** 를 띄운다(구독 로그인이 기본 — 환경에 `ANTHROPIC_API_KEY` 가 있으면 그것으로도 돈다. 플랫폼 설정에는 API 키가 없다, `agent/claude/sdk-agent.ts`). 코딩은 저장소 worktree 에서 세션을 만들거나 이어 쓴다(`resume`).
-- **경로 표기**: 코드는 전부 `server/` 에 있다. 이 문서에서 `static/…` 은 `server/static/…`(화면), `test/…`·`scripts/…`·`release/…` 은 `server/` 아래, 그 밖의 `…/….ts` 는 `server/src/` 기준이다. 저장소 루트의 것은 `e2e/`·`.github/`·`docs/`·`.env.example`.
+- **경로 표기**: 백엔드는 `server/`, 화면 앱은 `web/` 에 있다. 이 문서에서 `static/…` 은 `server/static/…`(옛 화면), `test/…`·`scripts/…`·`release/…` 은 `server/` 아래, 그 밖의 `…/….ts` 는 `server/src/` 기준이다. `web/…` 은 화면 앱. 저장소 루트의 것은 `web/`·`e2e/`·`.github/`·`docs/`·`.env.example`.
 
 **포트-어댑터 구조**: 코어는 포트만 의존한다 — `messenger/port.ts`(`MessengerPort`: 자기 대화 받기·보내기·선택 버튼만 — 방 목록·다른 방 읽기·그룹 전송 없음. 알림 유형 켜고 끄기는 코어 `messenger/messenger-service.ts`), `agent/coding-agent.ts`(`CodingAgent`). 구현체는 메신저 없음(`NO_MESSENGER_PORT`, 기본)·`messenger/telegram/`(Telegram 봇 1:1 대화)·`agent/claude/`(Agent SDK) 에만 있고, **조립(`boot/services.ts`) 한 곳**이 `PLATFORM_MESSENGER` 값으로 고른다(코딩 에이전트 구현체는 하나뿐이라 `PLATFORM_CODING_AGENT` 는 읽지 않는다). **기능 코드(issue/research/workspace/maintain/command/http)에서 어댑터(`agent/claude/*`, 메신저 어댑터)를 직접 가져오지 말 것.** **메신저의 사용자·메시지 id 는 어댑터가 정하는 문자열**이다(Slack `ts`, Discord snowflake 등): 코어는 같은지만 비교한다. `receiveSelf` 는 자기 대화의 새 글을 시간순으로 돌려주고 글마다 `cursorAfter` 를 준다(코어는 커서를 해석하지 않고 `bot_setting.messenger_cursor.<provider>` 에 저장만 한다). 새 메신저/코딩 에이전트는 포트 구현 + 조립에서 고르기. 모든 포트는 `health()`(즉시 응답, 호출 없음, `platform/port-health.ts` 의 `PortHealth`·`CallStats`)를 구현해야 하고 코딩 에이전트 포트는 토큰 없는 `selfTest()` 도 — 플랫폼 탭 "연동" 카드(`http/platform-routes.ts`: `GET /api/platform`, `POST /api/platform/test?port=`)가 이를 보여 준다. 구현체 전환·자격증명은 화면에 두지 않는다(.env + 재시작).
 
@@ -19,12 +19,14 @@
 | 질의(리서치) | `research/`, `http/research-routes.ts`, `static/research.html` | 「리서치」 탭/`질문 batch: …`: 대상 프로젝트 읽기 전용 worktree 에서 소스를 훑어 마크다운 문서로 답(수정·빌드 없음). 후속 질문은 같은 세션을 이어 쓴다. 이슈 작업 줄과 분리된 단일 실행 줄 |
 | 루틴(예약 질의) | `routine/`, `http/routine-routes.ts` | 요일·시각마다 같은 질문을 질의에 접수(1분 틱). 리서치 탭 "예약" · 루틴 목록 |
 | 작업 공간 | `workspace/`, `http/workspace-routes.ts`, `static/workspace.html` | 「작업 공간」 탭(Alt+4): 사용자가 등록한 폴더를 작업 디렉터리로 한 Claude 세션과 대화하며 파일 수정·명령 실행(이슈·GitHub 없이 바로, 코드 저장소가 아니어도 됨). 메신저 `작업 …` |
-| 플랫폼 관리 | `maintain/`, `http/maintain-routes.ts`, `static/ui.js`(mt*) | 상단 렌치 버튼(Alt+M) 채팅 창: 이 저장소를 작업 디렉터리로 한 Claude 세션이 플랫폼 자체의 버그 확인·수정·시험·커밋·스킬 등록. 푸시·재시작은 창의 버튼 |
+| 플랫폼 관리 | `maintain/`, `http/maintain-routes.ts`, `web/src/ui/Maintain.tsx`·`static/ui.js`(mt*) | 상단 렌치 버튼(Alt+M) 채팅 창: 이 저장소를 작업 디렉터리로 한 Claude 세션이 플랫폼 자체의 버그 확인·수정·시험·커밋·스킬 등록. 푸시·재시작은 창의 버튼 |
 | 스킬·MCP·구성 묶음 | `skill/` `mcp/` `bundle/`, `http/skill-routes.ts`·`mcp-routes.ts`·`bundle-routes.ts`·`agent-settings-routes.ts` | 플랫폼 탭: 단계별 지침(스킬), 사용자 정의 MCP 서버, 에이전트 설정(모델·서브/팀 에이전트), 구성 내보내기·가져오기 |
-| 알림함 | `notify/`, `http/notification-routes.ts`, `static/ui.js` | 상단 종 버튼(Alt+N): 화면 토스트 기록(localStorage) + 플랫폼 알림(이슈·질의·작업 공간·플랫폼 관리·시스템, `notification` 테이블)을 합쳐 보여 준다. 메신저와 독립 |
+| 알림함 | `notify/`, `http/notification-routes.ts`, `web/src/lib/notices.ts`·`static/ui.js` | 상단 종 버튼(Alt+N): 화면 토스트 기록(localStorage) + 플랫폼 알림(이슈·질의·작업 공간·플랫폼 관리·시스템, `notification` 테이블)을 합쳐 보여 준다. 메신저와 독립 |
 | 사용량·연동 카드 | `usage/`, `platform/port-health.ts`, `http/usage-routes.ts`·`platform-routes.ts` | 토큰 사용량 기록·구독 사용률(상단바 배터리)·한도 상태, 포트별 연동 상태 |
 | 기동·운영 | `main.ts` `boot/` `ops/` `importer/`, `http/system-routes.ts`·`doctor-routes.ts` | `.env` 틀·DB 열기·조립, 설치 점검·재시작·종료, 옛 판 데이터 이전(`--import`) |
 | 공통 | `http/` `platform/` `config/` `db/` `setting/` | 접근 보호·라우트, OS·자식 프로세스, 설정 읽기, SQLite, `bot_setting` |
+| 화면 앱 | `web/`, `api/`(서버와 함께 쓰는 응답 타입·화면 목록), `http/screens.ts` | React·Vite. 상단바·알림함·토스트·테마·플랫폼 관리 창·탭 셸, React 로 옮긴 화면(메신저). 옮기지 않은 화면은 옛 문서를 틀로 띄운다 |
+| 메신저 화면 | `web/src/screens/Messenger.tsx`, `http/messenger-routes.ts` | 「메신저」 탭(Alt+5): 연결 상태, 알림 유형 켜기/끄기, 명령 안내 |
 
 ## Git 작업 규칙 (이 저장소)
 
@@ -108,14 +110,17 @@
 
 ### PR 전 확인
 
-- `server/` 에서 `bun test`·`bun run typecheck`·`bun run build` 통과, `dist/dev-agent --check` 가 상태를 찍고 끝나는지 본다. 환경 탓에 실패하는 테스트가 있으면 무엇인지, `main` 에서도 실패하는지 PR 본문에 적는다. PR 을 올리면 GitHub Actions(`server.yml`)가 같은 것을 Linux·macOS·Windows 에서 돌린다.
-- 바꾼 화면 스크립트는 `node --check` 통과.
+- `web/` 에서 `bun test`·`bun run typecheck`·`bun run build` 통과(빌드 결과가 `server/static/app` 에 놓인다 — 서버 빌드·e2e 가 쓴다).
+- `server/` 에서 `bun test`·`bun run typecheck`·`bun run build` 통과, `dist/dev-agent --check` 가 상태를 찍고 끝나는지 본다. 환경 탓에 실패하는 테스트가 있으면 무엇인지, `main` 에서도 실패하는지 PR 본문에 적는다. PR 을 올리면 GitHub Actions(`server.yml`)가 같은 것을 Linux·macOS·Windows 에서 돌린다(화면 앱은 Linux 에서 따로 — `web` 작업).
+- 바꾼 옛 화면 스크립트(`server/static/*.js`)는 `node --check` 통과.
 - 화면·API 를 바꿨으면 e2e 를 돌린다(PR 을 올리면 GitHub Actions `e2e.yml` 이 Linux 에서 같은 것을 돈다).
+  - 화면 앱을 먼저 빌드한다(`web/` 에서 `bun run build` — 없으면 `start-app.sh` 가 멈춘다).
   - QA 인스턴스(포트 8778)는 `server/` 를 Bun 으로 띄운 것(`QA_BIN=<빌드한 실행 파일>` 이면 그것)이다. 띄울 때마다 DB(`dev-agent.db`)와 행 번호로 이름 붙는 폴더를 지운다. 셸의 앱 설정 키(토큰·메신저·감시자·로그인 파일 …)는 모두 지우고, GitHub 는 닿지 않는 로컬 주소로 둔다(실제 GitHub 호출 금지).
   - 두 묶음을 따로 돌린다 — core·T-034 는 빈 DB·이슈 연동 끔(빈 상태 안내·「대상 0개」), T-033·T-041 은 `QA_SEED=1`(이슈 세션 시드 `e2e/seed/issue-sessions.ts` + 이슈 연동 켬, 토큰 없음).
     - `bash e2e/scripts/run-group.sh <QA 홈> 0 test-results-empty core tasks/T-034`
     - `bash e2e/scripts/run-group.sh <QA 홈> 1 test-results-seeded tasks/T-033 tasks/T-041`
     - `run-group.sh` 는 띄우기(`start-app.sh`) → 기다리기 → `npx playwright test` → 끄기(`stop-app.sh`)를 한 번에 한다. 8778 을 이미 쓰고 있으면 띄우지 않고 멈추고(남은 인스턴스를 시험하지 않게), 어떻게 끝나든 띄운 앱을 내린다. 앱 로그는 `<QA 홈>/app.log`, 보고서는 `e2e/<출력 폴더>/report.json`.
+  - 시험은 화면을 `e2e/support/screen.ts` 의 `openScreen(page, '/agent')` 로 열고 돌려받은 Frame 에서 확인한다 — 옛 화면은 화면 앱 안의 틀이라 `page.locator` 로는 보이지 않는다(옛 문서를 바로 열어도 화면 앱으로 옮겨진다). 요청 가로채기(`page.route`)·대화상자·키보드는 page 그대로. 화면을 React 로 옮기면 그 주소를 `REACT_SCREENS` 에 더한다.
   - **QA 홈을 `e2e/test-results` 안에 두지 않는다**(기본 `e2e/.qa-home`): Playwright 가 시작할 때 그 폴더를 비우면서 실행 중인 QA 의 DB 까지 지운다. CI 는 `/tmp` 아래에 둔다 — 실행기의 임시 폴더 경로에는 계정 이름(runner)이 있어 「계정 이름이 화면에 없다」 시험이 실패한다.
 - 위 「문서는 코드와 같은 PR 에서」를 지켰는지 본다.
 
@@ -148,7 +153,7 @@
 
 ### 실행
 
-- `server/` 에서 `bun install` 뒤 `bun run dev`(포트는 `ADMIN_PORT`, 기본 8777 — 127.0.0.1 에만 붙는다, `http/listen.ts`). 홈은 실행한 현재 디렉터리다(`bun run dev` 면 `server/` — 거기에 `.env` 와 `dev-agent.db` 가 생긴다, 둘 다 git 제외). 화면은 `server/static` 을 내준다(`DEV_AGENT_STATIC_DIR` 로 바꿀 수 있다). 빌드한 실행 파일에는 화면 파일이 들어 있다(화면 폴더가 없으면 넣은 화면을 내준다 — 아래 릴리스 항목).
+- `server/` 에서 `bun install` 뒤 `bun run dev`(포트는 `ADMIN_PORT`, 기본 8777 — 127.0.0.1 에만 붙는다, `http/listen.ts`). 홈은 실행한 현재 디렉터리다(`bun run dev` 면 `server/` — 거기에 `.env` 와 `dev-agent.db` 가 생긴다, 둘 다 git 제외). 화면은 `server/static` 을 내준다(`DEV_AGENT_STATIC_DIR` 로 바꿀 수 있다) — **화면 앱을 먼저 빌드한다**: `web/` 에서 `bun install` 뒤 `bun run build`(결과 `server/static/app`, git 제외. 없으면 화면 주소가 빌드 안내 503 을 낸다). 빌드한 실행 파일에는 화면 파일이 들어 있다(화면 폴더가 없으면 넣은 화면을 내준다 — 아래 릴리스 항목).
 - Bun 버전은 `server/.bun-version` 한 곳에서 정하고(CI 가 이 파일을 읽는다) `@types/bun` 도 같은 번호로 고정한다.
 - 실행 방식은 둘이다: 서버는 systemd 유닛(`release/dev-agent.service`, `DEV_AGENT_RUN_MODE=systemd`), 개발 PC 는 `bun run dev` 또는 실행 파일을 직접 띄운 것(감시자 없음 — 화면의 「재시작」은 거부된다). 고친 코드는 다시 띄워야 반영된다(화면 파일은 예외 — 아래 화면 절).
 - 설정은 `.env`(비밀값, git 제외) + 코드의 기본값(`config/`). 예시는 저장소 루트의 `.env.example`. **토큰/비밀번호는 절대 커밋하지 않는다.**
@@ -156,7 +161,7 @@
 
 ### 확인
 
-- `bun test`(Vitest 가 아니다 — `bun:sqlite` 같은 Bun 내장 모듈을 쓰기 때문. 오래 걸리는 테스트까지 돌리려면 `SLOW_TESTS=1 bun test`), `bun run typecheck`, `bun run build`, `dist/dev-agent --check`(임시 홈에서 첫 기동 — 설정 틀·DB 만들기 — 을 하고 빈 포트로 띄워 상태 API 와 첫 화면(`/` → 홈, HTML)을 스스로 불러 본 뒤 끝낸다. 실행한 폴더에는 아무것도 남기지 않는다).
+- `bun test`(Vitest 가 아니다 — `bun:sqlite` 같은 Bun 내장 모듈을 쓰기 때문. 오래 걸리는 테스트까지 돌리려면 `SLOW_TESTS=1 bun test`), `bun run typecheck`, `bun run build`, `dist/dev-agent --check`(임시 홈에서 첫 기동 — 설정 틀·DB 만들기 — 을 하고 빈 포트로 띄워 상태 API 와 첫 화면(`/` → `/home`, 화면 앱의 첫 문서)을 스스로 불러 본 뒤 끝낸다. 실행한 폴더에는 아무것도 남기지 않는다).
 - 실제 Claude Code(haiku)로 도는 확인 — 토큰을 쓰므로 CI 에는 없다. 로그인된 Claude Code 필요:
   - 에이전트 엔진이나 SDK 버전을 고쳤으면 `bun run engine:smoke [시험 이름…]`(임시 저장소에서 haiku 를 돌린다).
   - 이슈 에이전트의 흐름(상태 기계·git·화면 API·기동 조립)을 고쳤으면 `bun run issue:smoke`, 질의 흐름이면 `bun run research:smoke`, 작업 공간 흐름이면 `bun run workspace:smoke`, 플랫폼 관리·스킬 주입이면 `bun run maintain:smoke`(각각 아래 기능 항목).
@@ -226,8 +231,8 @@
 
 ### 릴리스 (`scripts/build.ts`·`scripts/notices.ts`, `release/`, `.github/workflows/release.yml`)
 
-- 빌드(`bun run build [--target=<Bun 대상>] [--outfile=…]`)는 `Bun.build({compile})` 를 같은 프로세스에서 부른다(Bun 을 자식으로 띄우지 않는다, 자동 `.env`·bunfig 읽기 끔). **화면 파일을 실행 파일에 넣는다**: 화면 폴더(`server/static`, `scripts/build.ts` 의 `STATIC_SOURCE`)의 파일마다 `import … with { type: 'file' }` 를 쓴 모듈(`.build/static-assets.ts`, git 제외)과 그것을 `registerEmbeddedStatic` 으로 등록한 뒤 `main.ts` 를 동적으로 불러오는 진입점(`.build/entry.ts`)을 만들어 컴파일한다. 파일을 진입점으로 그냥 넘기면 Bun 이 HTML·JS 를 묶어 내용이 바뀐다(실측). 화면을 내주는 순서(`http/app.ts`): 화면 폴더(소스 실행·`DEV_AGENT_STATIC_DIR`) → 넣은 화면(`http/embedded-static.ts` — 목록에 있는 이름만, ETag 는 내용 해시).
-- 빌드는 실행 파일 옆에 `THIRD_PARTY_NOTICES.md` 를 쓴다: **빌드 메타 정보의 입력에서 실제로 묶은 패키지만**(지금 hono·drizzle-orm·claude-agent-sdk — 설치만 된 선택 의존성은 넣지 않는다) + 화면에 넣은 외부 파일(`vendor/*` 의 LICENSE·VERSION.md) + Bun 런타임(구성 요소 라이선스와 LGPL 소스 주소). 새 의존성을 묶으면 저절로 들어간다.
+- 빌드(`bun run build [--target=<Bun 대상>] [--outfile=…]`)는 `Bun.build({compile})` 를 같은 프로세스에서 부른다(Bun 을 자식으로 띄우지 않는다, 자동 `.env`·bunfig 읽기 끔). **화면 파일을 실행 파일에 넣는다**: 화면 폴더(`server/static`, `scripts/build.ts` 의 `STATIC_SOURCE`)의 파일마다 `import … with { type: 'file' }` 를 쓴 모듈(`.build/static-assets.ts`, git 제외)과 그것을 `registerEmbeddedStatic` 으로 등록한 뒤 `main.ts` 를 동적으로 불러오는 진입점(`.build/entry.ts`)을 만들어 컴파일한다. 파일을 진입점으로 그냥 넘기면 Bun 이 HTML·JS 를 묶어 내용이 바뀐다(실측). 화면을 내주는 순서(`http/app.ts`): 화면 폴더(소스 실행·`DEV_AGENT_STATIC_DIR`) → 넣은 화면(`http/embedded-static.ts` — 목록에 있는 이름만, ETag 는 내용 해시). **화면 앱 빌드(`app/index.html`)가 없으면 실행 파일을 만들지 않는다**(`embeddedFiles`), 빌드 부산물 `app/.vite/` 는 넣지 않는다.
+- 빌드는 실행 파일 옆에 `THIRD_PARTY_NOTICES.md` 를 쓴다: **빌드 메타 정보의 입력에서 실제로 묶은 패키지만**(지금 hono·drizzle-orm·claude-agent-sdk — 설치만 된 선택 의존성은 넣지 않는다) + 화면 앱이 묶은 패키지(React 등 — 화면 빌드가 남긴 `app/.vite/license.json`, `webNotices`) + 화면에 넣은 외부 파일(`vendor/*` 의 LICENSE·VERSION.md) + Bun 런타임(구성 요소 라이선스와 LGPL 소스 주소). 새 의존성을 묶으면 저절로 들어간다.
 - 대상: Linux x64(`bun-linux-x64-baseline` — AVX2 없는 CPU 도)·arm64, macOS arm64·x64, Windows x64(baseline). 다섯 다 이 PC 에서 교차 빌드되고, macOS 것은 ad-hoc 서명이 붙는다(실측). 릴리스 파일 이름은 버전을 붙이지 않는다(`dev-agent-linux-x64` 등 — `releases/latest/download/…` 주소가 바뀌지 않게).
 - **릴리스 워크플로**(`release.yml`): `v3.*` 태그(v2.* 는 옛 판)에 다섯 실행기(ubuntu-latest·ubuntu-24.04-arm·macos-latest·macos-15-intel·windows-latest)가 각자 시험·빌드·`--check` 를 하고, Linux x64 는 `release/check-systemd.sh` 로 유닛을 실제로 띄워 화면·재시작(코드 10 → 다시 뜸)·종료(0 → 안 뜸)를 본다. 태그가 `server/package.json` 버전과 같아야 하고, 릴리스가 없으면 **초안**으로 만들어 올린다(노트는 사람이 PR 의 요약·변경·주의를 옮겨 적고 공개한다). 실행 파일 다섯·`SHA256SUMS.txt`·`INSTALL.md`·`dev-agent.service`·`THIRD_PARTY_NOTICES.md`·`LICENSE.txt`·`NOTICE.txt`(이 제품은 Apache-2.0 — 배포할 때 함께 준다)를 올린다. 릴리스 파일을 바꾸는 PR 과 손으로 돌릴 때(`workflow_dispatch`)는 빌드·확인까지만.
 - 설치 안내 `release/INSTALL.md`(사용자용 — 받기·SHA256·Claude Code 로그인·실행·macOS 격리 표시/Windows PC 보호·설정·옛 판에서 옮기기·systemd·새 버전으로 바꾸기). 서명·공증은 하지 않았다(macOS 는 `xattr -d com.apple.quarantine`, Windows 는 「추가 정보 → 실행」을 안내). macOS·Windows 의 서비스 등록 파일은 아직 없다.
@@ -390,16 +395,24 @@
 - **한도 판정에는 구독 사용률을 쓰지 않는다**: 추가 사용량으로 계속 쓰는 중에도 5시간 창은 100% 가 되고, `isLimited()` 는 여러 모듈이 동기로 부르는데 구독 사용률은 네트워크 호출이다.
 - 토큰은 메모리에서만 쓴다: 구독 API 의 넘겨주는 응답(3xx)은 따라가지 않고(`redirect: 'manual'`), 오류 글은 고정 문구·오류 이름만, 인증 파일 경로도 싣지 않는다. 토큰은 절대 로그·응답에 싣지 않는다.
 
-## 화면 (`server/static`)
+## 화면 (`web/` 화면 앱 + `server/static` 옛 화면)
 
-- **탭**: `http://localhost:8777/` → 홈 `/home.html`(Alt+1, 전체 현황) · 에이전트 `/agent.html`(Alt+2) · 질의 `/research.html`(Alt+3, 탭 이름 「리서치」) · 작업 공간 `/workspace.html`(Alt+4) · 메신저 `/messenger.html`(Alt+5, 알림 유형 켜기/끄기) · 플랫폼 `/platform.html`(Alt+6, 시스템·연동·에이전트 설정·스킬·MCP). 상단바의 알림함(Alt+N)·플랫폼 관리(Alt+M)·테마(Alt+T). 예전 `/index.html`·`/admin.html` 은 메신저로 넘긴다(`http/app.ts`). 탭을 더하면 `ui.js` 의 nav·단축키 맵·`TABS`·`PAGE_NAMES` 네 곳을 고친다.
-- 공통 디자인 시스템 `ui.css`·`ui.js` 를 쓰고, 고친 스크립트는 `node --check` 로 문법을 확인한다. 홈·메신저·플랫폼은 `admin.js`·`admin.css` 를 함께 쓰고 각 HTML 이 필요한 `load*()` 만 부른다 — **admin.js 최상위에서 요소에 이벤트를 걸 때는 `on(id, ev, fn)`**(요소가 없는 화면에서 예외가 나면 그 화면 전체가 멈춘다).
-- 화면 파일만 고쳤으면 다시 띄우지 않아도 된다 — 소스 실행은 요청마다 폴더의 파일을 읽는다(`http/static.ts`, `no-cache` + ETag). 화면 확인은 헤드리스 Playwright 스크립트로 할 수 있다(실측).
-- **탭 전환 셸**(`ui.js` 의 "탭 전환(셸)" 설명): 여섯 화면은 별도 문서지만 탭 이동 때 새로 읽지 않는다 — 처음 연 화면이 바탕 문서, 나머지는 화면 전체를 덮는 `iframe.tabframe` 으로 한 번 띄운 뒤 보이기/숨기기만. 그래서 ① 화면 코드에서 탭 사이 이동은 `<a href="/x.html#…">`(자동 가로챔) 또는 `UI.nav(url)` 로 — `location.href` 로 옮기면 iframe 안에서만 이동한다. ② 주기 작업은 `UI.every(fn, ms)`(탭이 가려지면 쉬고, 다시 보이면 즉시 1회) 또는 `UI.asleep()` 확인(`document.hidden` 만 보면 안 됨). ③ 전체 새로고침은 `window.top.location.reload()`. ④ 한 창에 같은 `ui.js` 가 문서마다 따로 돈다(상단바도 문서마다 하나 — 테마는 `storage` 이벤트로 맞춘다).
+- **화면 앱**(`web/`, React 19 · Vite 8, Bun 으로 설치·빌드·시험): 한 창의 바탕 문서다. 상단바(탭·상태 칩·버전·사용량 배터리·알림함·플랫폼 관리 창·테마)·토스트·탭 전환·단축키를 맡고, React 로 옮긴 화면을 그린다(지금은 메신저). 모양은 옛 화면과 같은 `ui.css`·`admin.css` 를 그대로 묶어 쓴다(id·클래스도 옛 상단바와 같다 — e2e 가 둘을 같은 선택자로 본다). 빌드 결과는 `server/static/app`(주소 `/app/…`, git 제외).
+  - 개발: `web/` 에서 `bun run dev`(http://127.0.0.1:5173/home) — 화면 주소는 이 앱, 그 밖(API·옛 화면 문서·`ui.css`)은 실행 중인 서버(`DEV_AGENT_URL`, 기본 8777)로 넘긴다. POST 를 보내려면 서버 `.env` 에 `ACCESS_ALLOWED_ORIGINS=http://127.0.0.1:5173`(다른 출처 막기는 그대로 걸린다).
+  - 확인: `bun test`(순수 함수 — 주소 풀기·알림함 합치기·배터리·상태 칩·작은 마크다운의 이스케이프), `bun run typecheck`, `bun run build`. 화면 동작은 e2e 가 본다.
+  - **서버와 함께 쓰는 것은 `server/src/api/`** 한 곳: 화면이 부르는 API 의 응답 타입(서버 라우트가 `satisfies` 로 따른다 — 응답을 바꾸면 화면 타입 검사가 깨진다)과 화면 목록(`screens.ts`). 이 폴더는 같은 폴더 밖을 가져오지 않는다(화면 빌드가 그대로 묶는다 — `test/api-contract.test.ts`). 화면은 `@api/…` 로 가져온다. API 호출은 `web/src/lib/api.ts` 의 `api` 한 곳.
+  - 주기 갱신은 `useEvery(fn, ms)`(`web/src/lib/awake.tsx` — 처음 한 번, 가려진 브라우저 탭·가려진 화면에서는 쉬고 깨어나면 밀린 것을 한 번). 저장 키는 옛 화면과 같다(`web/src/lib/storage.ts` 의 `KEYS` — 테마 `mb-theme`, 알림함 `da-notices` …) — 한 창 안의 옛 문서와 `storage` 이벤트로 맞춘다.
+- **화면 주소**: `http://127.0.0.1:8777/` → `/home`(Alt+1, 전체 현황) · `/agent`(Alt+2) · `/research`(Alt+3, 탭 이름 「리서치」) · `/workspace`(Alt+4) · `/messenger`(Alt+5) · `/platform`(Alt+6, 시스템·연동·에이전트 설정·스킬·MCP). 상단바의 알림함(Alt+N)·플랫폼 관리(Alt+M)·테마(Alt+T). 서버(`http/screens.ts`)는 화면 주소에 화면 앱의 첫 문서를 내고, React 로 옮긴 화면의 옛 주소(`/messenger.html`)·`/index.html`·`/admin.html` 은 새 주소로 넘긴다. 옛 화면 문서(`/agent.html#…`)는 그대로 낸다.
+- **탭 셸**(`web/src/shell/shell.ts`·`Shell.tsx`): 옮기지 않은 화면은 옛 문서를 화면 전체를 덮는 `iframe.tabframe`(title = `/agent.html`)으로 한 번 띄운 뒤 보이기/숨기기만 한다(`data-on`, 가려진 틀에는 `UI._active(false)`). 읽는 중인 틀은 1.5초까지 기다렸다 보인다, 탭 링크에 마우스를 올리면 미리 띄운다, 주소는 보이는 탭을 따른다(`/agent#…`, 뒤로 가기·새로고침). 알림 링크·옛 코드의 `/agent.html#…` 는 같은 화면으로 푼다(`routes.ts` 의 `targetOf`).
+  - 옛 문서(`static/ui.js`)는 틀 안에서만 돈다: 바탕 문서의 `window.top.UI`(`spa: true` — `go`·`_sync`·`_warm`)에 이동·주소 `#`·미리 띄우기를 알리고, 자기 상단바를 그대로 그린다. **틀 밖에서 바로 열면(즐겨찾기·새 탭) 화면 앱의 같은 화면으로 옮긴다** — 예외는 작업 공간의 별도 창(`#…&pop=1`). 화면 앱이 다른 화면 앱의 틀 안에서 열리면 바깥 셸에 그 탭을 열게 하고 그리지 않는다(`main.tsx`).
+  - **화면을 React 로 옮길 때**: `server/src/api/screens.ts` 에서 그 화면의 `legacy` 를 false 로, `web/src/shell/react-screens.tsx` 의 `REACT_SCREENS`·`SUBTITLES` 에 더하고, 옛 HTML 과 그 전용 스크립트를 지우고, `e2e/support/screen.ts` 의 `REACT_SCREENS` 에 더한다. 화면 내용의 CSS 는 화면 뿌리 클래스(`.scr-<id>`) 아래로 둔다(같은 문서에 여러 화면이 함께 있다).
+- **옛 화면**(`server/static`): 공통 디자인 시스템 `ui.css`·`ui.js` 를 쓰고, 고친 스크립트는 `node --check` 로 문법을 확인한다. 홈·플랫폼은 `admin.js`·`admin.css` 를 함께 쓰고 각 HTML 이 필요한 `load*()` 만 부른다 — **admin.js 최상위에서 요소에 이벤트를 걸 때는 `on(id, ev, fn)`**(요소가 없는 화면에서 예외가 나면 그 화면 전체가 멈춘다).
+- 화면 파일만 고쳤으면 다시 띄우지 않아도 된다 — 소스 실행은 요청마다 폴더의 파일을 읽는다(`http/static.ts`, `no-cache` + ETag. 화면 앱은 다시 빌드). 화면 확인은 헤드리스 Playwright 스크립트로 할 수 있다(실측).
+- **옛 화면 코드의 규칙**(틀 안에서 돌기 때문): ① 탭 사이 이동은 `<a href="/x.html#…">`(자동 가로챔) 또는 `UI.nav(url)` 로 — `location.href` 로 옮기면 틀 안에서만 이동한다. ② 주기 작업은 `UI.every(fn, ms)`(탭이 가려지면 쉬고, 다시 보이면 즉시 1회) 또는 `UI.asleep()` 확인(`document.hidden` 만 보면 안 됨). ③ 전체 새로고침은 `window.top.location.reload()`. ④ 한 창에 같은 `ui.js` 가 문서마다 따로 돈다(상단바도 문서마다 하나 — 테마는 `storage` 이벤트로 맞춘다).
 - 다시 그리기: 주기 갱신으로 그리는 목록·문서는 `UI.set(el, html)`(내용이 같으면 건너뜀), 마크다운은 `UI.memo(md)`. 세션·스레드 전환은 `UI.swapOut/swapIn`.
 - 사이드바 폭 조절: `UI.splitter(key, 기본폭)` 이 `.body` 에 손잡이를 넣고 `--side-w` 를 바꾼다(localStorage `da-side-<key>`, 더블클릭 = 기본). 손잡이 위치(`ui.css .splitter`)는 `.body` 의 padding 22px·gap 18px 을 전제로 하니 그 값을 바꾸면 같이 고친다. 리서치 탭의 접기 상태는 `research.fold.*`.
-- **알림함**(`ui.js` 의 "알림함" 블록): 서버는 읽음 상태를 모른다 — 화면이 1분마다 `/api/notifications` 를 부르고, 읽음·비우기 시각은 브라우저 localStorage `da-notices`(`seen`/`cleared`/토스트 `items`)가 기억한다. `UI.toast()` 는 자동으로 기록되므로 화면 코드는 할 일이 없다. **알림함 안의 링크는 `noticePanel` 클릭 처리에서 직접 `nav()`** 한다(전파를 막아 문서의 링크 가로채기가 못 본다 — 안 하면 바탕 문서가 통째로 새로 읽힌다).
-- **플랫폼 관리 창**(`ui.js` 의 "플랫폼 관리" 블록, 모든 탭 공통, `dialog.maint`): **SSE 를 쓰지 않고** 창이 열린 동안만 폴링한다(진행 중 2초, 저장소 상태 10초) — 탭 문서마다 연결을 열면 호스트당 6개 제한에 닿는다. 창(dialog)이 떠 있으면 토스트가 가려지므로 안내는 `mtNote`(창 안 한 줄). 알림함 항목의 link `#maintain` 은 창을 여는 신호. 답변 마크다운은 `mtMd`(= `UI.mdLite`).
+- **알림함**(화면 앱 `web/src/lib/notices.ts`·`ui/TopBar.tsx`, 옛 화면 `ui.js` 의 "알림함" 블록 — 같은 저장 키): 서버는 읽음 상태를 모른다 — 화면이 1분마다 `/api/notifications` 를 부르고, 읽음·비우기 시각은 브라우저 localStorage `da-notices`(`seen`/`cleared`/토스트 `items`)가 기억한다. `UI.toast()`(화면 앱은 `ui/toast.tsx` 의 `toast()`)는 자동으로 기록되므로 화면 코드는 할 일이 없다. **알림함 안의 링크는 패널 클릭 처리에서 직접 탭 이동**한다(전파를 막아 문서의 링크 가로채기가 못 본다 — 안 하면 바탕 문서가 통째로 새로 읽힌다).
+- **플랫폼 관리 창**(화면 앱 `web/src/ui/Maintain.tsx`, 옛 화면 `ui.js` 의 "플랫폼 관리" 블록 — 같은 `dialog.maint`): **SSE 를 쓰지 않고** 창이 열린 동안만 폴링한다(진행 중 2초, 저장소 상태 10초) — 탭 문서마다 연결을 열면 호스트당 6개 제한에 닿는다. 창(dialog)이 떠 있으면 토스트가 가려지므로 안내는 창 안 한 줄(`.mnote`). 알림함 항목의 link `#maintain` 은 창을 여는 신호. 답변 마크다운은 `web/src/lib/md-lite.ts`(옛 화면 `mtMd` = `UI.mdLite` 와 같은 규칙 — 모든 글을 먼저 이스케이프). 「재시작 적용」 뒤 다시 열린 화면 앱이 창을 다시 연다(sessionStorage `da-maint-reopen`).
 - **에이전트 화면의 문서·Diff**(`agent.html` 의 `md()`·`loadDiff()`): 서버가 주는 글(설계안·변경 요약·검증 보고·git diff)은 그대로 두고 **화면에서만** 구조를 입힌다 — 절(`#`·`##`)마다 카드(`.msec`, 「확인 필요」·「위험」·「수정 요청」은 강조), 들여쓴 목록은 중첩, `[OK]/[SKIP]/[FAIL]`·`PASS/FAIL`·첫 줄 `✅/❌` 는 배지, 「커밋 메시지」 절은 줄바꿈 그대로, 검증 보고의 리뷰어 절은 「독립 리뷰」 카드 안 소제목(`vmdc`). Diff 는 파일별 `<details>` 이고 **줄은 펼칠 때 그린다**(`dfFill`, 전체 400줄 이하면 처음부터 펼침) — 71개 파일·2,485줄 diff 가 처음엔 파일 목록만 DOM 에 있다. 프롬프트의 출력 틀(절 제목)을 바꾸면 이 강조 규칙도 본다. 새 클래스 이름은 `ui.css` 와 겹치지 않게(`.sec` 는 이미 사이드바 제목용 — 겹쳐서 카드가 가로로 깨진 적 있음). 리서치(`research.html`)·플랫폼 관리(`ui.js mtMd`)·작업 공간(`mdDoc`)의 마크다운 변환기는 별개다.
 - **Diff 문법 강조**: highlight.js 11.12.0 공식 배포본을 `static/vendor/highlight/` 에 고정(LICENSE·VERSION.md, `agent.html` 만 로드), 확장자로 언어를 정하고 hunk 마다 수정 전/후 쪽을 이어 칠한 뒤 줄로 나눈다(`dfFill` → `hlPrepare`). 결과에 `hljs-`·`language-` span 외 태그·짝 불일치가 보이면 그 파일은 평문, 2,000줄·200,000자 초과도 평문, 색은 CSS 변수 `--hl-*`(Dark+/Light+ — 테마 전환에 다시 그리지 않는다).
 - **에이전트 화면 보기 설정**(`agent.html` 의 `setFz`·`setFocus`·`dfTree`): 글자 크기는 `#main` 의 `--pz` 로 `.pane` 전체를 `zoom` 한다 — 그래서 **pane 안에서 `vh` 로 높이를 잡을 때는 `/ var(--pz, 1)` 로 나눈다**(안 나누면 크게 볼 때 화면을 넘는다). 집중 보기는 `body.focus`(Alt+W)로 사이드바·스테퍼·통계를 CSS 로만 숨긴다(확인 대기 `.act.wait` 는 남김). 둘 다 localStorage(`agent.fz`·`agent.focus`). Diff 파일 트리는 파일 4개 이상일 때만, 변경된 파일만 — 저장소 전체 탐색기는 작업 공간 탭의 파일 패널 소관이다.

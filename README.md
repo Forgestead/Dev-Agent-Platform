@@ -24,18 +24,18 @@
 
 ## 화면
 
-`http://localhost:8777/` 로 들어갑니다. 여섯 탭이 같은 디자인 시스템(`ui.css`/`ui.js`)을 쓰며 Alt+1~6 과 테마(Alt+T)로 오갑니다. 상단바 오른쪽 렌치 버튼(Alt+M)은 플랫폼 자체를 고치는 **플랫폼 관리** 채팅 창입니다(아래 「플랫폼 관리」). 아래 그림은 가상의 프로젝트(`acme/shop/…`) 데이터로 찍은 것이고, 메신저 칸의 `slack` 은 어댑터를 붙였을 때의 예시입니다(이 저장소에 든 어댑터는 메신저 없음과 Telegram 입니다).
+`http://localhost:8777/` 로 들어갑니다. 여섯 탭이 같은 디자인 시스템(`ui.css`)을 쓰며 Alt+1~6 과 테마(Alt+T)로 오갑니다. 화면은 React 로 옮기는 중입니다 — 상단바·탭 전환과 메신저 탭은 새 화면 앱(`web/`)이고, 나머지 탭은 옛 화면을 그 안에 띄웁니다(겉모양·주소·단축키는 같습니다). 상단바 오른쪽 렌치 버튼(Alt+M)은 플랫폼 자체를 고치는 **플랫폼 관리** 채팅 창입니다(아래 「플랫폼 관리」). 아래 그림은 가상의 프로젝트(`acme/shop/…`) 데이터로 찍은 것이고, 메신저 칸의 `slack` 은 어댑터를 붙였을 때의 예시입니다(이 저장소에 든 어댑터는 메신저 없음과 Telegram 입니다).
 
 | 탭 | 주소 | 내용 |
 |---|---|---|
-| 홈 (Alt+1) | `/home.html` | 전체 현황: 진행 중·확인 대기 이슈, 리서치, 연동 상태, Claude 사용량, 주의 알림 |
-| 에이전트 (Alt+2) | `/agent.html` | 이슈 세션 대시보드(스테퍼·활동 로그·설계안·검증·diff) |
-| 리서치 (Alt+3) | `/research.html` | 소스 조사 리서치(프로젝트·브랜치 선택, 2차 검증, 이슈 초안), **루틴(예약 리서치)** |
-| 작업 공간 (Alt+4) | `/workspace.html` | 등록한 폴더에서 Claude 세션과 대화하며 파일 수정·명령 실행(이슈 없이 바로), 작업 공간별 대화 목록, 파일 패널(폴더 트리·마크다운 미리보기·변경분) |
-| 메신저 (Alt+5) | `/messenger.html` | 메신저 알림 유형별 켜기/끄기 |
-| 플랫폼 (Alt+6) | `/platform.html` | **시스템(설치 점검·재시작·구성 묶음)**, 연동 상태·테스트, 에이전트 모델·대상 프로젝트, 스킬, MCP 서버 |
+| 홈 (Alt+1) | `/home` | 전체 현황: 진행 중·확인 대기 이슈, 리서치, 연동 상태, Claude 사용량, 주의 알림 |
+| 에이전트 (Alt+2) | `/agent` | 이슈 세션 대시보드(스테퍼·활동 로그·설계안·검증·diff) |
+| 리서치 (Alt+3) | `/research` | 소스 조사 리서치(프로젝트·브랜치 선택, 2차 검증, 이슈 초안), **루틴(예약 리서치)** |
+| 작업 공간 (Alt+4) | `/workspace` | 등록한 폴더에서 Claude 세션과 대화하며 파일 수정·명령 실행(이슈 없이 바로), 작업 공간별 대화 목록, 파일 패널(폴더 트리·마크다운 미리보기·변경분) |
+| 메신저 (Alt+5) | `/messenger` | 메신저 연결 상태, 알림 유형별 켜기/끄기, 명령 안내 |
+| 플랫폼 (Alt+6) | `/platform` | **시스템(설치 점검·재시작·구성 묶음)**, 연동 상태·테스트, 에이전트 모델·대상 프로젝트, 스킬, MCP 서버 |
 
-탭을 옮길 때 화면을 새로 읽지 않습니다 — 한 번 연 탭은 뒤에 그대로 두고 보이기만 바꾸므로 선택한 세션·스레드와 실시간 로그가 유지되고, 가려진 탭은 주기 조회를 쉽니다. 에이전트·리서치 탭은 왼쪽 목록과 본문 사이를 끌어 폭을 조절할 수 있고(더블클릭 = 기본 폭), 선택 상자는 항목이 많으면 검색칸이 붙습니다.
+예전 주소(`/agent.html#…` 같은 즐겨찾기·알림 링크)도 같은 화면으로 열립니다. 탭을 옮길 때 화면을 새로 읽지 않습니다 — 한 번 연 탭은 뒤에 그대로 두고 보이기만 바꾸므로 선택한 세션·스레드와 실시간 로그가 유지되고, 가려진 탭은 주기 조회를 쉽니다. 에이전트·리서치 탭은 왼쪽 목록과 본문 사이를 끌어 폭을 조절할 수 있고(더블클릭 = 기본 폭), 선택 상자는 항목이 많으면 검색칸이 붙습니다.
 
 상단바 오른쪽 배터리 옆의 `v3.0.0` 같은 표기가 실행 중인 버전입니다(major.minor.patch — 호환이 깨지는 변경 / 기능 추가 / 수정). 플랫폼 탭은 시스템 · 에이전트 설정/스킬 · MCP 서버/연동 세 열로 배치됩니다.
 
@@ -208,7 +208,7 @@
 
 ### 리서치 워크플로우 — 「리서치」 탭
 
-이슈→개발이 아니라 **"Batch job 목록 정리해줘"** 처럼 소스를 훑어 확인·정리해 달라는 요청용입니다. 상단 탭 「리서치」(`research.html`, Alt+3) 또는 자기방 `질문 <프로젝트[@브랜치][,프로젝트…]>: <질문>`(대상 프로젝트가 1개면 접두어 생략 가능)으로 올립니다.
+이슈→개발이 아니라 **"Batch job 목록 정리해줘"** 처럼 소스를 훑어 확인·정리해 달라는 요청용입니다. 상단 탭 「리서치」(`/research`, Alt+3) 또는 자기방 `질문 <프로젝트[@브랜치][,프로젝트…]>: <질문>`(대상 프로젝트가 1개면 접두어 생략 가능)으로 올립니다.
 
 - **저장소 · 브랜치**: 대상 프로젝트(관리 페이지 "대상 프로젝트" 중 선택, 여러 개 가능)마다 **브랜치를 고를 수 있습니다**(기본은 기본 브랜치). 같은 프로젝트를 브랜치만 달리해 두 번 넣으면 브랜치 간 비교 질의가 됩니다. 메신저에서는 `질문 batch@develop: …`. 고른 브랜치를 `work/<grp__repo>__ref/<branch>` detached worktree(참고 저장소와 같은 방식)로 받아 **읽기 전용**으로 읽습니다. 이슈 세션의 worktree 와 겹치지 않고, 실행 뒤 변경이 생겼으면 되돌립니다.
 - **세션**: 첫 질문은 새 Claude 세션(분석 도구 Read/Grep/Glob/git log + 사용자 정의 MCP 읽기), **후속 질문은 같은 세션을 `--resume`** 해 이미 읽은 코드 맥락을 재사용합니다(빠르고 토큰이 적음). 질의마다 모델/노력을 고를 수 있고(기본 '기획' 모델), 상한 30분/60턴(`RESEARCH_TIMEOUT_MS`/`RESEARCH_MAX_TURNS`).
@@ -339,13 +339,15 @@ mv ~/Downloads/dev-agent-macos-arm64 ./dev-agent && chmod +x ./dev-agent
 ### 소스에서 실행 (개발)
 
 ```bash
-cd server && bun install
+cd web && bun install
+bun run build          # 화면 앱 빌드 → server/static/app (서버가 내주고, 실행 파일 빌드가 넣습니다)
+cd ../server && bun install
 bun run dev            # 홈은 server/ — .env 와 dev-agent.db 가 여기에 생깁니다
 bun test               # 시험(오래 걸리는 것까지는 SLOW_TESTS=1 bun test)
 bun run build          # dist/dev-agent (화면 포함). 교차 빌드: bun run build --target=bun-linux-x64-baseline
 ```
 
-Bun 버전은 `server/.bun-version` 에 있습니다. 화면 e2e 는 `e2e/`(Playwright) — 실행 방법은 [CLAUDE.md](CLAUDE.md) 「PR 전 확인」.
+화면 앱을 고칠 때는 `web/` 에서 `bun run dev`(http://127.0.0.1:5173/home — API·옛 화면은 실행 중인 서버로 넘깁니다. 화면에서 저장 같은 요청을 보내려면 서버 `.env` 에 `ACCESS_ALLOWED_ORIGINS=http://127.0.0.1:5173`), 시험은 `bun test`·`bun run typecheck`. Bun 버전은 `server/.bun-version` 에 있습니다. 화면 e2e 는 `e2e/`(Playwright) — 실행 방법은 [CLAUDE.md](CLAUDE.md) 「PR 전 확인」.
 
 ### 옛 판(Java, 2.x)에서 옮기기
 
@@ -452,7 +454,8 @@ server/                 백엔드(TypeScript · Bun · Hono · SQLite)
     boot/               기동 조립(services.ts — 어댑터를 고르는 곳) · .env 틀 · 옛 설정 키 · 끄기
     config/             설정 읽기(.env → 기능별 설정)
     db/                 SQLite 스키마(schema.ts)·마이그레이션
-    http/               라우트 · 접근 보호 · 정적 화면(폴더 / 실행 파일에 넣은 것)
+    api/                화면과 함께 쓰는 API 응답 타입 · 화면 목록
+    http/               라우트 · 접근 보호 · 화면 주소 · 정적 화면(폴더 / 실행 파일에 넣은 것)
     agent/              코딩 에이전트 포트 · claude/(Agent SDK 어댑터 — 도구 허용·금지, 세션 환경)
     issue/              이슈 에이전트(상태 기계 · git · GitHub · 검증 · 알림)
     research/ routine/  질의 · 루틴
@@ -463,10 +466,14 @@ server/                 백엔드(TypeScript · Bun · Hono · SQLite)
     notify/ usage/ ops/ 알림함 · 사용량 · 설치 점검·운영 알림
     importer/           옛 판(PostgreSQL) 데이터 이전
     platform/           OS·자식 프로세스·경로·포트 상태 같은 공통 도구
-  static/               화면(홈·에이전트·리서치·작업 공간·메신저·플랫폼 — ui.css·ui.js 공통)
+  static/               옛 화면(홈·에이전트·리서치·작업 공간·플랫폼 — ui.css·ui.js 공통). app/ 은 화면 앱 빌드 결과(git 제외)
   scripts/              빌드(화면을 넣은 실행 파일·서드파티 목록) · 실제 Claude Code 로 도는 smoke
   release/              설치 안내 · systemd 유닛 · 서드파티 라이선스 글
   test/                 bun test
+web/                    화면 앱(React · Vite) — 상단바·알림함·플랫폼 관리 창·탭 전환, React 로 옮긴 화면
+  src/shell/            탭 셸(옛 화면을 틀로 띄우기 · 주소 · 단축키)
+  src/ui/ src/lib/      상단바 조각 · 토스트 · API 호출 · 주기 갱신 · 테마 · 알림함
+  src/screens/          React 화면(메신저)
 e2e/                    화면 e2e(Playwright) · QA 실행 스크립트 · 시드
 docs/                   2.x(Java 판) 전환 문서 기록 · images/(README 화면 캡처)
 ```
@@ -485,5 +492,5 @@ docs/                   2.x(Java 판) 전환 문서 기록 · images/(README 화
 
 - 2.8.0 까지는 MIT 로 배포했습니다. 그때 들어온 코드는 MIT 조건으로도 그대로 쓸 수 있고, 원래 고지는 `NOTICE` 에 남겨 두었습니다.
 - 기여한 코드는 Apache License 2.0 의 5조에 따라 같은 라이선스로 들어옵니다. 따로 동의서를 받지 않습니다.
-- 서드파티: 에이전트 화면의 Diff 문법 강조에 highlight.js 11.12.0(BSD-3-Clause)을 그대로 넣었습니다. 라이선스 원문은 `server/static/vendor/highlight/LICENSE` 에 있습니다. 실행 파일에 함께 들어가는 것(Bun 런타임·라이브러리)의 목록과 라이선스는 릴리스의 `THIRD_PARTY_NOTICES.md`(빌드가 만듭니다).
+- 서드파티: 에이전트 화면의 Diff 문법 강조에 highlight.js 11.12.0(BSD-3-Clause)을 그대로 넣었습니다. 라이선스 원문은 `server/static/vendor/highlight/LICENSE` 에 있습니다. 실행 파일에 함께 들어가는 것(Bun 런타임·라이브러리·화면 앱의 React)의 목록과 라이선스는 릴리스의 `THIRD_PARTY_NOTICES.md`(빌드가 만듭니다).
 - Claude 사용에 관해서는 위 「Claude 계정과 약관」.
