@@ -46,8 +46,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+        if: matrix.asset != 'dev-agent-windows-x64.exe'
         with:
           bun-version-file: server/.bun-version
+      # Windows: Bun 이 다른 판(baseline) 런타임을 받아 풀지 못한다("Failed to extract executable … The download may be
+      # incomplete", 두 번 실측) → 실행기에 baseline 판 Bun 을 깔아 대상과 같게 한다(그러면 받지 않고 자기를 쓴다)
+      - name: Bun 판 읽기
+        if: matrix.asset == 'dev-agent-windows-x64.exe'
+        id: bun
+        run: echo "version=$(tr -d '[:space:]' < .bun-version)" >> "$GITHUB_OUTPUT"
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.asset == 'dev-agent-windows-x64.exe'
+        with:
+          bun-download-url: https://github.com/oven-sh/bun/releases/download/bun-v${{ steps.bun.outputs.version }}/bun-windows-x64-baseline.zip
       - name: 의존성 설치
         run: bun install --frozen-lockfile
       - name: 타입 검사
