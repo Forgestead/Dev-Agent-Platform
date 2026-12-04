@@ -1,41 +1,9 @@
-// 홈 · 메신저 · 플랫폼 화면 공통 스크립트. 각 화면이 필요한 load*() 만 골라 부른다.
+// 홈 · 플랫폼 화면 공통 스크립트. 각 화면이 필요한 load*() 만 골라 부른다(메신저 화면은 React 로 옮겼다 — web/src/screens/Messenger.tsx).
 const { $, esc, fmt, ago, num, KOR, cls, isActive, I, toast } = UI;
-/** 요소가 이 화면에 있을 때만 이벤트를 건다(홈·메신저·플랫폼이 이 파일을 함께 쓴다). */
+/** 요소가 이 화면에 있을 때만 이벤트를 건다(홈·플랫폼이 이 파일을 함께 쓴다). */
 function on(id, ev, fn) { const e = $(id); if (e) e.addEventListener(ev, fn); }
 
 for (const [id, ic] of [['icBell','bell'],['icSearch','search'],['icMcp','pulse'],['icPlat','branch'],['icSys','pulse'],['icSkill','book'],['icAgent','agent'],['icArrow','arrow'],['icTerm','terminal'],['icPlus','plus']]) { const e=$(id); if (e) e.innerHTML = I[ic]; }
-
-// ---------- 메신저 연결 상태(GET /api/platform 의 messenger 포트) ----------
-async function loadMessenger() {
-  const el = $('msgrState'); if (!el) return;
-  let d; try { d = await (await fetch('/api/platform')).json(); } catch (e) { UI.set(el, '<div class="md-empty">상태 조회 실패</div>'); return; }
-  const x = (d.ports || []).find(p => p.port === 'messenger');
-  if (!x) { UI.set(el, '<div class="md-empty">메신저 포트 정보가 없습니다.</div>'); return; }
-  const b = PLAT_BADGE[x.status] || ['gray', x.status];
-  $('msgrSummary').textContent = b[1];
-  UI.set(el, `<div class="msgr"><div class="r1"><span class="badge ${b[0]}">${esc(b[1])}</span><b>${esc(x.label)}</b><span class="prov" title="${esc(x.envKey)}=${esc(x.provider)}">${esc(x.provider)}</span></div>
-    <div class="sum">${esc(x.summary)}</div></div>`
-    + (x.provider === 'none' ? `<div class="callout info" style="margin-top:10px"><span><b>메신저 없이 사용 중</b> — 알림은 알림함에 남습니다. 메신저를 붙이려면 <code>.env</code> 의 <code>PLATFORM_MESSENGER</code> 를 바꾸고 재시작하세요.</span></div>` : ''));
-}
-
-// ---------- 메신저 알림(유형별 켜고 끄기) ----------
-async function loadNotify() {
-  const el = $('notifyKinds'); if (!el) return;
-  let d; try { d = await (await fetch('/api/messenger-notify')).json(); } catch (e) { return; }
-  UI.set(el, (d.connected ? '' : '<div class="callout info" style="margin-bottom:10px"><span>메신저가 연결돼 있지 않아 지금은 어떤 알림도 보내지 않습니다. 설정은 연결 뒤에 적용됩니다.</span></div>')
-    + d.kinds.map(k => `<label class="nrow"><span class="nl"><b>${esc(k.label)}</b><span class="hint">${esc(k.hint)}</span></span>
-      <span class="sw"><input type="checkbox" data-notify="${esc(k.key)}" ${k.on ? 'checked' : ''}><i></i></span></label>`).join(''));
-  const n = d.kinds.filter(k => k.on).length;
-  $('notifyCount').textContent = n === d.kinds.length ? '모두 켜짐' : n === 0 ? '모두 꺼짐' : n + '/' + d.kinds.length + ' 켜짐';
-}
-on('notifyKinds', 'change', async e => {
-  const t = e.target; if (!t.dataset || !t.dataset.notify) return;
-  try {
-    const r = await (await fetch('/api/messenger-notify?key=' + encodeURIComponent(t.dataset.notify) + '&on=' + t.checked, { method: 'POST' })).json();
-    toast(r.result, r.ok ? 'ok' : 'err');
-  } catch (err) { toast('저장 실패', 'err'); }
-  loadNotify();
-});
 
 // ---------------------------------------------------------------- 사용자 정의 MCP 서버 (등록·수정·삭제)
 let mcpCustomList = [];

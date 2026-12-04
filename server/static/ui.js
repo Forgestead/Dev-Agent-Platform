@@ -579,15 +579,20 @@ window.UI = (() => {
   });
 
   /**
-   * 탭 전환(셸): 다섯 화면은 각각 별도 문서지만, 탭을 옮길 때 문서를 새로 읽지 않는다.
-   * 처음 연 화면이 바탕 문서로 남고, 다른 탭은 화면 전체를 덮는 iframe 으로 한 번만 띄워 둔 뒤 보이기/숨기기만 한다
-   * → 이동이 즉시 일어나고 각 탭의 선택·스크롤·실시간 로그가 그대로 남는다. 주소(경로·#)는 보이는 탭에 맞춰 바꾸므로
-   * 새로고침·주소 복사는 예전과 같다. 가려진 탭은 UI.every 폴링을 쉰다(asleep). 탭 링크에 마우스를 올리면 미리 띄운다.
+   * 탭 전환: 화면 앱(`web/` — 주소 `/home`·`/agent` …)이 한 창의 바탕 문서이고, 아직 React 로 옮기지 않은 이 옛 화면은
+   * 그 안에서 화면 전체를 덮는 틀(iframe.tabframe)로 뜬다. 탭 이동·주소 # 변경은 바탕 문서의 `window.top.UI`(go·_sync·_warm)에
+   * 알리고, 가려졌는지는 바탕 문서가 `UI._active(on)` 으로 알려 준다(가려진 화면은 UI.every 폴링을 쉰다).
+   * 이 문서를 틀 밖에서 바로 열면(즐겨찾기·옛 링크·새 탭으로 열기) 화면 앱의 같은 화면으로 옮긴다 — 셸은 화면 앱 하나뿐이다.
+   * 예외: 작업 공간의 별도 창(주소 #…&pop=1)은 파일 패널만 그리는 창이라 셸 없이 그대로 연다.
    */
   const TABS = ['/home.html', '/agent.html', '/research.html', '/workspace.html', '/messenger.html', '/platform.html'];
-  const embedded = (() => { try { return window.top !== window && !!window.top.UI && !!window.frameElement; } catch (_) { return false; } })();
+  const host = (() => { try { const t = window.top; return t !== window && window.frameElement && t.UI && t.UI.spa ? t.UI : null; } catch (_) { return null; } })();
+  const embedded = !!host;
+  if (!embedded && TABS.includes(location.pathname) && !/[#&]pop=1/.test(location.hash)) {
+    location.replace(location.pathname.replace(/\.html$/, '') + location.hash);
+  }
   let inactive = embedded && window.frameElement.dataset.on !== '1';   // 이 문서가 다른 탭에 가려져 있는가
-  let revealed = !inactive;   // 한 번이라도 보인 적이 있는가(바탕 문서·처음부터 보이는 프레임은 true)
+  let revealed = !inactive;   // 한 번이라도 보인 적이 있는가(처음부터 보이는 틀은 true)
   function asleep() { return document.hidden || inactive; }
   function setActive(on) {
     const was = inactive; inactive = !on;
@@ -599,73 +604,17 @@ window.UI = (() => {
       if (!initial) fireShow();
     }
   }
-  const H = { push: history.pushState.bind(history), replace: history.replaceState.bind(history) };
-  const shell = { own: location.pathname, cur: location.pathname, frames: {}, ownHash: location.hash, ownTitle: document.title, pending: null };
-  const shellOn = !embedded && TABS.includes(shell.own);
-  function frameFor(path, hash) {
-    let f = shell.frames[path]; if (f) return f;
-    f = document.createElement('iframe');
-    f.className = 'tabframe'; f.dataset.on = '0'; f.title = path; f.src = path + (hash || '');
-    f.addEventListener('load', () => { f.dataset.ready = '1'; if (shell.pending === path) show(path, shell.pendOpts); });
-    document.body.appendChild(f); shell.frames[path] = f;
-    return f;
-  }
-  function go(url, opts) {
-    const u = new URL(url, location.origin), path = u.pathname, hash = u.hash;
-    if (!shellOn || !TABS.includes(path)) { location.href = url; return; }
-    if (path === shell.own) {
-      show(path, opts);
-      if (hash && hash !== location.hash) location.replace(path + hash);   // 같은 문서 안 이동 → hashchange
-      return;
-    }
-    const had = shell.frames[path], f = frameFor(path, hash);
-    if (had && hash) { try { if (f.contentWindow.location.hash !== hash) f.contentWindow.location.replace(path + hash); } catch (_) {} }
-    if (f.dataset.ready === '1') { show(path, opts); return; }
-    // 아직 읽는 중이면 지금 화면을 그대로 두었다가 준비되면 바꾼다(빈 화면이 끼지 않게). 너무 늦으면 그냥 보여 준다.
-    shell.pending = path; shell.pendOpts = opts;
-    setTimeout(() => { if (shell.pending === path) show(path, opts); }, 1500);
-  }
-  function show(path, opts) {
-    shell.pending = null;
-    const prev = shell.cur, own = path === shell.own; shell.cur = path;
-    Object.entries(shell.frames).forEach(([p, f]) => {
-      const on = p === path; if ((f.dataset.on === '1') === on) return;
-      f.dataset.on = on ? '1' : '0';
-      try { if (f.contentWindow.UI) f.contentWindow.UI._active(on); } catch (_) {}
-    });
-    document.documentElement.classList.toggle('covered', !own);
-    setActive(own);
-    const w = own ? window : shell.frames[path].contentWindow;
-    let url = path + (own ? shell.ownHash : ''), title = shell.ownTitle;
-    if (!own) { try { url = path + w.location.hash; title = w.document.title || title; } catch (_) {} }
-    document.title = title;
-    if (!(opts && opts.pop) && prev !== path) H.push(null, '', url);
-    try { w.focus(); } catch (_) {}
-  }
-  if (shellOn) {
-    // 바탕 문서의 화면 코드가 주소의 # 를 바꿀 때: 다른 탭이 보이는 중이면 기억만 해 둔다(보이는 탭의 주소를 덮어쓰지 않게)
-    history.replaceState = (st, t, u) => {
-      if (typeof u === 'string' && u.charAt(0) === '#') { shell.ownHash = u; if (shell.cur !== shell.own) return; }
-      H.replace(st, t, u);
-    };
-    window.addEventListener('hashchange', () => { if (shell.cur === shell.own) shell.ownHash = location.hash; });
-    window.addEventListener('popstate', () => { if (TABS.includes(location.pathname)) go(location.pathname + location.hash, { pop: true }); });
-  } else if (embedded) {
-    // iframe 안의 화면이 # 를 바꾸면 바깥 주소에도 반영한다(보이는 탭일 때만)
+  if (embedded) {
+    // 틀 안의 화면이 # 를 바꾸면 바깥 주소에도 반영한다(보이는 탭일 때만 — 바탕 문서가 가린다)
     const rs = history.replaceState.bind(history);
-    history.replaceState = (st, t, u) => { rs(st, t, u); try { window.top.UI._sync(location.pathname, location.hash); } catch (_) {} };
-    window.addEventListener('hashchange', () => { try { window.top.UI._sync(location.pathname, location.hash); } catch (_) {} });
+    history.replaceState = (st, t, u) => { rs(st, t, u); try { host._sync(location.pathname, location.hash); } catch (_) {} };
+    window.addEventListener('hashchange', () => { try { host._sync(location.pathname, location.hash); } catch (_) {} });
   }
-  function sync(path, hash) { if (shellOn && shell.cur === path && path !== shell.own) H.replace(null, '', path + hash); }
-  /** 탭 이동. 셸이 처리했으면 true(아니면 호출한 쪽이 평소처럼 이동). */
+  /** 탭 이동. 바탕 문서(화면 앱)가 처리했으면 true(아니면 호출한 쪽이 평소처럼 이동). */
   function nav(url) {
-    try {
-      if (embedded) { window.top.UI.go(url); return true; }
-      if (shellOn) { go(url); return true; }
-    } catch (_) {}
+    try { if (embedded) { host.go(url); return true; } } catch (_) {}
     return false;
   }
-  function warm(url) { if (shellOn) { const u = new URL(url, location.origin); if (u.pathname !== shell.own && TABS.includes(u.pathname)) frameFor(u.pathname, ''); } }
   const tabLink = e => {
     const a = e.target instanceof Element ? e.target.closest('a[href]') : null;
     if (!a || a.target === '_blank' || a.hasAttribute('download')) return null;
@@ -678,8 +627,8 @@ window.UI = (() => {
     if (u && nav(u.pathname + u.hash)) e.preventDefault();
   });
   document.addEventListener('mouseover', e => {   // 탭 링크에 올리면 미리 띄워 둔다(첫 이동도 바로 되게)
-    const u = tabLink(e); if (!u) return;
-    try { (embedded ? window.top.UI : api)._warm(u.pathname); } catch (_) {}
+    const u = tabLink(e); if (!u || !embedded) return;
+    try { host._warm(u.pathname); } catch (_) {}
   });
 
   /**
@@ -813,6 +762,6 @@ window.UI = (() => {
     return k => { let v = m.get(k); if (v === undefined) { if (m.size >= max) m.clear(); m.set(k, v = fn(k)); } return v; };
   }
 
-  const api = { $, esc, fmt, hhmm, ago, dur, num, KOR, cls, isActive, I, toast, every, asleep, onShow, onChange, changed, go, nav, _active: setActive, _sync: sync, _warm: warm, set, memo, swapOut, swapIn, splitter, topbar, setAgentChip, pollAgentChip, toggleTheme, applyTheme, startUsageBattery, renderBattery, maintOpen, mdLite: mtMd };
+  const api = { $, esc, fmt, hhmm, ago, dur, num, KOR, cls, isActive, I, toast, every, asleep, onShow, onChange, changed, nav, _active: setActive, set, memo, swapOut, swapIn, splitter, topbar, setAgentChip, pollAgentChip, toggleTheme, applyTheme, startUsageBattery, renderBattery, maintOpen, mdLite: mtMd };
   return api;
 })();
