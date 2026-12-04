@@ -1,5 +1,7 @@
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
+
+import { bundledPackages, noticesText, packageNotice, vendorNotices } from './notices.ts';
 
 /**
  * 실행 파일 빌드: `bun run build [-- --target=<Bun 대상>] [--outfile=<경로>]`.
@@ -10,6 +12,7 @@ import { join, relative, resolve } from 'node:path';
  *
  * Bun 의 자동 `.env`·bunfig 읽기는 끈다(`.env` 는 앱이 직접 읽는다 — 값 안의 `$` 를 풀지 않게).
  * 대상(`--target`)을 주면 교차 빌드한다(예: bun-linux-x64-baseline, bun-windows-x64-baseline, bun-darwin-arm64).
+ * 실행 파일 옆에 함께 배포하는 서드파티 목록(`THIRD_PARTY_NOTICES.md`)을 쓴다 — 빌드가 실제로 묶은 패키지만(`scripts/notices.ts`).
  */
 
 export const SERVER_DIR = resolve(import.meta.dir, '..');
@@ -76,6 +79,7 @@ async function main(): Promise<void> {
 
   const result = await Bun.build({
     entrypoints: [join(BUILD_DIR, 'entry.ts')],
+    metafile: true,
     compile: {
       ...(target === undefined ? {} : { target: target as Bun.Build.CompileTarget }),
       outfile,
@@ -91,6 +95,24 @@ async function main(): Promise<void> {
   }
   const out = result.outputs[0]?.path ?? outfile;
   console.log(`${relative(process.cwd(), out)} (${target ?? '이 PC'}) — 화면 파일 ${files.length}개, ${(statSync(out).size / 1024 / 1024).toFixed(1)}MB`);
+
+  // 빌드 메타 정보는 버전에 따라 글(JSON) 또는 객체로 온다
+  const meta = (typeof result.metafile === 'string' ? JSON.parse(result.metafile) : result.metafile) as { inputs?: Record<string, unknown> } | undefined;
+  const inputs = Object.keys(meta?.inputs ?? {});
+  if (inputs.length === 0) {
+    throw new Error('빌드 메타 정보에 입력 파일이 없어 서드파티 목록을 만들 수 없습니다');
+  }
+  const pkg = JSON.parse(await Bun.file(join(SERVER_DIR, 'package.json')).text()) as { version: string };
+  const notices = noticesText({
+    appVersion: pkg.version,
+    bunVersion: Bun.version,
+    target: target ?? `bun-${process.platform}-${process.arch}`,
+    packages: [...bundledPackages(inputs, process.cwd()).values()].map(packageNotice),
+    vendors: vendorNotices(STATIC_SOURCE),
+  });
+  const noticesFile = join(dirname(out), 'THIRD_PARTY_NOTICES.md');
+  writeFileSync(noticesFile, notices);
+  console.log(`${relative(process.cwd(), noticesFile)} — 서드파티 ${notices.match(/^## /gm)?.length ?? 0}건`);
 }
 
 if (import.meta.main) {

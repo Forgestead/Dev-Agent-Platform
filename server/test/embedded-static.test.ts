@@ -101,6 +101,11 @@ describe.skipIf(process.env.SLOW_TESTS !== '1')('빌드한 실행 파일', () =>
     });
     expect(await build.exited).toBe(0);
     const exe = existsSync(outfile) ? outfile : `${outfile}.exe`;
+    // 함께 배포하는 서드파티 목록: 빌드가 실제로 묶은 것
+    const notices = readFileSync(join(root, 'bin', 'THIRD_PARTY_NOTICES.md'), 'utf8');
+    for (const name of ['## Bun ', '## hono ', '## drizzle-orm ', '## @anthropic-ai/claude-agent-sdk ', '## highlight.js ']) {
+      expect(notices, name).toContain(name);
+    }
 
     const home = join(root, 'run-home');
     mkdirSync(home, { recursive: true });
