@@ -104,6 +104,7 @@ LLM 호출은 전부 **Claude Code CLI(headless)** 다. 코딩은 저장소 work
 ### PR 전 확인
 
 - `gradlew test bootJar` 통과. 환경 탓에 실패하는 테스트가 있으면 무엇인지, `main` 에서도 실패하는지 PR 본문에 적는다.
+- `server/` 를 바꿨으면 `server/` 에서 `bun test`·`bun run typecheck`·`bun run build` 통과, `dist/dev-agent --check` 가 상태를 찍고 끝나는지 본다. PR 을 올리면 GitHub Actions(`server.yml`)가 같은 것을 Linux·macOS·Windows 에서 돌린다.
 - 바꾼 화면 스크립트는 `node --check` 통과.
 - 화면·API 를 바꿨으면 e2e core 를 돌린다.
   - `QA_HOME=<e2e/test-results 밖의 폴더> e2e/scripts/start-app.sh` 로 QA 인스턴스(포트 8778)를 띄운다.
@@ -135,6 +136,27 @@ LLM 호출은 전부 **Claude Code CLI(headless)** 다. 코딩은 저장소 work
 - 강제 푸시(`--force`)와 이미 푸시한 브랜치의 rebase 는 하지 않는다. PR 을 연 뒤에는 커밋을 더해서 고친다.
 - PR 병합, 브랜치 삭제(병합 뒤 로컬 정리는 제외), GitHub 설정 변경은 사람이 시킬 때만 한다.
 - `.env`·토큰·비밀번호는 절대 커밋하지 않는다. 커밋 전에 `git status` 로 올라가는 파일을 확인한다.
+
+## TypeScript 백엔드 전환 (`server/`, 3.0.0 준비)
+
+백엔드를 Java·Spring 에서 TypeScript·Bun·Hono 로 옮기는 중이다(DB 는 SQLite, 엔진은 Claude Agent SDK, 화면은 그 뒤에 React). 목적은 설치형 제품의 품질이다: JDK 없이 실행 파일 하나로 설치, 빠른 기동. 계획과 작업 목록은 조직 프로젝트 「Dev Agent 스택 전환」(비공개)에 있다. **전환이 끝날 때까지 릴리스와 실제 실행은 Java(`src/`)다** — 이 문서의 다른 절은 Java 기준이다.
+
+- **전환 규칙**
+  - API 경로·요청·응답과 `.env` 키 이름을 그대로 둔다. 지금 화면과 e2e 가 새 백엔드의 합격 기준이다.
+  - 전환 동안 Java 쪽에는 버그 수정만 한다. 고친 것은 `server/` 에도 반영한다.
+  - 기능을 옮길 때 그 기능의 단위 테스트도 함께 옮긴다(테스트가 그 기능의 명세다).
+  - 옮긴 기능의 설명은 이 절에 적고, Java 를 지울 때 문서 전체를 새 구조로 다시 쓴다.
+- **실행**: `server/` 에서 `bun install` 뒤 `bun run dev`(포트는 `ADMIN_PORT`, 기본 8777 — Java 앱과 겹치니 함께 띄울 때는 바꾼다). 홈은 실행한 현재 디렉터리다. 화면은 Java 쪽 정적 파일(`src/main/resources/static`)을 그대로 내준다(`DEV_AGENT_STATIC_DIR` 로 바꿀 수 있다). 빌드한 실행 파일에는 아직 화면이 들어 있지 않다(릴리스 작업에서 넣는다).
+- **확인**: `bun test`(Vitest 가 아니다 — `bun:sqlite` 같은 Bun 내장 모듈을 쓰기 때문), `bun run typecheck`, `bun run build`, `dist/dev-agent --check`(빈 포트로 띄워 상태 API 를 스스로 불러 보고 끝낸다).
+- **지금 옮겨진 것(뼈대)**: 설정 읽기, 접근 보호, 정적 파일, `GET /api/system/status`, OS·자식 프로세스 환경 정리.
+- **구조와 지킬 것**
+  - `http/app.ts` 의 `createHandler` 가 접근 보호(`http/access-control.ts` 의 `checkAccess` — Java `AccessControlFilter` 와 같은 규칙)를 **라우터 앞**에 둔다. 경로 표기(`/api;x/…`·`/%61pi/…`)와 무관하게 모든 요청이 지나가게 하려는 것이니 Hono 미들웨어로 옮기지 말 것. 새 라우트에 Origin 확인을 따로 넣지 않고, Origin 없는 호출까지 막을 라우트만 `fromPage(req)` 를 쓴다.
+  - 자식 프로세스를 띄우는 코드는 환경을 `platform/child-env.ts` 의 `cleanEnv()` 로 만든다(비밀 변수 제거, 새 비밀 설정 키는 `SECRET_KEYS` 에 추가). `test/child-env.test.ts` 가 `Bun.spawn`·`node:child_process` 를 쓰는 파일에 `cleanEnv` 가 있는지 확인한다.
+  - OS 차이는 `platform/os.ts`(`viaShell`·`shellLine`)로 — `cmd /c` 를 직접 쓰지 말 것.
+  - 설정은 `config/config.ts` 의 `loadConfig` 한 곳에서 읽는다(OS 환경변수 → `.env`). 필수 설정에 기본값 없는 자리를 만들지 않는다.
+  - `/api/system/status` 의 `busy`·`setup`·`db` 는 기능 모듈이 `StatusSources` 로 보탠다. 모듈을 옮길 때 연결한다(연결 전에는 0·빈 목록·`none`).
+- **Bun 의 자동 `.env` 읽기는 끈다**: 값 안의 `$이름` 을 환경변수로 풀어 버린다(`B=pa$HOME` → `pa/Users/…`, 실측) → 토큰·비밀번호가 조용히 바뀐다. `.env` 는 `config/env.ts` 의 `readEnvFile`(Java `Bootstrap.readEnv` 와 같은 규칙)이 읽고, 실행 스크립트는 `--no-env-file`, 빌드는 `--no-compile-autoload-dotenv` 를 붙인다. `bun run src/main.ts` 를 플래그 없이 직접 돌리지 말 것.
+- **실행 파일 크기**: Claude Code 실행 파일을 내장하면 456MB 가 된다(그 파일 하나가 410MB, 실측). 내장하지 않고 사용자가 설치한 Claude Code 를 가리킨다(`pathToClaudeCodeExecutable`) — 62~95MB.
 
 ## 실행 · 빌드 · 배포 (소스 실행)
 

@@ -13,6 +13,7 @@
 
 <!-- 돌린 것과 결과. 실패가 있으면 무엇인지, main 에서도 실패하는지 -->
 - [ ] `gradlew test bootJar`:
+- [ ] `server/` 를 바꿨을 때 `bun test`·`bun run typecheck`·`bun run build`·`dist/dev-agent --check`:
 - [ ] 바꾼 화면 스크립트 `node --check`:
 - [ ] e2e core(화면·API 를 바꿨을 때):
 - [ ] 문서: 바꾼 이름·동작에 맞춰 `CLAUDE.md`·README 를 고쳤다(해당 없음이면 그렇게 적는다)
