@@ -783,9 +783,10 @@ export class WorkspaceService {
       if (!this.#channel.enabled()) {
         return;
       }
-      void Promise.resolve(this.#channel.send(text)).catch((e: unknown) => log.warn(`작업 공간 메신저 알림 실패: ${String(e)}`));
+      // 오류 이름만: 메신저 어댑터의 오류 글에는 자격 증명이 든 주소가 있을 수 있다
+      void Promise.resolve(this.#channel.send(text)).catch((e: unknown) => log.warn(`작업 공간 메신저 알림 실패: ${e instanceof Error ? e.name : typeof e}`));
     } catch (e) {
-      log.warn(`작업 공간 메신저 알림 실패: ${String(e)}`);
+      log.warn(`작업 공간 메신저 알림 실패: ${e instanceof Error ? e.name : typeof e}`);
     }
   }
 

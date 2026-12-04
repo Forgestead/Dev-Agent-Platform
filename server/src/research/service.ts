@@ -670,7 +670,8 @@ export class ResearchService {
     }
     void Promise.resolve()
       .then(() => this.#channel.send(text))
-      .catch((e: unknown) => log.warn(`질의 알림 전송 실패(무시): ${String(e)}`));
+      // 오류 이름만: 메신저 어댑터의 오류 글에는 자격 증명이 든 주소가 있을 수 있다
+      .catch((e: unknown) => log.warn(`질의 알림 전송 실패(무시): ${e instanceof Error ? e.name : typeof e}`));
   }
 
   /** 실행 뒤 참고 worktree 에 변경이 생겼으면 되돌린다(읽기 전용 약속을 어긴 것). */
