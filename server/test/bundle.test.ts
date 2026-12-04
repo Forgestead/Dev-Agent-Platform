@@ -123,6 +123,19 @@ describe('구성 묶음', () => {
     expect(h.skills.list().map((s) => s.name)).toEqual(['good-one']);
   });
 
+  test('묶음 안에 같은 이름의 루틴이 둘이면 뒤의 것이 앞의 것을 덮어쓴다', async () => {
+    const h = setup();
+    const r = await importBundle(h.deps, {
+      format: FORMAT,
+      routines: [
+        { name: '아침', question: '첫째', projects: 'me/a', runAt: '08:00' },
+        { name: '아침', question: '둘째', projects: 'me/a', runAt: '09:00' },
+      ],
+    });
+    expect(r.ok).toBe(true);
+    expect(h.routines.list().map((x) => [x.name, x.question, x.runAt])).toEqual([['아침', '둘째', '09:00']]);
+  });
+
   test('묶음 파일이 아니면 받지 않는다', async () => {
     const h = setup();
     for (const body of [null, [], { format: 'other' }, 'text']) {

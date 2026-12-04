@@ -185,12 +185,12 @@ export async function importBundle(d: BundleDeps, b: unknown): Promise<ImportRes
     }
   }
   let nRoutine = 0;
-  const existing = d.routines.list();
+  // 이름 → id: 같은 묶음 안에서 같은 이름이 또 나오면 앞에서 넣은 것을 덮어쓴다(같은 이름은 덮어쓴다는 규칙)
+  const ids = new Map(d.routines.list().map((r) => [r.name, r.id]));
   for (const n of items(b.routines)) {
     const name = text(n, 'name');
-    const same = existing.find((r) => r.name === name);
     try {
-      d.routines.save(same?.id ?? null, {
+      const saved = d.routines.save(ids.get(name ?? '') ?? null, {
         name,
         question: text(n, 'question'),
         projects: text(n, 'projects'),
@@ -202,6 +202,7 @@ export async function importBundle(d: BundleDeps, b: unknown): Promise<ImportRes
         notify: bool(n.notify, false),
         enabled: bool(n.enabled, true),
       });
+      ids.set(saved.name, saved.id);
       nRoutine++;
     } catch (e) {
       errors.push(`루틴 ${name}: ${messageOf(e)}`);
