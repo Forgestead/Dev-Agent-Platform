@@ -63,6 +63,8 @@ export class UsageLog implements UsageSink {
   readonly #now: () => number;
   #limit: LimitState | null = null;
   #plan: { readonly at: Date; readonly info: Record<string, unknown> } | null = null;
+  readonly #plans = new Map<string, { readonly at: Date; readonly info: Record<string, unknown> }>();
+  #lastRejected: { readonly at: Date; readonly type: string } | null = null;
   readonly #limitListeners: ((state: LimitState) => void)[] = [];
 
   constructor(db: Db, now: () => number = Date.now) {
@@ -124,7 +126,24 @@ export class UsageLog implements UsageSink {
   }
 
   notePlan(info: Record<string, unknown>): void {
-    this.#plan = { at: new Date(this.#now()), info };
+    const seen = { at: new Date(this.#now()), info };
+    this.#plan = seen;
+    // 창(유형)마다 따로 둔다 — 7일 창의 이벤트가 5시간 창의 사용률을 덮지 않게
+    const type = typeof info.rateLimitType === 'string' ? info.rateLimitType : '';
+    this.#plans.set(type, seen);
+    if (info.status === 'rejected') {
+      this.#lastRejected = { at: seen.at, type };
+    }
+  }
+
+  /** 그 창(`rateLimitType`: five_hour·seven_day …)의 마지막 한도 정보. */
+  planFor(type: string): { readonly at: Date; readonly info: Record<string, unknown> } | null {
+    return this.#plans.get(type) ?? null;
+  }
+
+  /** 마지막으로 거부(한도)를 알린 이벤트의 창과 시각. 한도에 걸린 것이 어느 창인지 가린다(용량 학습). */
+  lastRejected(): { readonly at: Date; readonly type: string } | null {
+    return this.#lastRejected;
   }
 
   /** 한도에 걸려 아직 리셋 전인지. 새 실행을 미룰지는 부르는 쪽이 이것으로 정한다. */

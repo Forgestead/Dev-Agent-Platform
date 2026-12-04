@@ -10,6 +10,8 @@ import { type LimitInfo, tokensOf, type UsageLog } from './usage-log.ts';
 /** Claude Code 의 `/usage` 명령과 같은 구독 사용률 API. */
 export const PLAN_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
 /** 구독 사용률 캐시 시간. 자주 부르면 429 를 낸다 — 화면은 1분마다 묻지만 실제 호출은 3분에 한 번(Java 와 같다). */
+/** 한도가 어느 창의 것인지 가릴 때 거부 이벤트를 같은 한도로 볼 시간. 엔진은 거부 이벤트 뒤에 한도를 알린다. */
+const REJECTION_MATCH_MS = 60_000;
 export const PLAN_TTL_MS = 180_000;
 /** 구독 API 한 번의 상한. */
 export const PLAN_TIMEOUT_MS = 15_000;
@@ -102,7 +104,7 @@ export type PlanFetch = (url: string, init: RequestInit) => Promise<Response>;
 export interface UsageServiceDeps {
   readonly config: UsageConfig;
   /** 기록 조회·한도 상태·실행 중 받은 한도 정보. 한도에 걸리면 용량을 배우도록 `onLimit` 에 이 서비스를 건다. */
-  readonly log: Pick<UsageLog, 'since' | 'isLimited' | 'limitInfo' | 'plan' | 'onLimit'>;
+  readonly log: Pick<UsageLog, 'since' | 'isLimited' | 'limitInfo' | 'plan' | 'planFor' | 'lastRejected' | 'onLimit'>;
   /** 배운 용량(`usage_window_capacity`)과 마지막 구독 사용률(`usage_plan_snapshot`). */
   readonly settings: Pick<Settings, 'get' | 'set'>;
   readonly now?: () => number;
@@ -158,7 +160,10 @@ export class UsageService {
     this.#timeoutMs = deps.timeoutMs ?? PLAN_TIMEOUT_MS;
     this.#credentials = deps.config.credentialsFile ?? join(deps.home ?? homedir(), '.claude', '.credentials.json');
     this.#label = deps.config.credentialsFile === null ? DEFAULT_CREDENTIALS_LABEL : CUSTOM_CREDENTIALS_LABEL;
-    deps.log.onLimit(() => this.#learnCapacity());
+    deps.log.onLimit(() => {
+      this.#summary = null; // 한도 표시가 다음 조회에 바로 보이게(용량을 배우든 말든)
+      this.#learnCapacity();
+    });
   }
 
   /** 화면 요약(10초 캐시). 겹친 요청은 계산 하나를 함께 기다린다. */
@@ -187,7 +192,7 @@ export class UsageService {
     if (api !== null && api.stale !== true) {
       return api;
     }
-    const sdk = planFromSdk(this.#log.plan(), this.#now(), this.#timeZone);
+    const sdk = planFromSdk(this.#log.planFor('five_hour'), this.#now(), this.#timeZone);
     if (api === null || sdk === null) {
       return api ?? sdk;
     }
@@ -230,7 +235,8 @@ export class UsageService {
       return null;
     }
     const now = this.#now();
-    if ((this.#cache !== null && now - this.#fetchedAt < PLAN_TTL_MS) || now < this.#retryAt) {
+    // 받은 지 3분 안이면 다시 부르지 않는다 — 받은 값을 창이 지나 버렸어도(앞 값이 비어도) 같다
+    if ((this.#fetchedAt > 0 && now - this.#fetchedAt < PLAN_TTL_MS) || now < this.#retryAt) {
       return this.#fresh();
     }
     this.#inflight ??= this.#refresh().finally(() => {
@@ -254,15 +260,16 @@ export class UsageService {
       return plan;
     } catch (e) {
       const text = planErrorText(e);
-      if (text !== this.#error) {
-        // 같은 실패를 되풀이해 남기지 않는다. 글에는 경로·토큰이 없다
-        log.info(`구독 사용률을 읽지 못했습니다(${this.#cache === null ? '추정치로 표시' : '앞 값으로 표시'}): ${text}`);
-      }
-      this.#error = text;
       this.#retryAt = this.#now() + retryDelayMs(e);
       // 앞 값이 있으면 「이전 값」으로, 없으면 재시작 전에 받아 둔 값(창이 아직 안 바뀌었으면)
       this.#cache = this.#cache === null ? this.#loadSnapshot() : { ...this.#cache, stale: true };
-      return this.#fresh();
+      const shown = this.#fresh();
+      if (text !== this.#error) {
+        // 같은 실패를 되풀이해 남기지 않는다. 글에는 경로·토큰이 없다
+        log.info(`구독 사용률을 읽지 못했습니다(${shown === null ? '추정치로 표시' : '앞 값으로 표시'}): ${text}`);
+      }
+      this.#error = text;
+      return shown;
     }
   }
 
@@ -291,7 +298,9 @@ export class UsageService {
   #loadSnapshot(): PlanUsage | null {
     try {
       const raw: unknown = JSON.parse(this.#settings.get(KEY_PLAN_SNAPSHOT) ?? '');
-      if (!isRecord(raw) || !isRecord(raw.fiveHour)) {
+      // 받은 시각을 읽을 수 없는 값은 쓰지 않는다 — 리셋 시각도 없으면 영영 버려지지 않고 새 SDK 값과 비교도 안 된다
+      const fetchedAt = isRecord(raw) ? text(raw.fetchedAt) : null;
+      if (!isRecord(raw) || !isRecord(raw.fiveHour) || fetchedAt === null || Number.isNaN(Date.parse(fetchedAt))) {
         return null;
       }
       const window = (w: Record<string, unknown>): PlanWindow => {
@@ -308,7 +317,7 @@ export class UsageService {
           resetsAt: text(l.resetsAt),
           active: l.active === true,
         })),
-        fetchedAt: text(raw.fetchedAt) ?? '',
+        fetchedAt,
         source: 'api',
         stale: true,
       };
@@ -319,15 +328,23 @@ export class UsageService {
 
   // ── 용량 학습·요약 ─────────────────────────────
 
-  /** 한도에 걸린 순간의 5시간 사용량을 용량으로 배운다(0 이면 기록이 없는 것이라 건너뛴다). */
+  /**
+   * 한도에 걸린 순간의 5시간 사용량을 용량으로 배운다(0 이면 기록이 없는 것이라 건너뛴다). 걸린 것이 5시간 창이 아닌 한도(7일·Opus
+   * 주간)이면 배우지 않는다 — 그 시점의 5시간 합계로 5시간 용량을 줄여 버린다(Java 도 가리지 않았다). 어느 창인지 모르면(안내 글·
+   * `rate_limit` 오류만 왔다) Java 처럼 배운다.
+   */
   #learnCapacity(): void {
+    const rejected = this.#log.lastRejected();
+    if (rejected !== null && this.#now() - rejected.at.getTime() < REJECTION_MATCH_MS && rejected.type !== '' && rejected.type !== 'five_hour') {
+      log.info(`5시간 창이 아닌 한도(${rejected.type})라 용량을 배우지 않습니다.`);
+      return;
+    }
     const used = this.usedLast5h();
     if (used <= 0) {
       return;
     }
     try {
       this.#settings.set(KEY_CAPACITY, String(used));
-      this.#summary = null; // 한도 표시가 다음 조회에 바로 보이게
       log.info(`사용량 한도 용량을 배웠습니다: 5시간 ${used} 토큰`);
     } catch {
       // 저장하지 못하면 설정 예산을 계속 쓴다
