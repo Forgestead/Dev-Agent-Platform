@@ -1,6 +1,6 @@
 /**
  * 이슈 에이전트를 처음부터 Draft PR 까지 실제로 돌려 본다(토큰을 쓴다 — CI 에서는 돌리지 않는다).
- * 사용: bun run issue:smoke
+ * 사용: bun run issue:smoke [--serve]   (--serve: 끝난 뒤 서버를 띄워 둔다 — 결과를 에이전트 화면으로 본다)
  *
  * 진짜인 것: 기동 조립(`createServices`)·HTTP API·상태 기계·git(clone·worktree·커밋·푸시)·Claude Code(haiku).
  * 가짜인 것: GitHub API(이 스크립트가 띄우는 작은 서버)와 원격 저장소(임시 폴더의 bare 저장소).
@@ -16,6 +16,7 @@ import { createServices } from '../src/boot/services.ts';
 import { loadConfig } from '../src/config/config.ts';
 import { openDatabase } from '../src/db/database.ts';
 import { createHandler } from '../src/http/app.ts';
+import { listen } from '../src/http/listen.ts';
 import { cleanEnv } from '../src/platform/child-env.ts';
 
 const REPO = 'acme/demo';
@@ -99,12 +100,11 @@ const env = {
   GITHUB_API_URL: `http://127.0.0.1:${github.port}`,
 };
 const database = openDatabase(home);
-let handler: ((req: Request) => Promise<Response>) | null = null;
-const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: (req) => handler!(req) });
-const config = { ...loadConfig(env, new Map(), home), port: server.port ?? 0 };
+const listener = listen(0);
+const config = { ...loadConfig(env, new Map(), home), port: listener.port };
 const services = createServices(config, database);
 await services.start();
-handler = createHandler(config, { status: services.status, routes: services.routes });
+listener.serve(createHandler(config, { status: services.status, routes: services.routes }));
 const BASE = `http://127.0.0.1:${config.port}`;
 
 const failures: string[] = [];
@@ -231,9 +231,18 @@ try {
   }
 }
 
+if (process.argv.includes('--serve')) {
+  // 돌린 결과를 화면으로 본다(스테퍼·활동 로그·검증·Diff). Ctrl+C 로 끝낸다
+  console.log(`\n화면: ${BASE}/agent.html#s=1  (Ctrl+C 로 끝낸다)`);
+  await new Promise<void>((done) => {
+    process.on('SIGINT', done);
+    process.on('SIGTERM', done);
+  });
+}
+
 stream.abort();
 services.stop();
-await server.stop(true);
+await listener.server.stop(true);
 await github.stop(true);
 database.close();
 console.log(failures.length === 0 ? '\n모두 확인했습니다.' : `\n실패 ${failures.length}건: ${failures.join(', ')}`);
