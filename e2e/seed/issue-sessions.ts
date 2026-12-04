@@ -1,5 +1,5 @@
 // Seeds issue sessions and activity events straight into the QA home's SQLite DB (dev-agent.db).
-// Replaces the Java seeder (IssueSessions.java) that wrote into the embedded PostgreSQL.
+// Replaces the Java seeder that wrote into the embedded PostgreSQL (same rows).
 // Run with Bun while the app is NOT running (start-app.sh runs it before starting the app):
 //   bun --no-env-file seed/issue-sessions.ts <QA_HOME> [--dry-run]
 // Same data as before: 6 sessions (one REVIEW_WAIT with a PR for T-041), 11 events,
