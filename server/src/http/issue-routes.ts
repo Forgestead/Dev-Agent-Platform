@@ -1,6 +1,6 @@
 import type { Hono } from 'hono';
 
-import type { AgentOverview, CreateIssueResult } from '../api/agent.ts';
+import type { AgentDiff, AgentOverview, AgentSessionDetail, CreateIssueResult, OpenIssueList, StartIssueResult } from '../api/agent.ts';
 import type { IssueEventView } from '../api/common.ts';
 import type { ProjectList, RepoListResult, ResultText, SetProjectsResult } from '../api/settings.ts';
 import type { IssueAgentService } from '../issue/agent-service.ts';
@@ -21,7 +21,7 @@ const clamp = (value: number, min: number, max: number): number => Math.max(min,
 
 /**
  * 이슈 에이전트의 화면 API. 경로·요청·응답은 Java 판(`AgentMonitorController`·`AdminController` 의 이슈 부분)과 같다 —
- * 화면(옛 `agent.html`, 화면 앱의 홈·상단바)이 부른다. 상태를 바꾸는 요청의 Origin 확인은 `createHandler` 가 라우터 앞에서 한다.
+ * 화면(화면 앱의 에이전트·홈·상단바 — 응답 모양은 `api/agent.ts`)이 부른다. 상태를 바꾸는 요청의 Origin 확인은 `createHandler` 가 라우터 앞에서 한다.
  */
 export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
   const { service, events, usage } = deps;
@@ -62,12 +62,12 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
         events: s === null ? [] : service.events(id, params.int('afterId', 0), params.int('limit', 1000)),
         busy: service.isBusy(),
         running: service.runningInfo().get(id) ?? null,
-      });
+      } satisfies AgentSessionDetail);
     });
 
     app.get('/api/agent/sessions/:id/events', async (c) => {
       const params = await Params.of(c.req.raw);
-      return c.json(service.events(pathId(c.req.param('id')), params.int('afterId', 0), params.int('limit', 1000)));
+      return c.json(service.events(pathId(c.req.param('id')), params.int('afterId', 0), params.int('limit', 1000)) satisfies readonly IssueEventView[]);
     });
 
     /** 이벤트 한 건 전체(본문 포함) — 목록은 본문 없이 내려가고 눌렀을 때 조회한다. */
@@ -77,7 +77,7 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
     app.get('/api/agent/sessions/:id/diff', async (c) => {
       const maxChars = (await Params.of(c.req.raw)).int('maxChars', 200_000);
       const diff = await service.diffFor(pathId(c.req.param('id')), clamp(maxChars, 1000, 2_000_000));
-      return c.json({ available: diff !== null, diff: diff ?? '' });
+      return c.json({ available: diff !== null, diff: diff ?? '' } satisfies AgentDiff);
     });
 
     /** 특정 세션 중단(선분석·대기열 포함). */
@@ -133,12 +133,12 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
     });
 
     /** 대상 프로젝트 또는 내 저장소의 열린 이슈(최근 갱신 순 50건) + 세션 상태. */
-    app.get('/api/issues-list', async (c) => c.json(await service.openIssueList((await Params.of(c.req.raw)).required('project'))));
+    app.get('/api/issues-list', async (c) => c.json((await service.openIssueList((await Params.of(c.req.raw)).required('project'))) satisfies OpenIssueList));
 
     /** 이슈 목록의 시작·다시 시작. 검사를 모두 통과한 뒤에만 대상 프로젝트에 추가하고 시작한다. */
     app.post('/api/issues-start', async (c) => {
       const params = await Params.of(c.req.raw);
-      return c.json(await service.startIssue(params.required('project'), params.requiredInt('number')));
+      return c.json((await service.startIssue(params.required('project'), params.requiredInt('number'))) satisfies StartIssueResult);
     });
 
     /** GitHub 이슈 등록. project 는 대상 프로젝트만. start=true 면 스캔 라벨을 붙이고 바로 큐에 넣는다. */

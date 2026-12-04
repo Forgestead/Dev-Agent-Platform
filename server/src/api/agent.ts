@@ -1,4 +1,5 @@
 /** 이슈 에이전트 API 의 모양 — 서버(`http/issue-routes.ts`)와 화면이 함께 쓴다. */
+import type { IssueEventView } from './common.ts';
 import type { LimitInfo } from './usage.ts';
 
 /** 이슈 세션 한 건(화면용 — DB 행 그대로에 시각은 ISO, 상태 판정 셋을 덧붙였다). */
@@ -64,6 +65,59 @@ export interface AgentOverview {
   readonly subscribers: number;
   /** 최근 세션(`limit` 개) */
   readonly sessions: readonly IssueSessionView[];
+}
+
+/** `GET /api/agent/sessions/:id?afterId=&limit=` — 세션 상세 + 이벤트(`afterId` 다음부터, id 순, 본문 없이). 없는 세션이면 `session` 이 null. */
+export interface AgentSessionDetail {
+  readonly session: IssueSessionView | null;
+  readonly events: readonly IssueEventView[];
+  readonly busy: boolean;
+  /** 이 세션이 지금 돌고 있으면 그 실행 정보 */
+  readonly running: RunningInfo | null;
+}
+
+/** `GET /api/agent/sessions/:id/diff` — 수정 중·리뷰 대기면 작업트리 diff, 푸시 뒤면 커밋 diff(`git show`). 없으면 `available` false. */
+export interface AgentDiff {
+  readonly available: boolean;
+  readonly diff: string;
+}
+
+/** 「이슈 목록」 창의 이슈 한 줄. 세션이 있으면 그 id·상태. */
+export interface OpenIssueItem {
+  readonly iid: number;
+  readonly title: string;
+  readonly labels: readonly string[];
+  readonly author: string;
+  readonly webUrl: string;
+  /** 처리하지 않는 이유(신뢰할 수 없는 작성자) */
+  readonly blocked?: string;
+  readonly sessionId?: number;
+  readonly state?: string;
+  /** 그 세션이 끝나지 않았다 */
+  readonly active?: boolean;
+}
+
+/** `GET /api/issues-list?project=` — 대상 프로젝트 또는 내 저장소의 열린 이슈(최근 갱신 순 50건). 못 읽으면 이유. */
+export type OpenIssueList =
+  | { readonly ok: false; readonly result: string }
+  | {
+      readonly ok: true;
+      /** 정규 경로(`owner/repo`) */
+      readonly project: string;
+      /** 대상 프로젝트인가 */
+      readonly target: boolean;
+      readonly archived: boolean;
+      /** 스캔 라벨(`ai-fix`) */
+      readonly label: string;
+      readonly issues: readonly OpenIssueItem[];
+    };
+
+/** `POST /api/issues-start` — 이슈 목록의 시작·다시 시작. `added` 면 이번에 대상 프로젝트에 추가했다. */
+export interface StartIssueResult {
+  readonly ok: boolean;
+  readonly added: boolean;
+  readonly result: string;
+  readonly ref?: string;
 }
 
 /** `POST /api/issues-create` — 화면에서 이슈 등록(리서치의 「이슈로 등록」). 받지 않거나 GitHub 등록이 실패하면 이유. */

@@ -2,7 +2,7 @@ import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { AgentTimeoutError, type CodingAgent, type RunInfo, type RunResult, tokensText, UsageLimitError } from '../agent/coding-agent.ts';
-import type { CreateIssueResult } from '../api/agent.ts';
+import type { CreateIssueResult, OpenIssueItem, OpenIssueList, StartIssueResult } from '../api/agent.ts';
 import type { IssueConfig } from '../config/issue.ts';
 import { log } from '../log.ts';
 import { type Alerts, errorText } from '../ops/alerts.ts';
@@ -169,31 +169,11 @@ export interface IssueAgentDeps {
   readonly newId?: () => string;
 }
 
-/** 화면 「이슈 목록」의 한 줄. */
-export interface OpenIssueItem {
-  iid: number;
-  title: string;
-  labels: readonly string[];
-  author: string;
-  webUrl: string;
-  /** 처리하지 않는 이유(신뢰할 수 없는 작성자). */
-  blocked?: string;
-  sessionId?: number;
-  state?: string;
-  active?: boolean;
-}
+/** 화면 「이슈 목록」의 한 줄·목록·시작 결과(화면과 함께 쓴다 — `api/agent.ts`). */
+export type { OpenIssueItem, OpenIssueList, StartIssueResult } from '../api/agent.ts';
 
-export type OpenIssueList =
-  | { ok: false; result: string }
-  | { ok: true; project: string; target: boolean; archived: boolean; label: string; issues: OpenIssueItem[] };
-
-export interface StartIssueResult {
-  ok: boolean;
-  /** 이번에 대상 프로젝트에 추가했는가. */
-  added: boolean;
-  result: string;
-  ref?: string;
-}
+/** 채워 가며 만드는 결과(화면 계약은 읽기 전용). */
+type Writable<T> = { -readonly [K in keyof T]: T[K] };
 
 /** 이슈 목록·시작이 다루는 저장소 판정. `failure` 가 있으면 대상도 내 저장소도 아니다. */
 type Located = { path: string; target: boolean; archived: boolean; failure: null } | { path: null; target: false; archived: false; failure: string };
@@ -577,7 +557,7 @@ export class IssueAgentService {
       const path = loc.target ? (await this.#d.projects.project(loc.path)).path : loc.path;
       const issues: OpenIssueItem[] = [];
       for (const is of await this.#d.github.recentOpenIssues(path, 50)) {
-        const item: OpenIssueItem = { iid: is.iid, title: is.title, labels: is.labels, author: is.author, webUrl: is.webUrl };
+        const item: Writable<OpenIssueItem> = { iid: is.iid, title: is.title, labels: is.labels, author: is.author, webUrl: is.webUrl };
         const blocked = this.#untrustedReason(is);
         if (blocked !== null) {
           item.blocked = blocked;
@@ -624,12 +604,12 @@ export class IssueAgentService {
    * 추가(스캔 보류) → 수동 시작 → 스캔 순서로 하고, 스캔은 세션이 이미 있으면 건너뛴다.
    */
   async startIssue(project: string | null, number: number): Promise<StartIssueResult> {
-    const out: StartIssueResult = { ok: false, added: false, result: '' };
+    const out: Writable<StartIssueResult> = { ok: false, added: false, result: '' };
     out.result = await this.#checkAndStart(project, number, out);
     return out;
   }
 
-  async #checkAndStart(project: string | null, number: number, out: StartIssueResult): Promise<string> {
+  async #checkAndStart(project: string | null, number: number, out: Writable<StartIssueResult>): Promise<string> {
     if (!this.#config.enabled) {
       return DISABLED;
     }
@@ -683,7 +663,7 @@ export class IssueAgentService {
   }
 
   /** ⑤ 수동 시작과 그 뒤의 스캔. 추가(added)는 시작이 실패해도 남으므로 문구로 알린다. */
-  async #startAfterAdd(path: string, is: Issue, ref: string, added: boolean, out: StartIssueResult): Promise<string> {
+  async #startAfterAdd(path: string, is: Issue, ref: string, added: boolean, out: Writable<StartIssueResult>): Promise<string> {
     out.added = added;
     out.ref = ref;
     const addedNote = added ? `${path} 를 대상 프로젝트에 추가했습니다. ` : '';
