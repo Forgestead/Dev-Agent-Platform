@@ -17,6 +17,7 @@ import { log } from '../log.ts';
 import type { Notifications } from '../notify/notifications.ts';
 import { cleanEnv } from '../platform/child-env.ts';
 import { killTree } from '../platform/process-tree.ts';
+import { type RunningProgram, thisProgram } from '../platform/running-build.ts';
 import { InputError } from '../platform/input-error.ts';
 import type { AgentModels } from '../setting/agent-settings.ts';
 import {
@@ -68,6 +69,8 @@ export interface MaintainServiceDeps {
   readonly git?: GitFn;
   readonly newId?: () => string;
   readonly now?: () => number;
+  /** 지금 도는 프로그램(「재시작 적용」 판정 — 시험에서 바꿔 끼운다). 기본은 이 프로세스. */
+  readonly program?: RunningProgram;
 }
 
 /** 저장소 찾기 결과: 저장소 경로 또는 꺼진 이유. */
@@ -524,6 +527,13 @@ export class MaintainService {
       }
     } catch (e) {
       m.error = abbreviate(messageOf(e), 300);
+    }
+    // 지금 떠 있는 프로세스보다 나중에 만든 빌드(실행 파일·소스)가 있으면 다시 띄워야 반영된다 → 창에 「재시작 적용」
+    const program = this.#d.program ?? thisProgram();
+    const built = program.builtAt();
+    if (built !== null) {
+      m.builtAt = Math.round(built);
+      m.restartNeeded = built > program.startedAt;
     }
     return m;
   }
