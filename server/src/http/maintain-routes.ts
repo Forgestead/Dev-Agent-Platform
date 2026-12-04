@@ -1,5 +1,7 @@
 import type { Hono } from 'hono';
 
+import type { ActionResult } from '../api/common.ts';
+import type { MaintainSubmit } from '../api/maintain.ts';
 import type { MaintainService } from '../maintain/service.ts';
 import { InputError } from '../platform/input-error.ts';
 import { Params, pathId } from './params.ts';
@@ -31,18 +33,18 @@ export function maintainRoutes(maintain: MaintainService): (app: Hono) => void {
       const model = params.text('model');
       try {
         const t = maintain.submit(question, threadId, model);
-        return c.json({ ok: true, id: t.id, threadId: t.threadId });
+        return c.json({ ok: true, id: t.id, threadId: t.threadId } satisfies MaintainSubmit);
       } catch (e) {
         if (e instanceof InputError) {
-          return c.json({ ok: false, result: e.message });
+          return c.json({ ok: false, result: e.message } satisfies MaintainSubmit);
         }
         throw e;
       }
     });
 
-    app.post('/api/maintain/:id/abort', (c) => c.json({ ok: true, result: maintain.abort(pathId(c.req.param('id'))) }));
+    app.post('/api/maintain/:id/abort', (c) => c.json({ ok: true, result: maintain.abort(pathId(c.req.param('id'))) } satisfies ActionResult));
 
     /** 현재 브랜치의 커밋을 origin 으로 올린다(강제 푸시 없음). */
-    app.post('/api/maintain/push', async (c) => c.json(await maintain.push()));
+    app.post('/api/maintain/push', async (c) => c.json((await maintain.push()) satisfies ActionResult));
   };
 }

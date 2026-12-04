@@ -1,6 +1,7 @@
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
+import type { MaintainTurnView } from '../api/maintain.ts';
 import type { maintainTurn } from '../db/schema.ts';
 
 /** 플랫폼 관리 대화의 요청 1건(`maintain_turn` 한 행). */
@@ -90,7 +91,7 @@ export function abbreviate(s: string | null | undefined, max: number): string {
 }
 
 /** 화면용 차례 모양(Java 가 `MaintainTurn` 을 그대로 직렬화한 것과 같은 키 — 시각은 ISO 글). */
-export function turnView(t: MaintainTurn): Record<string, unknown> {
+export function turnView(t: MaintainTurn): MaintainTurnView {
   const iso = (d: Date | null) => (d === null ? null : d.toISOString());
   return {
     id: t.id,
@@ -105,10 +106,10 @@ export function turnView(t: MaintainTurn): Record<string, unknown> {
     inputTokens: t.inputTokens,
     outputTokens: t.outputTokens,
     elapsedMs: t.elapsedMs,
-    createdAt: iso(t.createdAt),
+    createdAt: t.createdAt.toISOString(),
     startedAt: iso(t.startedAt),
     finishedAt: iso(t.finishedAt),
-    updatedAt: iso(t.updatedAt),
+    updatedAt: t.updatedAt.toISOString(),
     active: isActive(t),
   };
 }

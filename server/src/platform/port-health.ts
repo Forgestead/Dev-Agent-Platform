@@ -2,24 +2,9 @@
  * 포트 구현체(어댑터)의 연결 상태. 모든 포트가 `health()` 로 보고하고 플랫폼 탭 「연동」 카드가 보여 준다.
  * 네트워크·LLM 호출 없이 즉시 답해야 한다(실제 호출 검증은 `selfTest()`).
  */
-export type HealthStatus = 'ok' | 'warn' | 'down';
+import type { HealthStatus, PortHealth } from '../api/platform.ts';
 
-export interface PortHealth {
-  readonly provider: string;
-  /** ok(정상) / warn(동작하지만 주의) / down(최근 호출 실패·연결 없음) */
-  readonly status: HealthStatus;
-  /** 한 줄 상태 설명 */
-  readonly summary: string;
-  /** 화면에 그대로 나열할 부가 정보(비밀값 금지). 넣은 순서대로 보인다. */
-  readonly details: Record<string, unknown>;
-}
-
-/** 연결 테스트 결과. */
-export interface TestResult {
-  readonly ok: boolean;
-  readonly message: string;
-  readonly elapsedMs: number;
-}
+export type { HealthStatus, PortHealth, TestResult } from '../api/platform.ts';
 
 const ERROR_MAX = 300;
 

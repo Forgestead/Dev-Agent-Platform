@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 
+import type { ActionResult, MessengerNotify } from '../api/common.ts';
 import { type MessengerService, NOTICE_HINTS, NOTICES } from '../messenger/messenger-service.ts';
 import { Params } from './params.ts';
 
@@ -11,7 +12,7 @@ export function messengerRoutes(messenger: Pick<MessengerService, 'connected' | 
       c.json({
         connected: messenger.connected,
         kinds: [...NOTICES].map(([key, label]) => ({ key, label, hint: NOTICE_HINTS.get(key) ?? '', on: messenger.notifyOn(key) })),
-      }),
+      } satisfies MessengerNotify),
     );
 
     /** 알림 유형 하나를 켜거나 끈다(재시작 불필요). */
@@ -21,10 +22,10 @@ export function messengerRoutes(messenger: Pick<MessengerService, 'connected' | 
       const on = params.requiredBool('on');
       const label = NOTICES.get(key);
       if (label === undefined) {
-        return c.json({ ok: false, result: `알 수 없는 알림 유형: ${key}` });
+        return c.json({ ok: false, result: `알 수 없는 알림 유형: ${key}` } satisfies ActionResult);
       }
       messenger.setNotify(key, on);
-      return c.json({ ok: true, result: `메신저 알림 「${label}」 ${on ? '켬' : '끔 — 화면(알림함·각 탭)에서만 확인합니다'}` });
+      return c.json({ ok: true, result: `메신저 알림 「${label}」 ${on ? '켬' : '끔 — 화면(알림함·각 탭)에서만 확인합니다'}` } satisfies ActionResult);
     });
   };
 }

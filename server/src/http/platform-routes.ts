@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 
 import type { CodingAgent } from '../agent/coding-agent.ts';
+import type { PlatformInfo, PortEntry } from '../api/platform.ts';
 import type { PortHealth, TestResult } from '../platform/port-health.ts';
 import type { AgentModels } from '../setting/agent-settings.ts';
 import { Params } from './params.ts';
@@ -33,7 +34,7 @@ export interface PlatformRoutesDeps {
   readonly now?: () => Date;
 }
 
-function entry(port: string, label: string, role: string, envKey: string, h: PortHealth, testHint: string): Record<string, unknown> {
+function entry(port: string, label: string, role: string, envKey: string, h: PortHealth, testHint: string): PortEntry {
   return { port, label, role, envKey, provider: h.provider, status: h.status, summary: h.summary, details: h.details, testHint };
 }
 
@@ -68,7 +69,7 @@ export function platformRoutes(d: PlatformRoutesDeps): (app: Hono) => void {
         // 예전 형식(이름만)도 유지
         messenger: d.messenger.provider,
         codingAgent: d.agent.provider,
-      });
+      } satisfies PlatformInfo);
     });
 
     /** 연결 시험. port = messenger | agent */
@@ -82,7 +83,7 @@ export function platformRoutes(d: PlatformRoutesDeps): (app: Hono) => void {
       } else {
         r = { ok: false, message: `알 수 없는 포트: ${port}`, elapsedMs: 0 };
       }
-      return c.json({ ok: r.ok, message: r.message, elapsedMs: r.elapsedMs });
+      return c.json({ ok: r.ok, message: r.message, elapsedMs: r.elapsedMs } satisfies TestResult);
     });
   };
 }

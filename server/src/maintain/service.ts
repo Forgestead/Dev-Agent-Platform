@@ -10,6 +10,7 @@ import {
   isSessionMissing,
   tokensText,
 } from '../agent/coding-agent.ts';
+import type { MaintainOverview, MaintainStatus, MaintainThread } from '../api/maintain.ts';
 import type { MaintainConfig } from '../config/maintain.ts';
 import { CLAUDE, ERROR, INFO, type IssueEventBus, STATE } from '../issue/event-bus.ts';
 import { WorkQueue } from '../issue/work-queue.ts';
@@ -45,6 +46,9 @@ const PUSH_TIMEOUT_MS = 90_000;
 const STATUS_CACHE_MS = 3000;
 
 /** git 실행 결과. */
+/** 저장소 상태(캐시하는 부분 — `status()` 가 활성 여부·작업 중 여부를 덧붙인다). */
+type RepoStatus = Omit<Extract<MaintainStatus, { enabled: true }>, 'enabled' | 'busy'>;
+
 export interface GitOut {
   readonly exit: number;
   readonly out: string;
@@ -171,7 +175,7 @@ export class MaintainService {
   #runningId: number | null = null;
   readonly #abortRequested = new Set<number>();
   #pushing = false;
-  #statusCache: Record<string, unknown> | null = null;
+  #statusCache: RepoStatus | null = null;
   #statusAt = 0;
 
   constructor(deps: MaintainServiceDeps) {
@@ -451,9 +455,9 @@ export class MaintainService {
   // ---- 조회
 
   /** 버튼·창의 기본 정보: 활성 여부, 실행 중인 요청, 대화 목록, 모델 선택지. 가볍다(git 호출 없음). */
-  overview(limit: number): Record<string, unknown> {
+  overview(limit: number): MaintainOverview {
     if (this.#repo === null) {
-      return { enabled: false, reason: this.#reason };
+      return { enabled: false, reason: this.#reason ?? '' };
     }
     const { store, models, usage } = this.#d;
     const rid = this.#runningId;
@@ -473,7 +477,7 @@ export class MaintainService {
   }
 
   /** 대화 상세: 차례 전부(답변 포함) + 마지막 차례의 활동 로그(`afterEventId` 이후). 없으면 null. */
-  thread(threadId: number, afterEventId: number): Record<string, unknown> | null {
+  thread(threadId: number, afterEventId: number): MaintainThread | null {
     const { store, events, agent } = this.#d;
     const items = store.findThread(threadId);
     const last = items.at(-1);
@@ -493,9 +497,9 @@ export class MaintainService {
   // ---- 저장소 상태 · 푸시
 
   /** 창 아래 상태 줄: 브랜치·변경 파일·올리지 않은 커밋. 창이 열려 있을 때만 불린다(3초 캐시). */
-  async status(): Promise<Record<string, unknown>> {
+  async status(): Promise<MaintainStatus> {
     if (this.#repo === null) {
-      return { enabled: false, reason: this.#reason };
+      return { enabled: false, reason: this.#reason ?? '' };
     }
     let c = this.#statusCache;
     if (c === null || this.#now() - this.#statusAt > STATUS_CACHE_MS) {
@@ -506,8 +510,8 @@ export class MaintainService {
     return { enabled: true, ...c, busy: this.busy() };
   }
 
-  async #readStatus(repo: string): Promise<Record<string, unknown>> {
-    const m: Record<string, unknown> = {};
+  async #readStatus(repo: string): Promise<RepoStatus> {
+    const m: { -readonly [K in keyof RepoStatus]: RepoStatus[K] } = {};
     try {
       const st = await this.#git(repo, GIT_TIMEOUT_MS, ['status', '--porcelain=v1', '-b']);
       if (st.exit !== 0) {

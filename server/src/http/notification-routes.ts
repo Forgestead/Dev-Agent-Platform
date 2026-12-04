@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 
+import type { NotificationList } from '../api/common.ts';
 import type { Notifications } from '../notify/notifications.ts';
 
 /**
@@ -19,7 +20,7 @@ export function notificationRoutes(notifications: Pick<Notifications, 'recent'>)
           link: n.link,
           at: n.createdAt.getTime(),
         })),
-      }),
+      } satisfies NotificationList),
     );
   };
 }
