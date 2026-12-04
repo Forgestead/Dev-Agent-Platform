@@ -1,11 +1,12 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Frame, type Page } from '@playwright/test';
 import { shot } from '../support/shot.ts';
 import { collectConsoleErrors } from '../support/console.ts';
+import { openScreen } from '../support/screen.ts';
 
 // Paths removed by FR-207 (05 section 2.2) plus the status endpoints the screens must stop calling.
 const REMOVED_API =
   /\/api\/(status|rooms|rooms-config|recent|docs-status|docs-refresh|docs-search|preview|llm-test|mcp-ask|mcp-status)(\?|\/|$)|\/shots(\?|$)/;
-const SCREENS = ['/home.html', '/messenger.html', '/platform.html', '/agent.html'] as const;
+const SCREENS = ['/home', '/messenger', '/platform', '/agent'] as const;
 
 // TC-014 part: APIs removed by T-007 (GET answers 404) and by T-018 (GET and POST answer 404).
 const REMOVED_PATHS_T007 = [
@@ -37,8 +38,8 @@ function watchRequests(page: Page) {
   return { removed, failed };
 }
 
-async function bodyText(page: Page): Promise<string> {
-  return page.locator('body').innerText();
+async function bodyText(ui: Frame): Promise<string> {
+  return ui.locator('body').innerText();
 }
 
 // TC-014 part: removed endpoints answer 404, removed notification kinds are refused, kept APIs stay up.
@@ -77,93 +78,93 @@ test('TC-013 제거 대상 요소·API가 되살아나지 않고 남은 화면�
   await expectRemovedApis(page);
 
   // Home: no messenger statistics card, KPI sub text changed, no knowledge (RAG) wording, two integration rows.
-  await page.goto('/home.html');
-  await expect(page.getByRole('heading', { name: /연동 상태/ })).toBeVisible();
-  await expect(page.locator('#homeMessenger')).toHaveCount(0);
+  let ui = await openScreen(page, '/home');
+  await expect(ui.getByRole('heading', { name: /연동 상태/ })).toBeVisible();
+  await expect(ui.locator('#homeMessenger')).toHaveCount(0);
   // The KPI sub text shows the port names only while some port needs attention; with no messenger
   // configured the messenger label is listed, and the old 'LLM · 지식' wording must never appear.
-  await expect(page.getByRole('link', { name: /^연동 \d+ \/ \d+ 정상/ })).toBeVisible();
-  const home = await bodyText(page);
+  await expect(ui.getByRole('link', { name: /^연동 \d+ \/ \d+ 정상/ })).toBeVisible();
+  const home = await bodyText(ui);
   expect(home).not.toMatch(/수집 메시지|메신저 · LLM · 지식/);
   expect(home).not.toMatch(/지식|RAG/);
-  await expect(page.locator('#homePorts .prow')).toHaveCount(2);
+  await expect(ui.locator('#homePorts .prow')).toHaveCount(2);
   await shot(page, testInfo, 'home');
 
   // Messenger: connection state, notification card and command guide; no stats/rooms/recent.
-  await page.goto('/messenger.html');
-  await expect(page.getByRole('heading', { name: /연결 상태/ })).toBeVisible();
-  await expect(page.getByRole('heading', { name: /메신저 알림/ })).toBeVisible();
-  await expect(page.getByRole('heading', { name: /메신저 명령/ })).toBeVisible();
-  await expect(page.locator('#msgrState')).not.toContainText(/불러오는 중/);
-  await expect(page.locator('#msgrState .skel')).toHaveCount(0);
-  await expect(page.locator('#stats')).toHaveCount(0);
-  await expect(page.getByRole('heading', { name: /방 설정|최근 활동/ })).toHaveCount(0);
-  const msgr = await bodyText(page);
+  ui = await openScreen(page, '/messenger');
+  await expect(ui.getByRole('heading', { name: /연결 상태/ })).toBeVisible();
+  await expect(ui.getByRole('heading', { name: /메신저 알림/ })).toBeVisible();
+  await expect(ui.getByRole('heading', { name: /메신저 명령/ })).toBeVisible();
+  await expect(ui.locator('#msgrState')).not.toContainText(/불러오는 중/);
+  await expect(ui.locator('#msgrState .skel')).toHaveCount(0);
+  await expect(ui.locator('#stats')).toHaveCount(0);
+  await expect(ui.getByRole('heading', { name: /방 설정|최근 활동/ })).toHaveCount(0);
+  const msgr = await bodyText(ui);
   // The notification card is checked for the removed kind descriptions (including 「최근 활동」) below;
   // the body check leaves 「최근 활동」 out as before.
   expect(msgr).not.toMatch(/방 설정|수집 메시지|수집 모드|멘션 모드|LLM 헬스체크/);
   expect(msgr).not.toMatch(/방 설정|수집 메시지|지식/);
   // Changed command guide wording (issue status / stop rows and the last sentence).
-  await expect(page.locator('code', { hasText: '이슈 상태' })).toBeVisible();
-  await expect(page.locator('code', { hasText: '이슈 중단 [repo#12]' })).toBeVisible();
-  await expect(page.getByText('세션·큐 현황을 보거나 작업 중인 이슈를 멈춥니다.')).toBeVisible();
+  await expect(ui.locator('code', { hasText: '이슈 상태' })).toBeVisible();
+  await expect(ui.locator('code', { hasText: '이슈 중단 [repo#12]' })).toBeVisible();
+  await expect(ui.getByText('세션·큐 현황을 보거나 작업 중인 이슈를 멈춥니다.')).toBeVisible();
   await expect(
-    page.getByText('그 밖의 입력은 무시합니다. 기다리는 이슈가 없으면 명령 안내를, 있으면 답하는 방법을 단계마다 한 번만 보내 줍니다.'),
+    ui.getByText('그 밖의 입력은 무시합니다. 기다리는 이슈가 없으면 명령 안내를, 있으면 답하는 방법을 단계마다 한 번만 보내 줍니다.'),
   ).toBeVisible();
-  await expect(page.getByText('메신저에서 직접 보낸 명령의 답')).toBeVisible();
+  await expect(ui.getByText('메신저에서 직접 보낸 명령의 답')).toBeVisible();
   // The command card lists neither ops queries nor room summaries.
-  const commandCard = await page.locator('section.card', { has: page.getByRole('heading', { name: /메신저 명령/ }) }).innerText();
+  const commandCard = await ui.locator('section.card', { has: ui.getByRole('heading', { name: /메신저 명령/ }) }).innerText();
   expect(commandCard).not.toMatch(/운영|방 요약|일반 대화/);
   // The notification card lists exactly issue / research / workspace / system rows.
-  const rows = page.locator('#notifyKinds .nrow');
+  const rows = ui.locator('#notifyKinds .nrow');
   await expect(rows).toHaveCount(EXPECTED_KINDS.length);
-  const keys = await page.locator('#notifyKinds input[data-notify]').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.notify));
+  const keys = await ui.locator('#notifyKinds input[data-notify]').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.notify));
   expect(keys).toEqual(EXPECTED_KINDS);
-  const notifyCard = await page.locator('section.card', { has: page.getByRole('heading', { name: /메신저 알림/ }) }).innerText();
+  const notifyCard = await ui.locator('section.card', { has: ui.getByRole('heading', { name: /메신저 알림/ }) }).innerText();
   expect(notifyCard).not.toMatch(/방 요약|멘션 초안|최근 활동|멘션 처리/);
   await shot(page, testInfo, 'messenger');
 
   // Platform: no RAG card, no built-in ops MCP status/query, no preview item, no knowledge row;
   // integration card has two rows; custom MCP form opens.
-  await page.goto('/platform.html');
-  await expect(page.getByRole('heading', { name: 'MCP 서버' })).toBeVisible();
+  ui = await openScreen(page, '/platform');
+  await expect(ui.getByRole('heading', { name: 'MCP 서버' })).toBeVisible();
   const ids = ['#mcpServers', '#mcpSummary', '#mcpQ', '#mcpAskBtn', '#mcpAnswer', '#previewStat'];
-  for (const id of ids) await expect(page.locator(id)).toHaveCount(0);
-  const plat = await bodyText(page);
+  for (const id of ids) await expect(ui.locator(id)).toHaveCount(0);
+  const plat = await bodyText(ui);
   // Static cards: no RAG card heading and an MCP card without the ops-MCP wording. Rows drawn from the
   // preview setup check are T-009's concern and are not asserted here.
-  await expect(page.getByRole('heading', { name: /사내 문서|RAG/ })).toHaveCount(0);
-  await expect(page.getByRole('heading', { name: /운영 MCP/ })).toHaveCount(0);
-  const mcpCard = await page.locator('section.card', { has: page.getByRole('heading', { name: 'MCP 서버' }) }).innerText();
+  await expect(ui.getByRole('heading', { name: /사내 문서|RAG/ })).toHaveCount(0);
+  await expect(ui.getByRole('heading', { name: /운영 MCP/ })).toHaveCount(0);
+  const mcpCard = await ui.locator('section.card', { has: ui.getByRole('heading', { name: 'MCP 서버' }) }).innerText();
   expect(mcpCard).not.toMatch(/@AI 운영|운영 MCP|운영 질의/);
   expect(plat).not.toMatch(/프리뷰 스크린샷/);
-  await expect(page.getByText('방 목록 · 메시지 수집')).toHaveCount(0);
-  await expect(page.locator('body')).not.toContainText(/지식|RAG/);
+  await expect(ui.getByText('방 목록 · 메시지 수집')).toHaveCount(0);
+  await expect(ui.locator('body')).not.toContainText(/지식|RAG/);
   // T-009: the setup check (설치 점검) lists its rows but has no 「로컬 프리뷰(화면 검증)」 row.
-  const doctorRows = page.locator('#doctorList .doc');
+  const doctorRows = ui.locator('#doctorList .doc');
   await expect(doctorRows.first()).toBeVisible();
   expect(await doctorRows.count()).toBeGreaterThan(0);
-  await expect(page.locator('#doctorList')).not.toContainText(/프리뷰/);
-  await expect(page.locator('#doctorList .doc b', { hasText: '로컬 프리뷰' })).toHaveCount(0);
+  await expect(ui.locator('#doctorList')).not.toContainText(/프리뷰/);
+  await expect(ui.locator('#doctorList .doc b', { hasText: '로컬 프리뷰' })).toHaveCount(0);
   await shot(page, testInfo, 'platform-doctor');
   // Integration card: messenger + coding agent rows only. Health of each port depends on the host
   // (no Claude CLI login in QA), so only the denominator is fixed.
-  await expect(page.locator('#platPorts .plat')).toHaveCount(2);
-  const portCard = await page.locator('#platPorts').innerText();
+  await expect(ui.locator('#platPorts .plat')).toHaveCount(2);
+  const portCard = await ui.locator('#platPorts').innerText();
   expect(portCard).toMatch(/메신저/);
   expect(portCard).toMatch(/코딩 에이전트/);
   expect(portCard).not.toMatch(/채팅 모델|도구 모델|운영 MCP/);
-  await expect(page.locator('#platSummary')).toHaveText(/^(2개 모두 정상|\d+\/2 정상)$/);
+  await expect(ui.locator('#platSummary')).toHaveText(/^(2개 모두 정상|\d+\/2 정상)$/);
   await shot(page, testInfo, 'platform-ports');
-  await page.getByRole('button', { name: '+ 서버 추가' }).click();
-  await expect(page.locator('#mfName')).toBeVisible();
+  await ui.getByRole('button', { name: '+ 서버 추가' }).click();
+  await expect(ui.locator('#mfName')).toBeVisible();
   await shot(page, testInfo, 'platform-mcp-form');
 
   // Agent: no screenshot gallery (final result screen).
-  await page.goto('/agent.html');
-  await expect(page.getByText('세션을 선택하세요')).toBeVisible();
-  await expect(page.locator('#shots')).toHaveCount(0);
-  expect(await bodyText(page)).not.toMatch(/프리뷰 스크린샷|프리뷰 열기/);
+  ui = await openScreen(page, '/agent');
+  await expect(ui.getByText('세션을 선택하세요')).toBeVisible();
+  await expect(ui.locator('#shots')).toHaveCount(0);
+  expect(await bodyText(ui)).not.toMatch(/프리뷰 스크린샷|프리뷰 열기/);
   await shot(page, testInfo, 'agent');
 
   // Every screen was loaded without calls to removed paths, failed requests or console errors.

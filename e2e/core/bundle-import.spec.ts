@@ -1,13 +1,14 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Frame, type Page } from '@playwright/test';
 import { shot } from '../support/shot.ts';
 import { collectConsoleErrors } from '../support/console.ts';
+import { openScreen } from '../support/screen.ts';
 
 const BUNDLE_FORMAT = 'dev-agent-bundle';
 const LITERAL_HTML = '<b>literal</b>';
 
 // The bundle is handed to the hidden file input as an in-memory buffer (no file on disk).
-async function pickBundle(page: Page, bundle: unknown): Promise<void> {
-  await page.locator('#bundleFile').setInputFiles({
+async function pickBundle(ui: Frame, bundle: unknown): Promise<void> {
+  await ui.locator('#bundleFile').setInputFiles({
     name: 'qa-bundle.json',
     mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify(bundle), 'utf-8'),
@@ -27,14 +28,14 @@ test('TC-025 stdio MCP 묶음: 확인 창·체크 전 비활성·취소 시 저�
     format: BUNDLE_FORMAT,
     mcpServers: [{ name, type: 'stdio', command: 'node', args: `--qa-flag\n${LITERAL_HTML}`, enabled: true }],
   };
-  const dlg = page.locator('#bundleDlg');
+  const ui = await openScreen(page, '/platform');
+  const dlg = ui.locator('#bundleDlg');
   const cancel = dlg.locator('.bc-btns').getByRole('button', { name: '취소' });
   const ok = dlg.locator('.bc-btns').getByRole('button', { name: '가져오기' });
 
-  await page.goto('/platform.html');
   try {
-    await expect(page.locator('#skillList')).not.toContainText('불러오는 중');
-    await pickBundle(page, bundle);
+    await expect(ui.locator('#skillList')).not.toContainText('불러오는 중');
+    await pickBundle(ui, bundle);
     await expect(dlg).toBeVisible();
     await expect(dlg.locator('#bcCount')).toContainText('MCP 서버 1');
     await expect(dlg.locator('#bcStdio')).toContainText(name);
@@ -52,7 +53,7 @@ test('TC-025 stdio MCP 묶음: 확인 창·체크 전 비활성·취소 시 저�
     expect(await mcpNames(page)).not.toContain(name);
     await shot(page, testInfo, 'cancelled');
 
-    await pickBundle(page, bundle);
+    await pickBundle(ui, bundle);
     await expect(dlg).toBeVisible();
     await expect(ok).toBeDisabled();
     await dlg.locator('#bcAck').check();
@@ -76,14 +77,14 @@ test('TC-025 stdio 없는 묶음(스킬 1개): 경고 없이 항목 수만, 가�
     format: BUNDLE_FORMAT,
     skills: [{ name, description: 'QA 묶음 스킬', body: '- QA 확인용 지침', enabled: true }],
   };
-  const dlg = page.locator('#bundleDlg');
+  const ui = await openScreen(page, '/platform');
+  const dlg = ui.locator('#bundleDlg');
   const ok = dlg.locator('.bc-btns').getByRole('button', { name: '가져오기' });
-  const item = page.locator('#skillList .it', { has: page.locator('b', { hasText: new RegExp(`^${name}$`) }) });
+  const item = ui.locator('#skillList .it', { has: ui.locator('b', { hasText: new RegExp(`^${name}$`) }) });
 
-  await page.goto('/platform.html');
   try {
-    await expect(page.locator('#skillList')).not.toContainText('불러오는 중');
-    await pickBundle(page, bundle);
+    await expect(ui.locator('#skillList')).not.toContainText('불러오는 중');
+    await pickBundle(ui, bundle);
     await expect(dlg).toBeVisible();
     await expect(dlg.locator('#bcCount')).toContainText('스킬 1');
     await expect(dlg.locator('#bcCount')).toContainText('MCP 서버 0');
@@ -112,13 +113,13 @@ test('TC-025 390px: 확인 창 가로 넘침 0, 버튼이 보인다', { tag: ['@
     format: BUNDLE_FORMAT,
     mcpServers: [{ name, type: 'stdio', command: 'node', args: `--long\n${longArg}`, enabled: true }],
   };
-  const dlg = page.locator('#bundleDlg');
+  await page.setViewportSize({ width: 390, height: 844 });
+  const ui = await openScreen(page, '/platform');
+  const dlg = ui.locator('#bundleDlg');
   const cancel = dlg.locator('.bc-btns').getByRole('button', { name: '취소' });
   const ok = dlg.locator('.bc-btns').getByRole('button', { name: '가져오기' });
 
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/platform.html');
-  await pickBundle(page, bundle);
+  await pickBundle(ui, bundle);
   await expect(dlg).toBeVisible();
   await expect(dlg.locator('#bcStdio')).toContainText(name);
   await expect(cancel).toBeInViewport();

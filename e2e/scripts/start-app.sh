@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts the app for QA on port 8778 in an isolated home directory (04 section 8).
-# Runs the TypeScript backend (server/) from source with Bun. QA_BIN=<built executable> runs that instead
+# Runs the TypeScript backend (server/) from source with Bun (build the web app first: web/ bun run build). QA_BIN=<built executable> runs that instead
 # (for example server/dist/dev-agent after `bun run build` in server/).
 # QA_HOME: run directory (default e2e/.qa-home — never inside e2e/test-results: Playwright wipes that folder on start,
 # DB included, while the app is running).
@@ -22,6 +22,11 @@ if [ -n "${QA_BIN:-}" ]; then
   fi
   # absolute before the cd below (a relative path would be looked up inside the QA home)
   QA_BIN="$(cd "$(dirname "$QA_BIN")" && pwd)/$(basename "$QA_BIN")"
+fi
+# The screens are the web app (web/) — its build sits in server/static/app (QA_BIN carries its own copy).
+if [ -z "${QA_BIN:-}" ] && [ ! -f "$REPO/server/static/app/index.html" ]; then
+  echo "web app not built: (cd web && bun install && bun run build)"
+  exit 2
 fi
 # Refuse when something already listens: wiping the DB under a live instance breaks it.
 # Decided by a TCP connect, not an HTTP response, so an unresponsive instance is refused too.

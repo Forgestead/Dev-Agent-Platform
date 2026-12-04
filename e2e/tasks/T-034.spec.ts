@@ -1,7 +1,8 @@
-import { test, expect, type BrowserContext, type FrameLocator, type Page, type Route } from '@playwright/test';
+import { test, expect, type BrowserContext, type Frame, type FrameLocator, type Page, type Route } from '@playwright/test';
 import os from 'node:os';
 import path from 'node:path';
 import { shot } from '../support/shot.ts';
+import { openScreen, screenFrame } from '../support/screen.ts';
 
 // TC-032: tab return re-read of the target project list (06 section 3.7, T-034).
 // The target list and the repo list are faked at the context level (frames and a second page
@@ -10,11 +11,12 @@ const TAG = { tag: ['@task:T-034'] };
 const REPO_ROOT = path.resolve(process.cwd(), '..');
 const FIVE = ['demo-user/alpha', 'demo-user/bravo', 'demo-user/charlie', 'demo-user/delta', 'demo-user/echo'];
 const EMPTY_TEXT = '대상 프로젝트가 없습니다';
+// Every screen here is an old document in a frame of the web app (iframe.tabframe, title = its path).
 // Initial show of a hidden-created frame is skipped within 3 s of load (ui.js INITIAL_SHOW_MS).
 const PAST_INITIAL_MS = 3300;
 
 type Mock = { targets: string[]; failRead: boolean; sets: string[][]; log: { frame: string; api: string }[] };
-type Scope = Page | FrameLocator;
+type Scope = Page | Frame | FrameLocator;
 
 async function maskSystemPaths(ctx: BrowserContext): Promise<void> {
   const variants = [REPO_ROOT, REPO_ROOT.replace(/\\/g, '\\\\'), REPO_ROOT.replace(/\\/g, '/')];
@@ -81,8 +83,7 @@ const countOf = (m: Mock, frame: string, api: string) => m.log.filter((l) => l.f
 
 // Opens home -> agent -> research (both created hidden-then-shown) and returns the research scope.
 async function warmAgentAndResearch(page: Page): Promise<{ agent: FrameLocator; research: FrameLocator }> {
-  await page.goto('/home.html');
-  await goTab(page, '에이전트');
+  await goTab(await openScreen(page, '/home'), '에이전트');
   const agent = frameOf(page, '/agent.html');
   await expect(agent.getByText('세션을 선택하세요').first()).toBeVisible();
   await goTab(agent, '리서치');
@@ -159,32 +160,32 @@ test('TC-032 ② 모델·effort·질문·고른 칩은 유지하고 빠진 프�
   const errors = collectErrors(page);
   await maskSystemPaths(context);
   await mockTargets(context, FIVE.slice(0, 3));
-  await page.goto('/research.html');
-  const addSel = page.locator('#projChips select[aria-label="프로젝트 추가"]');
-  await expect(addOptions(page)).toHaveCount(3);
+  const ui = await openScreen(page, '/research');
+  const addSel = ui.locator('#projChips select[aria-label="프로젝트 추가"]');
+  await expect(addOptions(ui)).toHaveCount(3);
   await addSel.selectOption(FIVE[0]);
-  await page.locator('#projChips select[aria-label="프로젝트 추가"]').selectOption(FIVE[1]);
-  await expect(page.locator('#projChips .pc.sel')).toHaveCount(2);
+  await ui.locator('#projChips select[aria-label="프로젝트 추가"]').selectOption(FIVE[1]);
+  await expect(ui.locator('#projChips .pc.sel')).toHaveCount(2);
 
-  const modelValues = await page.locator('#mdl option').evaluateAll((os) => (os as HTMLOptionElement[]).map((o) => o.value));
-  const effortValues = await page.locator('#eff option').evaluateAll((os) => (os as HTMLOptionElement[]).map((o) => o.value));
+  const modelValues = await ui.locator('#mdl option').evaluateAll((os) => (os as HTMLOptionElement[]).map((o) => o.value));
+  const effortValues = await ui.locator('#eff option').evaluateAll((os) => (os as HTMLOptionElement[]).map((o) => o.value));
   const model = modelValues[modelValues.length - 1];
   const effort = effortValues[effortValues.length - 1];
-  await page.locator('#mdl').selectOption(model);
-  await page.locator('#eff').selectOption(effort);
-  await page.locator('#qIn').fill('탭 복귀 확인용 질문');
+  await ui.locator('#mdl').selectOption(model);
+  await ui.locator('#eff').selectOption(effort);
+  await ui.locator('#qIn').fill('탭 복귀 확인용 질문');
   await shot(page, testInfo, 'before-save-two-chips');
   await pastInitial(page);
 
-  // From the research page (shell base document) go to platform and save without the first project.
-  await saveFromPlatform(page, page, FIVE.slice(1, 3));
+  // From the research page (the first screen opened) go to platform and save without the first project.
+  await saveFromPlatform(ui, page, FIVE.slice(1, 3));
   await goTab(frameOf(page, '/platform.html'), '리서치');
 
-  await expect(page.locator('#projChips .pc.sel')).toHaveCount(1);
-  await expect(page.locator('#projChips .pc.sel')).toHaveAttribute('title', FIVE[1]);
-  await expect(page.locator('#mdl')).toHaveValue(model);
-  await expect(page.locator('#eff')).toHaveValue(effort);
-  await expect(page.locator('#qIn')).toHaveValue('탭 복귀 확인용 질문');
+  await expect(ui.locator('#projChips .pc.sel')).toHaveCount(1);
+  await expect(ui.locator('#projChips .pc.sel')).toHaveAttribute('title', FIVE[1]);
+  await expect(ui.locator('#mdl')).toHaveValue(model);
+  await expect(ui.locator('#eff')).toHaveValue(effort);
+  await expect(ui.locator('#qIn')).toHaveValue('탭 복귀 확인용 질문');
   const stored = await page.evaluate(() => localStorage.getItem('research.entries') ?? '');
   expect(stored).toContain(FIVE[1]);
   expect(stored).not.toContain(FIVE[0]);
@@ -196,21 +197,21 @@ test('TC-032 ③ 같은 컨텍스트의 두 번째 페이지가 신호로 반영
   const errors = collectErrors(page);
   await maskSystemPaths(context);
   await mockTargets(context, FIVE.slice(0, 2));
-  await page.goto('/research.html');
-  await expect(addOptions(page)).toHaveCount(2);
+  const ui = await openScreen(page, '/research');
+  await expect(addOptions(ui)).toHaveCount(2);
 
   const second = await context.newPage();
-  await second.goto('/platform.html');
-  await second.locator('#repoOpenBtn').click();
-  await expect(second.locator('#rpList input[data-p]')).toHaveCount(FIVE.length);
-  const boxes = second.locator('#rpList input[data-p]');
+  const plat = await openScreen(second, '/platform');
+  await plat.locator('#repoOpenBtn').click();
+  await expect(plat.locator('#rpList input[data-p]')).toHaveCount(FIVE.length);
+  const boxes = plat.locator('#rpList input[data-p]');
   for (let i = 0; i < FIVE.length; i++) if (!(await boxes.nth(i).isChecked())) await boxes.nth(i).check();
-  await second.locator('#rpSave').click();
-  await expect(second.locator('#repoDlg')).toBeHidden();
+  await plat.locator('#rpSave').click();
+  await expect(plat.locator('#repoDlg')).toBeHidden();
 
   // No tab move and no reload on the first page.
-  await expect(addOptions(page)).toHaveCount(FIVE.length);
-  await expect(page.getByText(EMPTY_TEXT)).toHaveCount(0);
+  await expect(addOptions(ui)).toHaveCount(FIVE.length);
+  await expect(ui.getByText(EMPTY_TEXT)).toHaveCount(0);
   await shot(page, testInfo, 'first-page-updated-by-signal');
   expect(errors).toEqual([]);
 });
@@ -272,12 +273,13 @@ test('TC-032 ⑤⑥ 가려진 동안 요청 0, 보일 때 1회 · 홈 오가기�
   expect(countOf(m, '/research.html', '/api/research/options')).toBe(1);
 
   // Home round trip: no symptom text, no extra target reads from the hidden documents.
+  const home = frameOf(page, '/home.html');
   await goTab(research, '홈');
-  await expect(page.getByRole('heading', { name: /이슈 에이전트/ })).toBeVisible();
-  await expect(page.getByText(EMPTY_TEXT)).toHaveCount(0);
-  await goTab(page, '에이전트');
+  await expect(home.getByRole('heading', { name: /이슈 에이전트/ })).toBeVisible();
+  await expect(home.getByText(EMPTY_TEXT)).toHaveCount(0);
+  await goTab(home, '에이전트');
   await goTab(agent, '홈');
-  await expect(page.getByText(EMPTY_TEXT)).toHaveCount(0);
+  await expect(home.getByText(EMPTY_TEXT)).toHaveCount(0);
   await shot(page, testInfo, 'home-again');
   expect(errors).toEqual([]);
 });
@@ -286,16 +288,17 @@ test('TC-032 ⑦ 일반 새로고침(F5)에 서버 응답이 반영된다 · 390
   const errors = collectErrors(page);
   await maskSystemPaths(context);
   await mockTargets(context, FIVE);
-  await page.goto('/research.html');
-  await expect(addOptions(page)).toHaveCount(FIVE.length);
+  let ui = await openScreen(page, '/research');
+  await expect(addOptions(ui)).toHaveCount(FIVE.length);
   await page.reload();
-  await expect(addOptions(page)).toHaveCount(FIVE.length);
-  await expect(page.getByText(EMPTY_TEXT)).toHaveCount(0);
+  ui = await screenFrame(page, '/research');
+  await expect(addOptions(ui)).toHaveCount(FIVE.length);
+  await expect(ui.getByText(EMPTY_TEXT)).toHaveCount(0);
 
   for (const width of [390, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
-    await expect(page.locator('#projChips')).toBeVisible();
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    await expect(ui.locator('#projChips')).toBeVisible();
+    const overflow = await ui.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     testInfo.annotations.push({ type: `overflow-${width}`, description: String(overflow) });
     if (width !== 768) expect(overflow, `page overflow at ${width}px`).toBeLessThanOrEqual(0);
     await shot(page, testInfo, `research-chips-${width}`);
