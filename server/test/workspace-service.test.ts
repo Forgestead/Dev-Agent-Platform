@@ -545,7 +545,7 @@ describe('되돌리기', () => {
     const w = await h.register('paper');
     writeFileSync(join(w.path, 'a.md'), 'old');
     h.agent.script.push((req) => {
-      writeFileSync(join(req.cwd, 'a.md'), 'new');
+      writeFileSync(join(req.cwd, 'a.md'), 'new text'); // 길이를 다르게: 같은 밀리초의 같은 길이 변경은 스냅샷이 못 본다
       return Promise.resolve(result('고쳤습니다'));
     });
     const t = h.service.submit(w.id, '고쳐 줘', null, null);

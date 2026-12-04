@@ -145,7 +145,8 @@ describe('작업 공간 화면 API', () => {
     const w = await h.register('paper');
     writeFileSync(join(w.path, 'a.md'), 'old');
     h.agent.script.push((req) => {
-      writeFileSync(join(req.cwd, 'a.md'), 'new');
+      // 길이를 다르게 쓴다: 같은 길이로 같은 밀리초 안에 바꾸면 스냅샷(수정 시각·크기)이 변경을 못 본다(빠른 CI 에서 실측)
+      writeFileSync(join(req.cwd, 'a.md'), 'new text');
       return Promise.resolve(result('고쳤습니다'));
     });
     const t = h.service.submit(w.id, '고쳐 줘', null, null);
@@ -158,7 +159,7 @@ describe('작업 공간 화면 API', () => {
     expect((await get(`/api/workspaces/turns/${t.id}/diff`)).status).toBe(400);
 
     expect((await post(`/api/workspaces/turns/${t.id}/revert`)).body).toEqual({ ok: false, result: '이 화면에서만 요청할 수 있습니다.' });
-    expect(readFileSync(join(w.path, 'a.md'), 'utf8')).toBe('new');
+    expect(readFileSync(join(w.path, 'a.md'), 'utf8')).toBe('new text');
     expect((await post(`/api/workspaces/turns/${t.id}/revert`, {}, PAGE)).body).toEqual({ ok: true, result: '파일 1개를 요청 전 상태로 되돌렸습니다.' });
     expect(readFileSync(join(w.path, 'a.md'), 'utf8')).toBe('old');
     expect((await post(`/api/workspaces/turns/999/revert`, {}, PAGE)).body).toMatchObject({ ok: false });
