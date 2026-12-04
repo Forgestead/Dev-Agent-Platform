@@ -133,7 +133,7 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
   const researchScheduler = new ResearchScheduler(research, routines);
 
   // ── 작업 공간: 사용자가 등록한 폴더에서 바로 일한다(저장소·GitHub 불필요). 이벤트 버스만 함께 쓴다.
-  // MCP·스킬 선택지(catalog)와 메신저(channel)는 그 기능을 옮길 때 끼운다 — 그때까지 저장한 선택은 그대로 둔다.
+  // 메신저(channel)는 그 기능을 옮길 때 끼운다(지금은 알림함에만 남는다).
   const workspaces = new WorkspaceService({
     config: config.workspace,
     port: config.port,

@@ -225,7 +225,7 @@ LLM 호출은 전부 **Claude Code CLI(headless)** 다. 코딩은 저장소 work
   - 설정은 `config/config.ts` 의 `loadConfig` 한 곳에서 읽는다(OS 환경변수 → `.env`). 필수 설정에 기본값 없는 자리를 만들지 않는다. `server/` 에만 있는 설정 키(지금은 `DEV_AGENT_STATIC_DIR`)는 이 절에만 적고, `.env.example`·README 표에는 Java 를 지울 때 옮긴다(그 두 문서는 지금 실행되는 Java 앱 기준이다).
   - 정적 파일은 `http/static.ts` 의 `serveStatic` 이 링크를 푼 실제 경로로 폴더 안인지 다시 확인한다. `resolveInside` 는 경로 글자만 보니, 다른 곳(작업 공간 파일 조회 등)에서 쓸 때도 실제 경로 확인을 함께 넣는다.
   - `.env` 읽기는 Java 와 한 가지가 다르다: 따옴표로 감싼 값 안의 ` #` 을 주석으로 자르지 않는다(Java `Bootstrap.readEnv` 는 `"a #b"` 를 `"a` 로 읽는다 — Java 쪽은 아직 고치지 않았다).
-  - `/api/system/status` 의 `busy`·`setup`·`db` 는 `boot/services.ts` 가 채운다(`StatusSources`). 지금 `busy` 는 작업 중인 이슈 세션 수 + 실행 중인 질의(1) + 작업 공간의 요청(줄 선 것 포함) + 플랫폼 관리 요청(1), `setup` 은 이슈 에이전트가 꺼져 있으면 GitHub 연결 안내 한 줄이다 — 플랫폼 관리·메신저는 옮길 때 더한다.
+  - `/api/system/status` 의 `busy`·`setup`·`db` 는 `boot/services.ts` 가 채운다(`StatusSources`). 지금 `busy` 는 작업 중인 이슈 세션 수 + 실행 중인 질의(1) + 작업 공간의 요청(줄 선 것 포함) + 플랫폼 관리 요청(1), `setup` 은 이슈 에이전트가 꺼져 있으면 GitHub 연결 안내 한 줄이다 — 메신저는 옮길 때 더한다.
 - **Bun 의 자동 `.env` 읽기는 끈다**: 값 안의 `$이름` 을 환경변수로 풀어 버린다(`B=pa$HOME` → `pa/Users/…`, 실측) → 토큰·비밀번호가 조용히 바뀐다. `.env` 는 `config/env.ts` 의 `readEnvFile`(Java `Bootstrap.readEnv` 와 같은 규칙)이 읽고, 실행 스크립트는 `--no-env-file`, 빌드는 `--no-compile-autoload-dotenv` 를 붙인다. `bun run src/main.ts` 를 플래그 없이 직접 돌리지 말 것. `.ts` 를 실행하는 `package.json` 스크립트는 모두 `--no-env-file` 을 붙인다(테스트가 확인한다). 자식으로 Bun 을 띄울 때도 같다 — `bunx` 대신 `process.execPath --no-env-file <파일>`(`scripts/db-generate.ts`).
 - **실행 파일 크기**: Claude Code 실행 파일을 내장하면 456MB 가 된다(그 파일 하나가 410MB, 실측). 내장하지 않고 사용자가 설치한 Claude Code 를 가리킨다(`pathToClaudeCodeExecutable`) — 62~95MB.
 
