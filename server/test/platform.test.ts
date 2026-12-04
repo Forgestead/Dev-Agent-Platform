@@ -101,7 +101,14 @@ describe('프로세스 트리', () => {
 
   test('지금 도는 프로세스 목록에 이 프로세스가 있다', async () => {
     const table = await listProcesses();
-    expect(table.some((row) => row.pid === process.pid)).toBe(true);
+    const own = table.find((row) => row.pid === process.pid);
+    expect(own).toBeDefined();
+    if (process.platform === 'win32') {
+      // Windows 에서는 만들어진 시각을 읽어야 한다(없으면 끝난 세션의 남은 자손을 고르지 못한다)
+      expect(own!.startedAt).toBeGreaterThan(Date.now() - 3_600_000);
+      expect(own!.startedAt).toBeLessThanOrEqual(Date.now() + 2_000);
+      expect(table.filter((row) => row.startedAt !== undefined).length).toBeGreaterThan(table.length / 2);
+    }
   }, 20_000);
 
   test('프로세스와 그것이 띄운 프로세스를 함께 죽인다', async () => {
