@@ -150,6 +150,16 @@ describe('스킬', () => {
     expect(existsSync(join(tmp, 'skills', 'kept-dir', 'notes.txt'))).toBe(true);
   });
 
+  test('다른 인스턴스(같은 작업 디렉터리를 쓰는 Java 앱·--check)의 스킬 파일은 지우지 않는다', () => {
+    mkdirSync(join(tmp, 'skills', 'java-only'), { recursive: true });
+    writeFileSync(join(tmp, 'skills', 'java-only', 'SKILL.md'), '다른 인스턴스의 긴 스킬');
+    const svc = bare(); // 기동
+    svc.save({ name: 'mine', description: 'd', body: 'b' });
+    svc.delete('mine');
+    expect(existsSync(join(tmp, 'skills', 'java-only', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(tmp, 'skills', 'mine'))).toBe(false);
+  });
+
   test('파일을 내보내지 못해도 프롬프트 주입은 계속한다', () => {
     mkdirSync(tmp, { recursive: true });
     writeFileSync(join(tmp, 'skills'), '폴더가 아니라 파일'); // 폴더를 만들 수 없다

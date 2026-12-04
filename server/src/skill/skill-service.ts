@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { log } from '../log.ts';
@@ -119,28 +119,30 @@ export class SkillService {
     return join(this.#dir, name, 'SKILL.md');
   }
 
-  /** DB → 캐시 → 파일 동기화(없어진 스킬의 폴더는 지운다). 파일이 실패해도 프롬프트 주입은 계속한다. */
+  /**
+   * DB → 캐시 → 파일 동기화. 파일이 실패해도 프롬프트 주입은 계속한다.
+   * 지우는 것은 **이 인스턴스의 목록에서 빠진 스킬의 폴더만**이다 — 같은 작업 디렉터리를 쓰는 다른 인스턴스(전환 동안의 Java 앱,
+   * `ISSUE_WORK_DIR` 를 OS 환경에 둔 채 돌린 `--check`)의 스킬 파일을 지우지 않게(Java 는 목록에 없는 폴더를 모두 지웠다).
+   */
   #reload(): void {
+    const before = new Set(this.#cache.map((s) => s.name));
     const all = this.#store.findAll();
     this.#cache = all;
     try {
       mkdirSync(this.#dir, { recursive: true });
       for (const s of all) {
-        const f = this.file(s.name);
         mkdirSync(join(this.#dir, s.name), { recursive: true });
-        writeFileSync(f, `---\nname: ${s.name}\ndescription: ${s.description}\n---\n\n${s.body}\n`, 'utf8');
+        writeFileSync(this.file(s.name), `---\nname: ${s.name}\ndescription: ${s.description}\n---\n\n${s.body}\n`, 'utf8');
       }
       const names = new Set(all.map((s) => s.name));
-      for (const child of readdirSync(this.#dir)) {
-        const p = join(this.#dir, child);
-        if (!names.has(child) && statSync(p).isDirectory()) {
-          // 내보낸 파일만 지운다 — 사용자가 그 폴더에 둔 다른 파일이 있으면 폴더는 남는다
-          rmSync(join(p, 'SKILL.md'), { force: true });
-          try {
-            rmdirSync(p);
-          } catch {
-            // 비어 있지 않다
-          }
+      for (const gone of [...before].filter((n) => !names.has(n))) {
+        const p = join(this.#dir, gone);
+        // 내보낸 파일만 지운다 — 사용자가 그 폴더에 둔 다른 파일이 있으면 폴더는 남는다
+        rmSync(join(p, 'SKILL.md'), { force: true });
+        try {
+          rmdirSync(p);
+        } catch {
+          // 비어 있지 않거나 이미 없다
         }
       }
     } catch (e) {
