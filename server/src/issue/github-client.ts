@@ -1,0 +1,572 @@
+import { type GitHubConfig, apiUrlPolicy, cloneUrl, repoUrl } from '../config/github.ts';
+import { log } from '../log.ts';
+
+/**
+ * GitHub REST API 최소 클라이언트(fine-grained PAT, Bearer 인증).
+ * 저장소 조회 / 라벨 이슈 목록(PR 제외) / 이슈 단건 / 이슈 등록 / 이슈 코멘트 / Draft PR 생성.
+ * 저장소는 `owner/repo` 로 식별한다. 모든 호출에 제한 시간이 있다. **토큰은 로그·오류 글에 싣지 않는다.**
+ */
+
+/** 실패 종류. */
+export type GitHubErrorKind =
+  /** 401: 토큰 무효·만료. */
+  | 'UNAUTHORIZED'
+  /** 403/404: 저장소가 토큰의 선택 범위 밖이거나 없음(조직 저장소 포함). */
+  | 'NOT_ACCESSIBLE'
+  /** 응답 한도(rate limit). */
+  | 'RATE_LIMITED'
+  /** 422 등 요청 자체가 거부됨(이미 있는 PR 등). */
+  | 'REJECTED'
+  /** 연결 실패·시간 초과. */
+  | 'NETWORK'
+  | 'OTHER';
+
+/** GitHub REST 호출 실패. 글에는 상태 코드와 GitHub 오류 문구만 싣는다(토큰·헤더 없음). `status` 는 응답이 없으면 -1. */
+export class GitHubError extends Error {
+  constructor(
+    readonly kind: GitHubErrorKind,
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'GitHubError';
+  }
+}
+
+/** 상태 코드와 한도 헤더로 실패 종류를 가른다. 403 은 한도 소진(remaining=0, retry-after, 문구)이면 RATE_LIMITED. */
+export function classify(status: number, remainingZero: boolean, retryAfter: boolean, message: string | null): GitHubErrorKind {
+  const m = (message ?? '').toLowerCase();
+  const limitText = m.includes('rate limit') || m.includes('abuse detection') || m.includes('secondary rate');
+  if (status === 429 || (status === 403 && (remainingZero || retryAfter || limitText))) {
+    return 'RATE_LIMITED';
+  }
+  switch (status) {
+    case 401:
+      return 'UNAUTHORIZED';
+    case 403:
+    case 404:
+      return 'NOT_ACCESSIBLE';
+    case 400:
+    case 409:
+    case 410:
+    case 422:
+      return 'REJECTED';
+    default:
+      return 'OTHER';
+  }
+}
+
+/** 저장소 정보. `id` 는 표시용(호출에는 쓰지 않는다), `path` 는 `owner/repo`. */
+export interface Project {
+  readonly id: number;
+  readonly path: string;
+  readonly defaultBranch: string;
+  readonly httpUrl: string;
+  readonly webUrl: string;
+  /** 소유자 종류(`User`·`Organization`). 새 대상 프로젝트는 개인(User) 저장소만 받는다. */
+  readonly ownerType: string;
+}
+
+export interface Issue {
+  readonly iid: number;
+  readonly title: string;
+  readonly description: string;
+  readonly webUrl: string;
+  readonly labels: readonly string[];
+  readonly author: string;
+  readonly authorAssociation: string;
+  readonly createdAt: string;
+  /** `open`·`closed`. 목록 API 는 열린 것만 주므로 단건 조회에서만 뜻이 있다. */
+  readonly state: string;
+}
+
+/** 내 저장소 한 건(목록용). `updatedAt` 은 GitHub 의 ISO 문자열 그대로. */
+export interface Repo {
+  readonly path: string;
+  readonly defaultBranch: string;
+  readonly isPrivate: boolean;
+  readonly archived: boolean;
+  readonly fork: boolean;
+  readonly updatedAt: string;
+  readonly webUrl: string;
+}
+
+/** 내 저장소 목록. `truncated` 는 상한에서 잘렸음. */
+export interface RepoList {
+  readonly repos: readonly Repo[];
+  readonly truncated: boolean;
+}
+
+/** 설치 점검용 결과(예외 없음). `kind` 가 null 이면 성공. `tokenExpiration` 은 응답 헤더 원문(없으면 null). */
+export interface Probe {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly kind: GitHubErrorKind | null;
+  readonly message: string;
+  readonly tokenExpiration: string | null;
+}
+
+export const TIMEOUT_MS = 20_000;
+const MAX_PER_PAGE = 100;
+const MAX_MESSAGE_CHARS = 200;
+/** 내 저장소 목록 쪽 수 상한(쪽당 100개 → 1,000개). */
+export const MAX_REPO_PAGES = 10;
+const API_VERSION = '2022-11-28';
+/** 응답 본문 상한(바이트). 이보다 크면 연결 실패로 본다(메모리 보호). */
+export const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
+/** 토큰 만료일 응답 헤더(fine-grained PAT 일 때만 온다). */
+export const EXPIRATION_HEADER = 'github-authentication-token-expiration';
+/** 이슈·코멘트 작성자로서 신뢰하는 author_association(저장소에 쓰기 관계가 있는 쪽). */
+const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+/** author_association 이 저장소 쓰기 관계(OWNER/MEMBER/COLLABORATOR)인지. */
+export function isTrustedAssociation(association: string | null | undefined): boolean {
+  return association != null && TRUSTED_ASSOCIATIONS.has(association.trim().toUpperCase());
+}
+
+export function isClosed(issue: Issue): boolean {
+  return issue.state.toLowerCase() === 'closed';
+}
+
+/** `owner/repo#12` 표기. */
+export function issueRef(projectPath: string, issue: Issue): string {
+  return `${projectPath}#${issue.iid}`;
+}
+
+/** `owner/repo` 형식만 받는다(경로 조작 방지). */
+export function ownerRepo(repo: string | null | undefined): [string, string] {
+  const text = (repo ?? '').trim();
+  if (!REPO.test(text)) {
+    throw new Error(`저장소는 owner/repo 형식이어야 합니다: ${repo}`);
+  }
+  const [owner, name] = text.split('/') as [string, string];
+  for (const part of [owner, name]) {
+    if (part === '.' || part === '..') {
+      throw new Error(`저장소 이름에 '.'·'..' 은 쓸 수 없습니다: ${repo}`);
+    }
+  }
+  return [owner, name];
+}
+
+type Json = Record<string, unknown>;
+
+interface Raw {
+  readonly status: number;
+  readonly headers: Headers;
+  /** JSON 이 아닌 본문(프록시 오류 페이지 등)이면 null — 문구 없이 상태 코드만 쓴다. */
+  readonly body: unknown;
+}
+
+export interface GitHubClientOptions {
+  /** 호출 하나의 제한 시간(연결부터 본문까지). */
+  readonly timeoutMs?: number;
+  readonly fetch?: typeof fetch;
+}
+
+export class GitHubClient {
+  readonly #config: GitHubConfig;
+  readonly #timeoutMs: number;
+  readonly #fetch: typeof fetch;
+
+  constructor(config: GitHubConfig, options: GitHubClientOptions = {}) {
+    this.#config = config;
+    this.#timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
+    this.#fetch = options.fetch ?? fetch;
+  }
+
+  /** 신뢰 작성자 확인이 켜져 있는지(`GITHUB_TRUSTED_AUTHORS_ONLY`, 기본 켜짐). */
+  requiresTrustedAuthor(): boolean {
+    return this.#config.trustedAuthorsOnly;
+  }
+
+  /** 토큰이 설정돼 있는지(값은 내보내지 않는다). */
+  hasToken(): boolean {
+    return this.#config.token !== null;
+  }
+
+  // ---------------------------------------------------------------- 저장소
+
+  async project(repo: string): Promise<Project> {
+    const [o, r] = ownerRepo(repo);
+    const p = (await this.#send('GET', `/repos/${seg(o)}/${seg(r)}`)).body;
+    if (!isRecord(p) || p.id == null) {
+      throw new Error(`GitHub 저장소 조회 실패: ${repo}`);
+    }
+    const path = text(p, 'full_name', repo);
+    return {
+      id: Number(p.id),
+      path,
+      defaultBranch: text(p, 'default_branch', 'main'),
+      httpUrl: text(p, 'clone_url', cloneUrl(this.#config, path)),
+      webUrl: text(p, 'html_url', repoUrl(this.#config, path)),
+      ownerType: text(p.owner, 'type', ''),
+    };
+  }
+
+  /** 원격에 브랜치가 있는지. 404 → false(그 밖의 실패는 예외). */
+  async branchExists(repo: string, branch: string | null | undefined): Promise<boolean> {
+    if (branch == null || branch.trim() === '') {
+      return false;
+    }
+    const [o, r] = ownerRepo(repo);
+    try {
+      const b = (await this.#send('GET', `/repos/${seg(o)}/${seg(r)}/branches/${seg(branch)}`)).body;
+      return isRecord(b) && b.name != null;
+    } catch (e) {
+      if (e instanceof GitHubError && e.status === 404) {
+        return false;
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * 브랜치 이름 목록(최대 100개, GitHub 가 주는 순서). `search` 가 있으면 이름에 포함된 것만. 질의 탭의 브랜치 선택용.
+   * GitHub 는 브랜치 목록의 정렬·검색을 지원하지 않아 첫 쪽을 받아 거른다.
+   */
+  async branches(repo: string, search: string | null | undefined): Promise<string[]> {
+    const [o, r] = ownerRepo(repo);
+    const arr = (await this.#send('GET', `/repos/${seg(o)}/${seg(r)}/branches?per_page=${MAX_PER_PAGE}`)).body;
+    const needle = (search ?? '').trim().toLowerCase();
+    const out: string[] = [];
+    for (const n of records(arr)) {
+      const name = text(n, 'name', '');
+      if (name !== '' && (needle === '' || name.toLowerCase().includes(needle))) {
+        out.push(name);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 토큰의 내 소유 저장소(최근 갱신 순). 쪽당 100개, 최대 `MAX_REPO_PAGES` 쪽. 다음 쪽이 없으면(100개 미만이거나 Link 에 next 없음) 멈춘다.
+   * 소유자가 개인 계정(User)이 아닌 항목(조직)은 버린다. 화면이 창을 열 때만 부른다.
+   */
+  async ownRepos(): Promise<RepoList> {
+    if (!this.hasToken()) {
+      throw new GitHubError('UNAUTHORIZED', -1, 'GitHub 토큰이 설정되지 않았습니다');
+    }
+    const repos: Repo[] = [];
+    let truncated = false;
+    for (let page = 1; page <= MAX_REPO_PAGES; page++) {
+      const raw = await this.#send('GET', `/user/repos?affiliation=owner&sort=updated&per_page=${MAX_PER_PAGE}&page=${page}`);
+      const received = Array.isArray(raw.body) ? raw.body.length : 0;
+      for (const n of records(raw.body)) {
+        const repo = toRepo(n);
+        if (repo !== null) {
+          repos.push(repo);
+        }
+      }
+      if (received < MAX_PER_PAGE || !(raw.headers.get('link') ?? '').includes('rel="next"')) {
+        break;
+      }
+      truncated = page === MAX_REPO_PAGES;
+    }
+    return { repos, truncated };
+  }
+
+  // ---------------------------------------------------------------- 이슈
+
+  /** 라벨이 붙은 열린 이슈(오래된 순, PR 제외, 최대 50건). `label` 이 비면 열린 이슈 전부. */
+  async openIssues(repo: string, label: string | null | undefined): Promise<Issue[]> {
+    const [o, r] = ownerRepo(repo);
+    const lbl = (label ?? '').trim();
+    const query = `state=open&sort=created&direction=asc&per_page=${MAX_PER_PAGE}${lbl === '' ? '' : `&labels=${seg(lbl)}`}`;
+    return issuesOnly((await this.#send('GET', `/repos/${seg(o)}/${seg(r)}/issues?${query}`)).body, 50);
+  }
+
+  /** 열린 이슈 최근 갱신 순(라벨 무관, PR 제외, 최대 `limit`≤100건) — 에이전트 화면 「이슈 목록」용. */
+  async recentOpenIssues(repo: string, limit: number): Promise<Issue[]> {
+    const [o, r] = ownerRepo(repo);
+    const arr = (await this.#send('GET', `/repos/${seg(o)}/${seg(r)}/issues?state=open&sort=updated&direction=desc&per_page=${MAX_PER_PAGE}`)).body;
+    return issuesOnly(arr, Math.max(1, Math.min(limit, MAX_PER_PAGE)));
+  }
+
+  async issue(repo: string, number: number): Promise<Issue> {
+    const [o, r] = ownerRepo(repo);
+    const n = (await this.#send('GET', `/repos/${seg(o)}/${seg(r)}/issues/${issueNumber(number)}`)).body;
+    if (!isRecord(n) || n.number == null) {
+      throw new Error(`GitHub 이슈 조회 실패: ${repo}#${number}`);
+    }
+    if ('pull_request' in n) {
+      throw new Error(`${repo}#${number} 는 이슈가 아니라 풀 리퀘스트입니다.`);
+    }
+    return toIssue(n);
+  }
+
+  /** 이슈 등록(화면의 「새 이슈」). `labels` 는 쉼표 구분, 비면 라벨 없이. */
+  async createIssue(repo: string, title: string, description: string | null | undefined, labels: string | null | undefined): Promise<Issue> {
+    const [o, r] = ownerRepo(repo);
+    const body: Json = { title, body: description ?? '' };
+    if (labels != null && labels.trim() !== '') {
+      body.labels = labels
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s !== '');
+    }
+    const n = (await this.#send('POST', `/repos/${seg(o)}/${seg(r)}/issues`, body)).body;
+    if (!isRecord(n) || n.number == null) {
+      throw new Error(`GitHub 이슈 등록 실패: ${repo}`);
+    }
+    log.info(`GitHub 이슈 등록 repo=${repo} number=${Number(n.number)}`);
+    return toIssue(n);
+  }
+
+  /** 이슈 코멘트 글 목록(`작성자: 본문`) — 분석 맥락으로 쓴다. 신뢰 작성자 확인이 켜져 있으면 OWNER/MEMBER/COLLABORATOR 의 것만. */
+  async issueNotes(repo: string, number: number, limit: number): Promise<string[]> {
+    const [o, r] = ownerRepo(repo);
+    const perPage = Math.max(1, Math.min(limit, MAX_PER_PAGE));
+    const arr = (await this.#send('GET', `/repos/${seg(o)}/${seg(r)}/issues/${issueNumber(number)}/comments?per_page=${perPage}`)).body;
+    const out: string[] = [];
+    for (const c of records(arr)) {
+      if (this.#config.trustedAuthorsOnly && !isTrustedAssociation(text(c, 'author_association', ''))) {
+        continue;
+      }
+      out.push(`${text(c.user, 'login', '?')}: ${text(c, 'body', '')}`);
+    }
+    return out;
+  }
+
+  async comment(repo: string, number: number, body: string): Promise<void> {
+    const [o, r] = ownerRepo(repo);
+    await this.#send('POST', `/repos/${seg(o)}/${seg(r)}/issues/${issueNumber(number)}/comments`, { body });
+    log.info(`GitHub 이슈 코멘트 작성 repo=${repo} number=${number}`);
+  }
+
+  /** Draft PR 생성(`head` = 작업 브랜치, `base` = 대상 브랜치). 돌려주는 값: PR 웹 주소. */
+  async createPullRequest(repo: string, head: string, base: string, title: string, description: string): Promise<string> {
+    const [o, r] = ownerRepo(repo);
+    const pr = (await this.#send('POST', `/repos/${seg(o)}/${seg(r)}/pulls`, { title, head, base, body: description, draft: true })).body;
+    const url = text(pr, 'html_url', '');
+    log.info(`GitHub PR 생성 repo=${repo} ${head} -> ${base} url=${url}`);
+    return url;
+  }
+
+  // ---------------------------------------------------------------- 설치 점검용
+
+  /** 저장소 접근 점검. 형식이 틀리면 호출 없이 실패 결과. */
+  async probeRepo(repo: string): Promise<Probe> {
+    let parts: [string, string];
+    try {
+      parts = ownerRepo(repo);
+    } catch {
+      return { ok: false, status: -1, kind: 'REJECTED', message: '저장소 형식 오류(owner/repo)', tokenExpiration: null };
+    }
+    return this.probe(`/repos/${seg(parts[0])}/${seg(parts[1])}`);
+  }
+
+  /** `apiPath`(예: `/user`)를 GET 해 상태·만료 헤더를 돌려준다. 예외를 던지지 않는다. 경로는 부르는 쪽이 만든 고정 글이어야 한다. */
+  async probe(apiPath: string): Promise<Probe> {
+    try {
+      const raw = await this.#exchange('GET', apiPath);
+      const tokenExpiration = raw.headers.get(EXPIRATION_HEADER);
+      if (raw.status < 400) {
+        return { ok: true, status: raw.status, kind: null, message: '', tokenExpiration };
+      }
+      const e = this.#failure(raw);
+      return { ok: false, status: raw.status, kind: e.kind, message: e.message, tokenExpiration };
+    } catch (e) {
+      if (e instanceof GitHubError) {
+        return { ok: false, status: e.status, kind: e.kind, message: e.message, tokenExpiration: null };
+      }
+      return { ok: false, status: -1, kind: 'OTHER', message: 'GitHub 호출 실패', tokenExpiration: null };
+    }
+  }
+
+  // ---------------------------------------------------------------- 내부
+
+  async #send(method: string, path: string, body?: Json): Promise<Raw> {
+    const raw = await this.#exchange(method, path, body);
+    if (raw.status >= 400) {
+      throw this.#failure(raw);
+    }
+    return raw;
+  }
+
+  async #exchange(method: string, path: string, body?: Json): Promise<Raw> {
+    const policy = apiUrlPolicy(this.#config);
+    if (policy === 'INSECURE') {
+      // 평문 http 로는 토큰도 요청도 보내지 않는다
+      throw new GitHubError('NETWORK', -1, 'GitHub API 주소는 https 여야 합니다(GITHUB_API_URL)');
+    }
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': API_VERSION,
+      'User-Agent': 'dev-agent',
+    };
+    if (this.#config.token !== null) {
+      headers.Authorization = `Bearer ${this.#config.token}`;
+    }
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    let response: Response;
+    let bytes: Uint8Array;
+    try {
+      response = await this.#fetch(this.#config.apiUrl + path, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        // 다른 곳으로 넘기는 응답을 따라가지 않는다(토큰이 든 요청이 다른 호스트로 가지 않게)
+        redirect: 'manual',
+        signal: AbortSignal.timeout(this.#timeoutMs),
+      });
+      bytes = await readCapped(response, MAX_RESPONSE_BYTES);
+    } catch (e) {
+      if (e instanceof GitHubError) {
+        throw e;
+      }
+      // 오류 글에는 종류만 싣는다(주소·헤더가 섞여 나오지 않게)
+      throw new GitHubError('NETWORK', -1, `GitHub 연결 실패(${e instanceof Error ? e.name : 'Error'})`);
+    }
+    let json: unknown = null;
+    if (bytes.length > 0) {
+      try {
+        json = JSON.parse(new TextDecoder().decode(bytes));
+      } catch {
+        json = null;
+      }
+    }
+    return { status: response.status, headers: response.headers, body: json };
+  }
+
+  #failure(raw: Raw): GitHubError {
+    const message = text(raw.body, 'message', '');
+    const remainingZero = (raw.headers.get('x-ratelimit-remaining') ?? '').trim() === '0';
+    const retryAfter = raw.headers.get('retry-after') !== null;
+    const kind = classify(raw.status, remainingZero, retryAfter, message);
+    const label =
+      kind === 'UNAUTHORIZED'
+        ? '토큰 무효·만료'
+        : kind === 'NOT_ACCESSIBLE'
+          ? '접근 불가(저장소 없음 또는 토큰 범위 밖)'
+          : kind === 'RATE_LIMITED'
+            ? '응답 한도 초과'
+            : kind === 'REJECTED'
+              ? '요청 거부'
+              : '오류';
+    const detail = this.#sanitize(message);
+    return new GitHubError(kind, raw.status, `GitHub ${raw.status} ${label}${detail === '' ? '' : `: ${detail}`}`);
+  }
+
+  /** GitHub 오류 문구에서 토큰 값을 가리고 길이를 줄인다. */
+  #sanitize(s: string): string {
+    let t = s.trim().replace(/\s+/g, ' ');
+    if (this.#config.token !== null) {
+      t = t.replaceAll(this.#config.token, '***');
+    }
+    return t.length > MAX_MESSAGE_CHARS ? `${t.slice(0, MAX_MESSAGE_CHARS)}…` : t;
+  }
+}
+
+/** 본문을 상한까지만 읽는다. 넘으면 연결 실패로 본다. */
+async function readCapped(response: Response, max: number): Promise<Uint8Array> {
+  if (response.body === null) {
+    return new Uint8Array(0);
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = response.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    size += value.length;
+    if (size > max) {
+      await reader.cancel().catch(() => undefined);
+      throw new GitHubError('NETWORK', -1, 'GitHub 응답이 너무 큽니다');
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
+/** 경로·질의에 넣을 값 하나. */
+function seg(value: string): string {
+  return encodeURIComponent(value);
+}
+
+function issueNumber(n: number): string {
+  if (!Number.isSafeInteger(n) || n < 0) {
+    throw new Error(`이슈 번호가 올바르지 않습니다: ${n}`);
+  }
+  return String(n);
+}
+
+function toRepo(n: Json): Repo | null {
+  const path = text(n, 'full_name', '');
+  if (path === '' || text(n.owner, 'type', '') !== 'User') {
+    return null; // 조직 소유 등은 제외
+  }
+  return {
+    path,
+    defaultBranch: text(n, 'default_branch', 'main'),
+    isPrivate: n.private === true,
+    archived: n.archived === true,
+    fork: n.fork === true,
+    updatedAt: text(n, 'updated_at', ''),
+    webUrl: text(n, 'html_url', ''),
+  };
+}
+
+function issuesOnly(arr: unknown, limit: number): Issue[] {
+  const out: Issue[] = [];
+  for (const n of records(arr)) {
+    if ('pull_request' in n) {
+      continue; // 이슈 목록 API 는 PR 도 섞어 준다
+    }
+    out.push(toIssue(n));
+    if (out.length >= limit) {
+      break;
+    }
+  }
+  return out;
+}
+
+function toIssue(n: Json): Issue {
+  const labels: string[] = [];
+  if (Array.isArray(n.labels)) {
+    for (const l of n.labels) {
+      labels.push(typeof l === 'string' ? l : text(l, 'name', ''));
+    }
+  }
+  return {
+    iid: Number(n.number ?? 0),
+    title: text(n, 'title', ''),
+    description: text(n, 'body', ''),
+    webUrl: text(n, 'html_url', ''),
+    labels,
+    author: text(n.user, 'login', '?'),
+    authorAssociation: text(n, 'author_association', ''),
+    createdAt: text(n, 'created_at', ''),
+    state: text(n, 'state', 'open'),
+  };
+}
+
+function isRecord(v: unknown): v is Json {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function records(v: unknown): Json[] {
+  return Array.isArray(v) ? v.filter(isRecord) : [];
+}
+
+/** 필드 값을 글로. 없거나 null 이면 기본값(숫자·참거짓은 글로 바꾼다). */
+function text(n: unknown, field: string, fallback: string): string {
+  if (!isRecord(n)) {
+    return fallback;
+  }
+  const v = n[field];
+  if (typeof v === 'string') {
+    return v;
+  }
+  return typeof v === 'number' || typeof v === 'boolean' ? String(v) : fallback;
+}
