@@ -9,6 +9,7 @@ import { agentSettingsRoutes } from '../http/agent-settings-routes.ts';
 import { issueRoutes } from '../http/issue-routes.ts';
 import { maintainRoutes } from '../http/maintain-routes.ts';
 import { mcpRoutes } from '../http/mcp-routes.ts';
+import { notificationRoutes } from '../http/notification-routes.ts';
 import { researchRoutes } from '../http/research-routes.ts';
 import { routineRoutes } from '../http/routine-routes.ts';
 import { skillRoutes } from '../http/skill-routes.ts';
@@ -175,6 +176,7 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
       workspaceRoutes(workspaces),
       skillRoutes(skills),
       mcpRoutes(mcp),
+      notificationRoutes(notifications),
       maintainRoutes(maintain),
       agentSettingsRoutes(agentConfig),
       // 구성 묶음: 계정·토큰은 넣지 않는다. MCP 서버는 저장 검증을 그대로 타 비밀 헤더가 든 묶음은 거부된다
