@@ -1,0 +1,122 @@
+# Dev Agent 설치 (실행 파일)
+
+Dev Agent 는 이 PC 에서 도는 에이전트 운용 플랫폼입니다. 실행 파일 하나를 받아 실행하면 브라우저 화면(`http://127.0.0.1:8777/`)이 뜹니다. JDK·Node.js·DB 서버를 따로 설치하지 않아도 됩니다.
+
+## 1. 받기
+
+릴리스 페이지에서 내 PC 에 맞는 파일 하나를 받습니다.
+
+| PC | 파일 |
+|---|---|
+| Windows (x64) | `dev-agent-windows-x64.exe` |
+| macOS (Apple Silicon — M1 이후) | `dev-agent-macos-arm64` |
+| macOS (Intel) | `dev-agent-macos-x64` |
+| Linux (x64) | `dev-agent-linux-x64` |
+| Linux (ARM64) | `dev-agent-linux-arm64` |
+
+받은 파일이 온전한지는 `SHA256SUMS.txt` 로 확인할 수 있습니다.
+
+```sh
+# macOS·Linux (받은 파일과 SHA256SUMS.txt 가 같은 폴더에 있을 때)
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+```
+
+```powershell
+# Windows PowerShell — 출력한 값이 SHA256SUMS.txt 의 그 파일 줄과 같아야 합니다
+(Get-FileHash .\dev-agent-windows-x64.exe -Algorithm SHA256).Hash.ToLower()
+```
+
+## 2. 준비
+
+- **Claude Code**: 에이전트가 Claude Code 를 씁니다. 설치한 뒤 터미널에서 `claude` 를 한 번 실행해 **구독 계정으로 로그인**해 둡니다(API 키는 쓰지 않습니다).
+- **Git**: 이슈 에이전트·작업 공간이 씁니다. `git --version` 이 답하면 됩니다.
+- Windows 는 **Git Bash** 도 필요합니다(Git for Windows 에 들어 있습니다). Claude Code 가 명령을 실행할 때 씁니다.
+- Node.js 는 없어도 됩니다. 있으면 화면 스크립트 문법 검사(`node --check`)와 npx 로 띄우는 MCP 서버를 쓸 수 있습니다.
+
+## 3. 실행
+
+실행 파일을 둘 폴더를 하나 정합니다. 그 폴더가 **홈**입니다. 설정(`.env`)과 데이터(`dev-agent.db`)가 그 폴더에 생깁니다.
+
+macOS·Linux:
+
+```sh
+mkdir -p ~/dev-agent && cd ~/dev-agent
+mv ~/Downloads/dev-agent-macos-arm64 ./dev-agent   # 받은 파일 이름에 맞게
+chmod +x ./dev-agent
+./dev-agent
+```
+
+Windows(PowerShell):
+
+```powershell
+mkdir $HOME\dev-agent; cd $HOME\dev-agent
+Move-Item $HOME\Downloads\dev-agent-windows-x64.exe .\dev-agent.exe
+.\dev-agent.exe
+```
+
+브라우저에서 `http://127.0.0.1:8777/` 을 엽니다. 끌 때는 실행한 창에서 Ctrl+C 를 누르거나 화면의 「종료」를 누릅니다.
+
+- **macOS 에서 「확인되지 않은 개발자」라며 열리지 않으면**: 서명(공증)하지 않은 파일이라 그렇습니다. 받은 파일의 격리 표시를 지운 뒤 다시 실행합니다.
+  ```sh
+  xattr -d com.apple.quarantine ./dev-agent
+  ```
+- **Windows 에서 「PC 보호」 창이 뜨면**: 「추가 정보」 → 「실행」을 누릅니다.
+- 포트 8777 을 이미 쓰고 있으면 `.env` 의 `ADMIN_PORT` 를 바꿉니다.
+
+## 4. 설정
+
+처음 실행하면 홈에 `.env` 틀이 생깁니다. 틀에는 자주 쓰는 키와 설명이 있습니다. 필요한 값을 채운 뒤 다시 실행합니다.
+
+- 이슈 에이전트: `ISSUE_ENABLED=true` 와 `GITHUB_TOKEN`
+- 메신저(선택): `PLATFORM_MESSENGER=telegram` 과 `TELEGRAM_BOT_TOKEN`·`TELEGRAM_CHAT_ID`
+- 에이전트 작업 디렉터리(`ISSUE_WORK_DIR`): 대상 저장소를 받아 두는 곳입니다. 기본은 홈 안의 `work/` 이고, 바꿀 때만 넣습니다. 상대 경로는 홈 기준입니다.
+
+`.env` 에는 토큰이 들어가니 남과 나누지 않습니다. 설정이 맞는지는 화면 「플랫폼」 탭의 **설치 점검**에서 봅니다. 실행 파일만으로 확인하려면 다음 명령을 씁니다. 임시 폴더에서 한 번 띄워 상태 API 와 첫 화면이 답하는지 본 뒤 끝냅니다.
+
+```sh
+./dev-agent --check
+```
+
+## 5. 옛 판(Java)에서 옮기기
+
+예전 판(`dev-agent.jar`)을 쓰던 데이터는 명령 하나로 옮깁니다. 이슈 세션·질의·작업 공간·스킬·루틴·알림 등이 대상입니다. 옛 앱을 끈 뒤에 합니다.
+
+```sh
+# 옛 판을 실행하던 폴더에서 바로 바꿀 때
+./dev-agent --import .
+# 다른 폴더의 옛 설치를 옮길 때
+./dev-agent --import /path/to/old-home
+```
+
+- 옛 판의 `.env` 는 키 이름이 같아서 그대로 쓸 수 있습니다. `DB_*` 줄은 더 쓰지 않습니다.
+- `ISSUE_WORK_DIR` 를 옛 판과 같은 곳으로 두면 첨부·되돌리기 지점·세션을 이어서 씁니다.
+- 새 판을 이미 한 번 띄웠다면 `--replace` 를 붙입니다. 지금 데이터의 사본(`dev-agent.db.before-import`)을 떠 둔 뒤 바꿉니다.
+
+## 6. 서비스로 띄우기 (Linux, systemd)
+
+PC 를 켤 때 자동으로 뜨게 하고, 화면의 「재시작」 버튼도 쓰려면 systemd 서비스로 둡니다. 릴리스의 `dev-agent.service` 를 받아 `<...>` 자리를 채웁니다. 자리마다 설명이 파일 안에 있습니다.
+
+```sh
+sudo cp dev-agent.service /etc/systemd/system/dev-agent.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now dev-agent
+journalctl -u dev-agent -f        # 로그
+```
+
+- `User=` 계정으로 `claude` 에 로그인해 두어야 합니다. 로그인 정보는 그 계정의 `~/.claude` 에 있습니다.
+- 화면의 「재시작」은 종료 코드 10 으로 끝나고, systemd 가 다시 띄웁니다. 「종료」는 다시 띄우지 않습니다.
+- 감시자 없이 직접 실행했을 때는 「재시작」을 거부합니다. 끄고 다시 실행하면 됩니다.
+
+macOS·Windows 는 아직 서비스 등록 파일을 주지 않습니다. 직접 실행합니다.
+
+## 7. 새 버전으로 바꾸기
+
+1. 앱을 끕니다. 서비스면 `sudo systemctl stop dev-agent` 입니다.
+2. 실행 파일을 새 것으로 바꿉니다. 이름은 그대로 둡니다.
+3. 다시 실행합니다.
+
+DB 는 새 버전이 처음 뜰 때 알아서 올립니다. 올리기 전 사본은 `dev-agent.db.before-upgrade` 에 남습니다.
+
+## 라이선스
+
+함께 배포하는 서드파티 소프트웨어와 그 라이선스는 `THIRD_PARTY_NOTICES.md` 에 있습니다.
