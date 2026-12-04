@@ -10,6 +10,7 @@ import { loadConfig } from './config/config.ts';
 import { readEnvFile } from './config/env.ts';
 import { type AppDatabase, openDatabase } from './db/database.ts';
 import { createHandler } from './http/app.ts';
+import { runImport } from './importer/cli.ts';
 import { type Listener, PortInUseError, listen } from './http/listen.ts';
 import { systemRoutes } from './http/system-routes.ts';
 import { log } from './log.ts';
@@ -19,6 +20,7 @@ import { supervised } from './platform/run-mode.ts';
  * 진입점. 작업 디렉터리(홈)는 실행한 현재 디렉터리다.
  * `--check`: 임시 홈에서 첫 기동(설정 틀·DB 만들기)을 하고 상태 API 가 답하는지 스스로 확인한 뒤 끝낸다
  * (빌드한 실행 파일의 기동 확인용 — 실행한 폴더에는 아무것도 남기지 않는다).
+ * `--import <원본> [--replace]`: 옛 설치(Java 판)의 DB 를 이 홈으로 옮기고 끝낸다(`importer/cli.ts`).
  */
 async function main(): Promise<void> {
   const checkOnly = process.argv.includes('--check');
@@ -117,4 +119,7 @@ async function selfCheck(port: number): Promise<boolean> {
   }
 }
 
+if (process.argv.includes('--import')) {
+  process.exit(await runImport(process.argv.slice(2), process.cwd()));
+}
 await main();
