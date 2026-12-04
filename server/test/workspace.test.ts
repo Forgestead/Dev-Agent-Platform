@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 
 import { AgentError, isSessionMissing } from '../src/agent/coding-agent.ts';
+import { realPath } from '../src/platform/real-path.ts';
 import { MAX_PENDING_PER_TURN, WorkspaceApprovals } from '../src/workspace/approvals.ts';
 import { bashLimitMinutes, systemPrompt } from '../src/workspace/prompts.ts';
 import { READ_TOOLS } from '../src/workspace/service.ts';
@@ -27,7 +28,8 @@ import {
 let dir: string;
 
 beforeEach(() => {
-  dir = realpathSync(mkdtempSync(join(tmpdir(), 'workspace-test-')));
+  // checkPath 와 같은 함수로 실제 경로를 구한다(Bun 의 것은 Windows 의 짧은 이름을 펴지 않는다)
+  dir = realPath(mkdtempSync(join(tmpdir(), 'workspace-test-')));
 });
 afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
@@ -176,8 +178,8 @@ describe('폴더 경로 확인', () => {
   test('있는 폴더를 받고 따옴표를 벗긴다(탐색기 「경로로 복사」)', () => {
     const sub = join(dir, 'paper');
     mkdirSync(sub);
-    expect(checkPath(sub, null)).toBe(realpathSync(sub));
-    expect(checkPath(`  "${sub}"  `, null)).toBe(realpathSync(sub));
+    expect(checkPath(sub, null)).toBe(realPath(sub));
+    expect(checkPath(`  "${sub}"  `, null)).toBe(realPath(sub));
   });
 
   test('빈 값·상대 경로·없는 경로·파일은 받지 않는다', () => {
@@ -195,7 +197,7 @@ describe('폴더 경로 확인', () => {
     expect(() => checkPath(dir, dir)).toThrow('사용자 홈 폴더 전체는 등록할 수 없습니다');
     const inside = join(dir, 'work');
     mkdirSync(inside);
-    expect(checkPath(inside, dir)).toBe(realpathSync(inside));
+    expect(checkPath(inside, dir)).toBe(realPath(inside));
   });
 });
 

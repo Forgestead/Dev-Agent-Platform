@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -6,6 +6,7 @@ import { type WorkspaceConfig, workspaceConfig } from '../../src/config/workspac
 import { type AppDatabase, openMemoryDatabase } from '../../src/db/database.ts';
 import { IssueEventBus } from '../../src/issue/event-bus.ts';
 import { Notifications } from '../../src/notify/notifications.ts';
+import { realPath } from '../../src/platform/real-path.ts';
 import type { AgentModels } from '../../src/setting/agent-settings.ts';
 import { WorkspaceApprovals } from '../../src/workspace/approvals.ts';
 import { WorkspaceCheckpoints } from '../../src/workspace/checkpoints.ts';
@@ -61,7 +62,8 @@ export function workspaceHarness(options: WorkspaceHarnessOptions = {}): Workspa
   const env: Record<string, string> = { ...options.env };
   const config = workspaceConfig((key) => env[key]);
   const database = openMemoryDatabase();
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'workspace-harness-')));
+  // 서비스와 같은 함수로 실제 경로를 구한다(Bun 의 realpathSync 는 Windows 의 짧은 이름 RUNNER~1 을 펴지 않는다)
+  const root = realPath(mkdtempSync(join(tmpdir(), 'workspace-harness-')));
   const home = join(root, 'home');
   mkdirSync(home);
   let clock = Date.UTC(2026, 10, 16, 0, 0, 0);
@@ -103,7 +105,7 @@ export function workspaceHarness(options: WorkspaceHarnessOptions = {}): Workspa
   const folder = (name: string) => {
     const dir = join(root, 'folders', name);
     mkdirSync(dir, { recursive: true });
-    return realpathSync(dir);
+    return realPath(dir);
   };
 
   return {
