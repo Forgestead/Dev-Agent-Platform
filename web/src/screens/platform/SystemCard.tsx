@@ -280,9 +280,8 @@ function BundleDialog({
       return;
     }
     toast(r.result + (r.errors?.length ? ` — ${r.errors[0]}` : ''), r.ok ? 'ok' : 'err');
-    if (r.ok) {
-      onImported();
-    }
+    // 일부가 거부돼도(ok=false) 나머지는 이미 들어갔다 — 카드를 다시 읽는다(옛 모델 값을 그대로 두면 「저장」이 가져온 설정을 덮는다)
+    onImported();
   };
   return (
     <dialog className="bundle-confirm" id="bundleDlg" aria-labelledby="bcTitle" ref={dlg} onClose={onClose}>
