@@ -20,6 +20,10 @@ import { realPath, sameFile } from '../platform/real-path.ts';
  * Claude 세션(작업 디렉터리 기준으로 저장된다)도 세션 디렉터리에 고정된다.
  *
  * 푸시는 컨벤션 접두어(`{유형}/…`)로 시작하는 브랜치에만 한다 — 기본 브랜치 직접 푸시 차단.
+ *
+ * 기준 clone 을 건드리는 작업(clone·fetch·worktree 추가/제거, 참고 worktree 맞추기·되돌리기, 커밋·푸시)은 저장소마다 차례로 돈다
+ * (`#serial`). 이슈 세션 여럿과 질의가 같은 저장소를 함께 쓰므로, 겹치면 clone 이 같은 폴더에 두 번 돌고 fetch·worktree 가
+ * 서로의 잠금 파일(`*.lock`)에 걸린다. 차례는 이 프로세스 안에서만 지킨다(같은 작업 디렉터리를 다른 인스턴스와 나눠 쓰지 않는다).
  */
 
 const TIMEOUT_MS = 10 * 60 * 1000;
@@ -83,6 +87,8 @@ export class GitRunner {
   readonly #issue: GitRunnerOptions['issue'];
   readonly #github: GitHubConfig;
   readonly #timeoutMs: number;
+  /** 저장소(기준 clone 경로)마다 마지막으로 걸린 작업. 끝나면(실패해도) 다음 작업이 시작한다. */
+  readonly #queues = new Map<string, Promise<void>>();
 
   constructor(options: GitRunnerOptions) {
     this.#workDir = resolve(options.workDir);
@@ -112,32 +118,36 @@ export class GitRunner {
    * 세션 작업트리 준비: 기준 clone(처음 한 번) → fetch → 기존 worktree 제거 → `origin/<기본 브랜치>` 에서 새 worktree.
    * 돌려주는 값: 세션 디렉터리.
    */
-  async prepare(projectPath: string, httpUrl: string, defaultBranch: string, iid: number): Promise<string> {
-    const base = await this.#ensureClone(projectPath, httpUrl, 'git clone');
-    const dir = this.sessionDir(projectPath, iid);
-    await this.cleanup(projectPath, iid);
-    mkdirs(dirname(dir), 'worktree 디렉터리 생성 실패');
-    await this.#run(base, 'worktree', 'add', '--force', '--detach', '--quiet', dir, `origin/${defaultBranch}`);
-    return dir;
+  prepare(projectPath: string, httpUrl: string, defaultBranch: string, iid: number): Promise<string> {
+    return this.#serial(this.repoDir(projectPath), async () => {
+      const base = await this.#ensureClone(projectPath, httpUrl, 'git clone');
+      const dir = this.sessionDir(projectPath, iid);
+      await this.#cleanup(projectPath, iid);
+      mkdirs(dirname(dir), 'worktree 디렉터리 생성 실패');
+      await this.#run(base, 'worktree', 'add', '--force', '--detach', '--quiet', dir, `origin/${defaultBranch}`);
+      return dir;
+    });
   }
 
   /**
    * 참고 저장소 준비: 기준 clone(처음 한 번) → fetch → `origin/<branch>` 를 가리키는 detached worktree 를 만들거나 그 커밋으로 맞춘다.
    * 이슈 본문의 「참고 저장소」로 적힌 다른 프로젝트를 에이전트가 읽게 하는 용도. 돌려주는 값: worktree 디렉터리.
    */
-  async prepareReference(projectPath: string, httpUrl: string, branch: string): Promise<string> {
-    const base = await this.#ensureClone(projectPath, httpUrl, 'git clone(참고)');
+  prepareReference(projectPath: string, httpUrl: string, branch: string): Promise<string> {
     const dir = this.referenceDir(projectPath, branch);
-    if (existsSync(join(dir, '.git'))) {
-      this.verifyWorktree(dir);
-      await this.#run(dir, 'checkout', '--quiet', '--force', '--detach', `origin/${branch}`);
-      await this.#run(dir, 'clean', '-fdq');
+    return this.#serial(this.repoDir(projectPath), async () => {
+      const base = await this.#ensureClone(projectPath, httpUrl, 'git clone(참고)');
+      if (existsSync(join(dir, '.git'))) {
+        this.verifyWorktree(dir);
+        await this.#run(dir, 'checkout', '--quiet', '--force', '--detach', `origin/${branch}`);
+        await this.#run(dir, 'clean', '-fdq');
+        return dir;
+      }
+      mkdirs(dirname(dir), '참고 worktree 디렉터리 생성 실패');
+      await this.#run(base, 'worktree', 'prune');
+      await this.#run(base, 'worktree', 'add', '--force', '--detach', '--quiet', dir, `origin/${branch}`);
       return dir;
-    }
-    mkdirs(dirname(dir), '참고 worktree 디렉터리 생성 실패');
-    await this.#run(base, 'worktree', 'prune');
-    await this.#run(base, 'worktree', 'add', '--force', '--detach', '--quiet', dir, `origin/${branch}`);
-    return dir;
+    });
   }
 
   async #ensureClone(projectPath: string, httpUrl: string, what: string): Promise<string> {
@@ -152,20 +162,28 @@ export class GitRunner {
   }
 
   /** 참고 worktree 의 변경(수정·추가 파일). 에이전트가 읽기 전용 약속을 어겼는지 실행 뒤에 본다. */
-  async referenceChanges(dir: string): Promise<string> {
-    this.verifyWorktree(dir);
-    return (await this.#run(dir, 'status', '--porcelain')).trim();
+  referenceChanges(dir: string): Promise<string> {
+    return this.#serial(queueKey(dir), async () => {
+      this.verifyWorktree(dir);
+      return (await this.#run(dir, 'status', '--porcelain')).trim();
+    });
   }
 
   /** 참고 worktree 를 원래 커밋으로 되돌린다(변경 버림 + 추가 파일 삭제). */
-  async resetReference(dir: string): Promise<void> {
-    this.verifyWorktree(dir);
-    await this.#run(dir, 'checkout', '--quiet', '--force', '--', '.');
-    await this.#run(dir, 'clean', '-fdq');
+  resetReference(dir: string): Promise<void> {
+    return this.#serial(queueKey(dir), async () => {
+      this.verifyWorktree(dir);
+      await this.#run(dir, 'checkout', '--quiet', '--force', '--', '.');
+      await this.#run(dir, 'clean', '-fdq');
+    });
   }
 
   /** 세션 작업트리 제거(종료·다시 시작할 때). 실패해도 예외 없이 로그만 남긴다. */
-  async cleanup(projectPath: string, iid: number): Promise<void> {
+  cleanup(projectPath: string, iid: number): Promise<void> {
+    return this.#serial(this.repoDir(projectPath), () => this.#cleanup(projectPath, iid));
+  }
+
+  async #cleanup(projectPath: string, iid: number): Promise<void> {
     const base = this.repoDir(projectPath);
     const dir = this.sessionDir(projectPath, iid);
     const hasBase = isDirectory(join(base, '.git'));
@@ -267,6 +285,11 @@ export class GitRunner {
     if (!this.isPushable(branch)) {
       throw new Error(`허용되지 않은 브랜치 이름(컨벤션 접두어 [${this.#issue.prefixes.join(', ')}]/… 만, 기준 브랜치 금지): ${branch}`);
     }
+    // 브랜치 만들기·푸시가 기준 clone 의 refs 를 고친다(같은 저장소의 fetch 와 겹치면 ref 잠금에 걸린다)
+    return this.#serial(queueKey(dir), () => this.#commitAndPush(dir, branch, message));
+  }
+
+  async #commitAndPush(dir: string, branch: string, message: string): Promise<string> {
     this.verifyWorktree(dir);
     await this.#run(dir, 'checkout', '--quiet', '-B', branch);
     await this.#run(dir, 'add', '-A');
@@ -390,6 +413,22 @@ export class GitRunner {
   }
 
   /** 로컬 명령(인증 없음). */
+  /** 같은 열쇠(기준 clone 경로)의 작업을 걸린 순서대로 하나씩 돌린다. 앞 작업의 실패는 다음 작업에 번지지 않는다. */
+  #serial<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const result = (this.#queues.get(key) ?? Promise.resolve()).then(work);
+    const tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#queues.set(key, tail);
+    void tail.then(() => {
+      if (this.#queues.get(key) === tail) {
+        this.#queues.delete(key); // 기다리는 작업이 없으면 비운다(저장소마다 쌓이지 않게)
+      }
+    });
+    return result;
+  }
+
   #run(cwd: string, ...args: string[]): Promise<string> {
     return this.#exec(cwd, false, args);
   }
@@ -461,6 +500,11 @@ function redact(args: readonly string[]): string[] {
 
 function truncate(text: string, maxChars: number): string {
   return text.length > maxChars ? `${text.slice(0, maxChars)}\n... (생략)` : text;
+}
+
+/** worktree 작업의 `#serial` 열쇠: 그 기준 clone 경로(`repoDir` 과 같은 글자). worktree 가 아니면 그 경로 자체. */
+function queueKey(dir: string): string {
+  return baseOf(dir) ?? resolve(dir);
 }
 
 function orDefault(s: string | null | undefined, fallback: string): string {

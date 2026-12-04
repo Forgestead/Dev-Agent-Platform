@@ -221,6 +221,33 @@ describe('실제 git 으로', () => {
     expect(existsSync(join(dir, 'extra.txt'))).toBe(false);
   });
 
+  test('같은 저장소를 함께 준비해도 겹치지 않는다(이슈 세션 여럿·질의가 기준 clone 을 함께 쓴다)', async () => {
+    const bare = origin();
+    // 처음 준비: 겹치면 clone 이 같은 폴더에 두 번 돌아 뒤의 것이 실패한다
+    const dirs = await Promise.all([
+      git.prepare('own/repo', bare, 'main', 1),
+      git.prepare('own/repo', bare, 'main', 2),
+      git.prepareReference('own/repo', bare, 'main'),
+      git.prepareReference('own/repo', bare, 'release/1.0'),
+    ]);
+    expect(dirs).toEqual([git.sessionDir('own/repo', 1), git.sessionDir('own/repo', 2), git.referenceDir('own/repo', 'main'), git.referenceDir('own/repo', 'release/1.0')]);
+    for (const d of dirs) {
+      expect(existsSync(join(d, 'a.txt'))).toBe(true);
+    }
+    // 다시 준비·정리·참고 확인이 섞여도 worktree 목록과 작업트리가 깨지지 않는다
+    await Promise.all([
+      git.prepare('own/repo', bare, 'main', 1),
+      git.cleanup('own/repo', 2),
+      git.prepareReference('own/repo', bare, 'main'),
+      git.referenceChanges(dirs[2]!),
+      git.resetReference(dirs[3]!),
+      git.prepareReference('own/repo', bare, 'release/1.0'),
+    ]);
+    expect(existsSync(dirs[1]!)).toBe(false);
+    expect(await git.hasChanges(dirs[0]!)).toBe(false);
+    expect(await git.referenceChanges(dirs[2]!)).toBe('');
+  });
+
   test('저장소의 훅이 커밋·푸시에서 실행되지 않는다', async () => {
     const bare = origin();
     const dir = await git.prepare('own/repo', bare, 'main', 12);
