@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite';
 import { afterAll, describe, expect, test } from 'bun:test';
 import { eq, is } from 'drizzle-orm';
 import { getTableConfig, SQLiteTable } from 'drizzle-orm/sqlite-core';
+import { type DrizzleSQLiteSnapshotJSON, generateSQLiteDrizzleJson, generateSQLiteMigration } from 'drizzle-kit/api';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -195,6 +196,86 @@ describe('마이그레이션', () => {
     sqlite.close();
   });
 
+  test('여럿을 올리다 하나가 실패하면 앞의 것도 적용되지 않는다', () => {
+    const sqlite = new Database(':memory:');
+    migrate(sqlite, [V1]);
+    const broken: Migration = { tag: '0002_broken', sql: 'ALTER TABLE missing ADD COLUMN x INTEGER;' };
+    expect(() => migrate(sqlite, [V1, V2, broken])).toThrow('0002_broken');
+    expect(sqlite.query('SELECT tag FROM schema_migration').all()).toEqual([{ tag: '0000_a' }]);
+    expect(sqlite.query<{ name: string }, []>('PRAGMA table_info(t)').all().map((c) => c.name)).toEqual(['id', 'v']);
+    sqlite.close();
+  });
+
+  test('올리다 실패한 뒤 다시 띄워도 사본은 올리기 전 모습이다', () => {
+    const h = home('retry');
+    const file = join(h, DB_FILE);
+    const backup = join(h, DB_BACKUP_FILE);
+    open(file, [V1], backup).close();
+    const broken: Migration = { tag: '0002_broken', sql: 'ALTER TABLE missing ADD COLUMN x INTEGER;' };
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      // 감시자가 다시 띄우는 경우처럼 두 번 실패한다
+      expect(() => open(file, [V1, V2, broken], backup)).toThrow(backup);
+      const kept = new Database(backup, { readonly: true });
+      expect(kept.query('SELECT tag FROM schema_migration').all()).toEqual([{ tag: '0000_a' }]);
+      kept.close();
+    }
+    // 원본도 그대로라 옛 버전으로 다시 열 수 있다
+    const old = open(file, [V1], backup);
+    expect(old.migrated.applied).toEqual([]);
+    old.close();
+  });
+
+  test('테이블을 다시 만드는 마이그레이션이 자식 행을 지우지 않는다', () => {
+    const sqlite = new Database(':memory:');
+    sqlite.run('PRAGMA foreign_keys = ON');
+    const base: Migration = {
+      tag: '0000_fk',
+      sql: [
+        'CREATE TABLE parent (id INTEGER PRIMARY KEY, name TEXT);',
+        'CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL REFERENCES parent(id) ON DELETE CASCADE);',
+      ].join('\n--> statement-breakpoint\n'),
+    };
+    migrate(sqlite, [base]);
+    sqlite.run("INSERT INTO parent (id, name) VALUES (1, 'p')");
+    sqlite.run('INSERT INTO child (id, parent_id) VALUES (10, 1)');
+
+    // drizzle-kit 이 컬럼 형식을 바꿀 때 만드는 모양: 새 테이블로 옮기고 옛 테이블을 지운다
+    const rebuild: Migration = {
+      tag: '0001_rebuild',
+      sql: [
+        'PRAGMA foreign_keys=OFF;',
+        'CREATE TABLE __new_parent (id INTEGER PRIMARY KEY, name TEXT NOT NULL);',
+        'INSERT INTO __new_parent (id, name) SELECT id, name FROM parent;',
+        'DROP TABLE parent;',
+        'ALTER TABLE __new_parent RENAME TO parent;',
+        'PRAGMA foreign_keys=ON;',
+      ].join('\n--> statement-breakpoint\n'),
+    };
+    migrate(sqlite, [base, rebuild]);
+    expect(sqlite.query('SELECT id, parent_id FROM child').all()).toEqual([{ id: 10, parent_id: 1 }]);
+    // 끝나면 외래 키 검사가 다시 켜져 있다
+    expect(sqlite.query<{ foreign_keys: number }, []>('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1);
+    expect(() => sqlite.run('INSERT INTO child (id, parent_id) VALUES (11, 99)')).toThrow();
+    sqlite.close();
+  });
+
+  test('외래 키가 어긋나게 되는 마이그레이션은 적용하지 않는다', () => {
+    const sqlite = new Database(':memory:');
+    sqlite.run('PRAGMA foreign_keys = ON');
+    const base: Migration = {
+      tag: '0000_fk',
+      sql: 'CREATE TABLE parent (id INTEGER PRIMARY KEY);\n--> statement-breakpoint\nCREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id));',
+    };
+    migrate(sqlite, [base]);
+    sqlite.run('INSERT INTO parent (id) VALUES (1)');
+    sqlite.run('INSERT INTO child (id, parent_id) VALUES (10, 1)');
+    const orphaning: Migration = { tag: '0001_orphan', sql: 'DELETE FROM parent;' };
+    expect(() => migrate(sqlite, [base, orphaning])).toThrow('외래 키');
+    expect(sqlite.query('SELECT count(*) AS n FROM parent').get()).toEqual({ n: 1 });
+    sqlite.close();
+  });
+
   test('더 새 버전이 쓰던 DB 는 손대지 않고 거부한다', () => {
     const sqlite = new Database(':memory:');
     migrate(sqlite, [V1, V2]);
@@ -238,7 +319,22 @@ describe('마이그레이션 목록', () => {
     }
   });
 
-  /** `schema.ts` 를 고치고 `bun run db:generate` 를 잊으면 여기서 걸린다(테이블·컬럼·NOT NULL·기본 키·인덱스 이름). */
+  /**
+   * `schema.ts` 를 고치고 `bun run db:generate` 를 잊으면 여기서 걸린다: drizzle-kit 이 마지막 스냅샷과 지금 스키마를
+   * 비교해 만들 SQL 이 없어야 한다(기본값·인덱스의 컬럼·유일 여부처럼 아래 테스트가 못 보는 차이까지 잡는다).
+   */
+  test('schema.ts 를 고치고 만들지 않은 마이그레이션이 없다', async () => {
+    const journal = JSON.parse(readFileSync(join(dir, 'meta/_journal.json'), 'utf8')) as {
+      entries: { idx: number; tag: string }[];
+    };
+    const last = journal.entries.reduce((a, b) => (b.idx > a.idx ? b : a));
+    const snapshotFile = join(dir, 'meta', `${String(last.idx).padStart(4, '0')}_snapshot.json`);
+    const previous = JSON.parse(readFileSync(snapshotFile, 'utf8')) as DrizzleSQLiteSnapshotJSON;
+    const current = await generateSQLiteDrizzleJson(schema, previous.id);
+    expect(await generateSQLiteMigration(previous, current)).toEqual([]);
+  });
+
+  /** 마이그레이션 SQL 이 실제로 만드는 것이 스키마와 같은지(테이블·컬럼·NOT NULL·기본 키·인덱스의 이름과 유일 여부). */
   test('마이그레이션을 적용한 DB 가 schema.ts 와 같다', () => {
     const d = openMemoryDatabase();
     const tables = (Object.values(schema) as unknown[]).filter((v): v is SQLiteTable => is(v, SQLiteTable));
@@ -257,12 +353,13 @@ describe('마이그레이션 목록', () => {
       expect(actual, config.name).toEqual(expected);
 
       const indexes = d.sqlite
-        .query<{ name: string }, []>(`PRAGMA index_list(${config.name})`)
+        .query<{ name: string; unique: number }, []>(`PRAGMA index_list(${config.name})`)
         .all()
-        .map((i) => i.name)
-        .filter((n) => !n.startsWith('sqlite_autoindex_'))
+        .filter((i) => !i.name.startsWith('sqlite_autoindex_'))
+        .map((i) => `${i.name}${i.unique === 1 ? ' (unique)' : ''}`)
         .sort();
-      expect(indexes, config.name).toEqual(config.indexes.map((i) => i.config.name).sort());
+      const declared = config.indexes.map((i) => `${i.config.name}${i.config.unique ? ' (unique)' : ''}`).sort();
+      expect(indexes, config.name).toEqual(declared);
     }
     d.close();
   });

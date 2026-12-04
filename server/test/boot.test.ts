@@ -63,16 +63,23 @@ describe('옛 설정 키', () => {
       ['DB_URL', 'jdbc:postgresql://x'],
       ['ISSUE_ENABLED', 'true'],
     ]);
-    const keys = findLegacyKeys(fileEnv.keys(), ['GITLAB_ENABLED', 'DB_PASSWORD', 'PATH']);
-    expect(keys).toEqual({ gitlab: ['GITLAB_ENABLED', 'GITLAB_TOKEN'], db: ['DB_PASSWORD', 'DB_URL'] });
+    const keys = findLegacyKeys(fileEnv.keys(), ['GITLAB_ENABLED', 'GITLAB_LABEL', 'PATH']);
+    expect(keys).toEqual({ gitlab: ['GITLAB_ENABLED', 'GITLAB_LABEL', 'GITLAB_TOKEN'], db: ['DB_URL'] });
 
     const hints = legacyHints(keys);
     expect(hints.length).toBe(2);
-    expect(hints[0]).toContain('GITLAB_ENABLED, GITLAB_TOKEN');
+    expect(hints[0]).toContain('GITLAB_ENABLED, GITLAB_LABEL, GITLAB_TOKEN');
     expect(hints[1]).toContain('dev-agent.db');
     // 값은 싣지 않는다
     expect(hints.join('\n')).not.toContain('secret-value');
     expect(hints.join('\n')).not.toContain('jdbc:');
+  });
+
+  test('DB 키는 .env 에 있을 때만 알린다', () => {
+    // DB_URL 같은 이름은 다른 프로젝트가 셸에 흔히 내보내 둔다 — 이 앱과 무관한 값으로 기동마다 경고하지 않는다
+    const os = ['DB_URL', 'DB_USERNAME', 'DB_PASSWORD', 'SPRING_DATASOURCE_URL'];
+    expect(legacyHints(findLegacyKeys(['ISSUE_ENABLED'], os))).toEqual([]);
+    expect(findLegacyKeys(['DB_PASSWORD'], os).db).toEqual(['DB_PASSWORD']);
   });
 
   test('옛 키가 없으면 안내도 없다', () => {

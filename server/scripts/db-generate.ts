@@ -1,6 +1,8 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+import { cleanEnv } from '../src/platform/child-env.ts';
+
 /**
  * `schema.ts` 의 변경으로 마이그레이션을 만든다.  사용: `bun run db:generate <이름>`  (예: `bun run db:generate add_workspace_tag`)
  *
@@ -17,8 +19,12 @@ if (name === undefined || !/^[a-z][a-z0-9_]*$/.test(name)) {
   process.exit(1);
 }
 
-const kit = Bun.spawnSync(['bunx', 'drizzle-kit', 'generate', '--name', name], {
+// 앱의 토큰이 도구로 넘어가지 않게: 환경은 cleanEnv 로 만들고, 자식 Bun 이 `.env` 를 스스로 읽지 않게 한다
+// (`bunx` 로 띄우면 node 가 없는 PC 에서 Bun 이 홈의 `.env` 를 읽어 들인다).
+const kitBin = resolve(root, 'node_modules/drizzle-kit/bin.cjs');
+const kit = Bun.spawnSync([process.execPath, '--no-env-file', kitBin, 'generate', '--name', name], {
   cwd: root,
+  env: cleanEnv(),
   stdio: ['inherit', 'inherit', 'inherit'],
 });
 if (kit.exitCode !== 0) {
