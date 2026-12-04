@@ -46,6 +46,10 @@ describe('Telegram 설정', () => {
 
   test('주소 종류: 기본 / 평문 http / 그 밖', () => {
     expect(apiUrlKind('https://api.telegram.org')).toBe('default');
+    // 평문 http 는 loopback 만 시험용으로 받는다 — 원격 http 는 모든 호출이 거부되는 주소다
+    expect(apiUrlKind('http://127.0.0.1:9')).toBe('insecure-loopback');
+    expect(apiUrlKind('http://proxy.example')).toBe('rejected');
+    expect(apiUrlKind('https://proxy.example')).toBe('custom');
     expect(apiUrlKind('http://127.0.0.1:9')).toBe('insecure-loopback');
     expect(apiUrlKind('HTTP://localhost')).toBe('insecure-loopback');
     expect(apiUrlKind('https://proxy.example.invalid')).toBe('custom');

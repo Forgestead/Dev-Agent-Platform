@@ -44,12 +44,15 @@ export function allowedChatId(config: TelegramConfig): number | null {
   return Number.isSafeInteger(id) ? id : null;
 }
 
-/** 화면에 싣는 API 주소의 종류(주소 원문은 싣지 않는다): 기본 / 평문 http(시험용) / 그 밖. */
-export type TelegramApiUrlKind = 'default' | 'insecure-loopback' | 'custom';
+/** 화면에 싣는 API 주소의 종류(주소 원문은 싣지 않는다): 기본 / 평문 http 의 loopback(시험용) / 그 밖의 https / 받지 않는 주소. */
+export type TelegramApiUrlKind = 'default' | 'insecure-loopback' | 'custom' | 'rejected';
 
 export function apiUrlKind(apiUrl: string): TelegramApiUrlKind {
   if (apiUrl === DEFAULT_TELEGRAM_API_URL) {
     return 'default';
+  }
+  if (!isSafeApiUrl(apiUrl)) {
+    return 'rejected'; // 모든 호출이 거부된다 — 평문 http 의 원격 주소 등
   }
   return apiUrl.toLowerCase().startsWith('http://') ? 'insecure-loopback' : 'custom';
 }
