@@ -443,6 +443,9 @@ docs/                 images/
 
 ## 라이선스
 
-[MIT](LICENSE)
+[Apache License 2.0](LICENSE). 저작권과 서드파티 고지는 [NOTICE](NOTICE) 에 있습니다.
 
-서드파티: 에이전트 화면 Diff 문법 강조에 highlight.js 11.12.0(BSD-3-Clause)을 그대로 포함합니다 — 라이선스 원문은 `src/main/resources/static/vendor/highlight/LICENSE`.
+- 2.8.0 까지는 MIT 로 배포했습니다. 그때 들어온 코드는 MIT 조건으로도 그대로 쓸 수 있고, 원래 고지는 `NOTICE` 에 남겨 두었습니다.
+- 기여한 코드는 Apache License 2.0 의 5조에 따라 같은 라이선스로 들어옵니다. 따로 동의서를 받지 않습니다.
+- 서드파티: 에이전트 화면의 Diff 문법 강조에 highlight.js 11.12.0(BSD-3-Clause)을 그대로 넣었습니다. 라이선스 원문은 `src/main/resources/static/vendor/highlight/LICENSE` 에 있습니다.
+- Dev Agent 는 Anthropic 과 관계없는 프로젝트입니다. Claude Code CLI 는 포함하지 않으며, 각자 설치하고 로그인해서 씁니다. Claude 사용은 Anthropic 의 약관을 따릅니다.
