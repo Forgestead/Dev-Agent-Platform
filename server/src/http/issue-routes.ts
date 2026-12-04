@@ -20,7 +20,7 @@ const clamp = (value: number, min: number, max: number): number => Math.max(min,
 
 /**
  * 이슈 에이전트의 화면 API. 경로·요청·응답은 Java 판(`AgentMonitorController`·`AdminController` 의 이슈 부분)과 같다 —
- * 지금 화면(`agent.html`·`admin.js`)이 그대로 부른다. 상태를 바꾸는 요청의 Origin 확인은 `createHandler` 가 라우터 앞에서 한다.
+ * 화면(옛 `agent.html`, 화면 앱의 홈·상단바)이 부른다. 상태를 바꾸는 요청의 Origin 확인은 `createHandler` 가 라우터 앞에서 한다.
  */
 export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
   const { service, events, usage } = deps;

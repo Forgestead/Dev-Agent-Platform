@@ -58,7 +58,7 @@ describe('설치 점검 API', () => {
       rmSync(root, { recursive: true, force: true });
     });
 
-    test('화면(admin.js loadDoctor)이 읽는 키: fail·warn·checks[].status/name/detail/hint·envFile', async () => {
+    test('화면(플랫폼 탭 시스템 카드)이 읽는 키: fail·warn·checks[].status/name/detail/hint·envFile', async () => {
       const doctor = new Doctor({
         home: root,
         issue: { enabled: false, label: 'ai-fix', workDir: 'work' },

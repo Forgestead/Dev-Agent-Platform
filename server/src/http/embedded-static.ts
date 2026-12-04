@@ -2,7 +2,7 @@ import { posix } from 'node:path';
 
 /**
  * 실행 파일에 넣은 화면 파일. 릴리스 빌드(`scripts/build.ts`)가 만든 진입점이 기동 전에 `registerEmbeddedStatic` 으로 넣는다 —
- * 주소 경로(`home.html`, `vendor/highlight/highlight.min.js`) → 실행 파일 안의 경로(`/$bunfs/root/home-1a2b.html`).
+ * 주소 경로(`agent.html`, `app/index.html`, `vendor/highlight/highlight.min.js`) → 실행 파일 안의 경로(`/$bunfs/root/agent-1a2b.html`).
  * 소스에서 실행할 때(`bun run dev`)는 넣지 않으므로 화면 폴더를 그대로 읽는다.
  */
 let embedded: ReadonlyMap<string, string> | null = null;
