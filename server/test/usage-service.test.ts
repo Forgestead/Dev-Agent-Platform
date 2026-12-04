@@ -442,6 +442,44 @@ describe('구독 사용률 API', () => {
       logs.mockRestore();
     }
   });
+
+  test('재시작 직후 실패해 받아 둔 값을 쓰면 로그도 「앞 값으로 표시」라고 적는다', async () => {
+    const h = harness();
+    await h.service.planUsage();
+    h.reply = () => json({}, 503);
+    const logs = spyOn(console, 'log');
+    try {
+      expect((await h.restart().planUsage())?.stale).toBe(true);
+      const line = logs.mock.calls.map((c) => c.join(' ')).find((l) => l.includes('구독 사용률을 읽지 못했습니다'));
+      expect(line).toContain('(앞 값으로 표시): HTTP 503');
+    } finally {
+      logs.mockRestore();
+    }
+  });
+
+  test('받은 시각을 읽을 수 없는 저장 값은 쓰지 않는다(버려지지 않고 새 SDK 값을 막는다)', async () => {
+    const h = harness(); // 막 띄웠다: 앞 값이 없어 실패하면 저장 값을 읽는다
+    h.settings.set('usage_plan_snapshot', JSON.stringify({ fiveHour: { percent: 95, resetsAt: null } }));
+    h.reply = () => json({}, 503);
+    expect(await h.service.planUsage()).toBeNull();
+    // 새 SDK 값이 오면 그것을 쓴다
+    h.usage.notePlan({ status: 'allowed_warning', rateLimitType: 'five_hour', utilization: 0.3, resetsAt: Math.floor(Date.parse(RESET_5H) / 1000) });
+    expect((await h.service.planUsage())?.fiveHour.percent).toBe(30);
+  });
+
+  test('받은 값의 5시간 창이 이미 지났어도 3분 동안은 다시 부르지 않는다', async () => {
+    const h = harness();
+    h.reply = () => json({ ...API_BODY, five_hour: { utilization: 10, resets_at: '2026-11-12T02:00:00+00:00' } }); // T0 보다 앞
+    await h.service.planUsage(); // 받았지만 창이 이미 지난 값(다음 조회에서 버려진다)
+    h.now += MIN;
+    expect(await h.service.planUsage()).toBeNull(); // 여기서 버린다
+    h.now += MIN;
+    await h.service.planUsage();
+    expect(h.calls).toHaveLength(1); // 버렸어도 받은 지 3분 안에는 다시 부르지 않는다
+    h.now += MIN + 1;
+    await h.service.planUsage();
+    expect(h.calls).toHaveLength(2);
+  });
 });
 
 // ── SDK 의 한도 정보(rate_limit_event) ─────────────────────────────
@@ -467,6 +505,15 @@ describe('실행 중 받은 SDK 한도 정보로 채우기', () => {
     // 받은 지 3분이 넘으면 「이전 값」
     h.now += 3 * MIN + 1;
     expect((await h.service.planUsage())?.stale).toBe(true);
+  });
+
+  test('뒤에 온 다른 창(7일)의 이벤트가 5시간 창의 사용률을 덮지 않는다', async () => {
+    const h = harness({ home: homeWith(null) });
+    h.usage.notePlan({ status: 'allowed_warning', rateLimitType: 'five_hour', utilization: 0.85, resetsAt: resetSec });
+    h.now += MIN;
+    h.usage.notePlan({ status: 'allowed_warning', rateLimitType: 'seven_day', utilization: 0.6, resetsAt: resetSec + 3 * 24 * 3600 });
+    expect((await h.service.planUsage())?.fiveHour.percent).toBe(85);
+    expect(h.usage.plan()?.info.rateLimitType).toBe('seven_day'); // 마지막 이벤트는 그대로 남는다
   });
 
   test('사용률이 없거나(경고 문턱 아래) 5시간 창이 아니면 쓰지 않는다', () => {
@@ -560,6 +607,25 @@ describe('사용량 요약', () => {
     // 리셋 뒤 5시간 창이 비면 0%
     h.now = T0 + 6 * HOUR;
     expect((await h.service.summary()).budget).toEqual({ source: 'estimate', capacity: 1175, used: 0, usedPct: 0, remainingPct: 100, learned: true });
+  });
+
+  test('5시간 창이 아닌 한도(7일·Opus 주간)에서는 용량을 배우지 않는다', () => {
+    const h = withRows();
+    h.usage.notePlan({ status: 'rejected', rateLimitType: 'seven_day_opus', resetsAt: Math.floor((T0 + 3 * 24 * HOUR) / 1000) });
+    h.usage.noteLimit(new Date(T0 + 3 * 24 * HOUR), 'weekly limit');
+    expect(h.settings.has('usage_window_capacity')).toBe(false);
+    // 5시간 창의 거부면 배운다
+    h.usage.notePlan({ status: 'rejected', rateLimitType: 'five_hour', resetsAt: Math.floor((T0 + HOUR) / 1000) });
+    h.usage.noteLimit(new Date(T0 + HOUR), 'session limit');
+    expect(h.settings.get('usage_window_capacity')).toBe('1175');
+  });
+
+  test('한도에 걸리면 용량을 배우지 않아도 요약 캐시를 버린다', async () => {
+    const h = harness({ config: { planApi: false } });
+    expect((await h.service.summary()).limit.active).toBe(false); // 캐시에 들어간다
+    h.usage.noteLimit(new Date(T0 + HOUR), 'limit'); // 기록이 없어 배우지 않는다
+    expect(h.settings.has('usage_window_capacity')).toBe(false);
+    expect((await h.service.summary()).limit.active).toBe(true);
   });
 
   test('기록이 없을 때 걸린 한도는 용량을 배우지 않는다', () => {
