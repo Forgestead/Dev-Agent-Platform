@@ -272,7 +272,12 @@ describe('설치 점검 — GitHub', () => {
     expect(parseExpiry('2026-12-31 12:46:04 +0900')?.getTime()).toBe(at);
     expect(parseExpiry('2026-12-31T03:46:04Z')?.getTime()).toBe(at);
     expect(parseExpiry('2026-12-31T12:46:04+09:00')?.getTime()).toBe(at);
-    for (const bad of ['몰라', '1', '2026-02-30 00:00:00 UTC', '2026-12-31 25:00:00 UTC', '2026-12-31 03:46:04 KST', '2026-12-31']) {
+    expect(parseExpiry('2026-12-31T03:46Z')?.getTime()).toBe(new Date('2026-12-31T03:46:00Z').getTime());
+    expect(parseExpiry('2026-12-31T03:46:04.250Z')?.getTime()).toBe(at + 250);
+    expect(parseExpiry('2026-12-31 05:16:04 +01:30')?.getTime()).toBe(at);
+    // 없는 날짜·시각, 범위 밖의 시간대는 다른 날짜로 넘기지 않고 null(Java OffsetDateTime 처럼)
+    const impossible = ['2026-02-30T00:00:00Z', '2026-12-31T24:00:00Z', '2026-12-31T03:60Z', '2026-12-31 03:46:04 +9999', '2026-12-31 03:46:04 +0960', '2026-12-31T03:46:04+19:00'];
+    for (const bad of ['몰라', '1', '2026-02-30 00:00:00 UTC', '2026-12-31 25:00:00 UTC', '2026-12-31 03:46:04 KST', '2026-12-31', ...impossible]) {
       expect(parseExpiry(bad), bad).toBeNull();
     }
     expect(TOKEN_EXPIRY_WARN_DAYS).toBe(14);

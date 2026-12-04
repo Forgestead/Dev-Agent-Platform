@@ -184,39 +184,52 @@ function expiryNote(header: string | null, now: Date, detail: string[], hints: H
 /** GitHub 응답 헤더 `2026-12-31 03:46:04 UTC`(시간대는 UTC·GMT·Z 또는 `+0900`·`+09:00`). */
 const HEADER_FORMAT = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) (UTC|GMT|Z|[+-]\d{2}:?\d{2})$/;
 /** ISO 형식(`2026-12-31T03:46:04Z`, `…+09:00`, 초·소수 초 생략 가능). */
-const ISO_FORMAT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
+const ISO_FORMAT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:\d{2})$/;
 
 /**
  * 토큰 만료일 헤더를 읽는다. 응답 헤더 형식을 먼저, ISO 형식도 받는다. 못 읽으면 null.
- * `Date.parse` 에 그대로 맡기지 않는다 — 엉뚱한 글(`1` 등)도 날짜로 읽는다.
+ * `Date.parse` 에 맡기지 않는다 — 엉뚱한 글(`1` 등)도 날짜로 읽고, 2월 30일 같은 날짜는 다음 달로 넘겨 버린다.
+ * 없는 날짜·시각과 범위 밖의 시간대(`+9999` — Java `OffsetDateTime` 처럼 ±18:00 까지)는 null.
  */
 export function parseExpiry(header: string): Date | null {
   const h = header.trim();
   const m = HEADER_FORMAT.exec(h);
   if (m !== null) {
-    const [y, mo, d, hh, mi, ss] = m.slice(1, 7).map(Number) as [number, number, number, number, number, number];
-    const utc = Date.UTC(y, mo - 1, d, hh, mi, ss);
-    // 2월 30일·25시 같은 값은 Date.UTC 가 다음 날로 넘겨 버린다 → 다시 글로 만들어 같은지 확인
-    if (new Date(utc).toISOString().slice(0, 19) !== `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}`) {
-      return null;
-    }
-    return new Date(utc - offsetMs(m[7]!));
+    return fromParts(m[1]!, m[2]!, m[3]!, m[4]!, m[5]!, m[6]!, '', m[7]!);
   }
-  if (ISO_FORMAT.test(h)) {
-    const t = Date.parse(h);
-    return Number.isNaN(t) ? null : new Date(t);
+  const iso = ISO_FORMAT.exec(h);
+  if (iso !== null) {
+    return fromParts(iso[1]!, iso[2]!, iso[3]!, iso[4]!, iso[5]!, iso[6] ?? '00', iso[7] ?? '', iso[8]!);
   }
   return null;
 }
 
-/** `UTC`·`GMT`·`Z` → 0, `+0900`·`+09:00` → 9시간. */
-function offsetMs(zone: string): number {
+function fromParts(y: string, mo: string, d: string, hh: string, mi: string, ss: string, fraction: string, zone: string): Date | null {
+  const offset = offsetMs(zone);
+  if (offset === null) {
+    return null;
+  }
+  const utc = Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(hh), Number(mi), Number(ss));
+  // 2월 30일·25시 같은 값은 Date.UTC 가 다음 날로 넘겨 버린다 → 다시 글로 만들어 같은지 확인
+  if (Number.isNaN(utc) || new Date(utc).toISOString().slice(0, 19) !== `${y}-${mo}-${d}T${hh}:${mi}:${ss}`) {
+    return null;
+  }
+  const millis = fraction === '' ? 0 : Number(fraction.slice(0, 3).padEnd(3, '0'));
+  return new Date(utc + millis - offset);
+}
+
+/** `UTC`·`GMT`·`Z` → 0, `+0900`·`+09:00` → 9시간. 시 18 초과·분 59 초과는 null. */
+function offsetMs(zone: string): number | null {
   if (zone === 'UTC' || zone === 'GMT' || zone === 'Z') {
     return 0;
   }
   const digits = zone.slice(1).replace(':', '');
-  const minutes = Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2));
-  return (zone.startsWith('-') ? -1 : 1) * minutes * 60_000;
+  const hours = Number(digits.slice(0, 2));
+  const minutes = Number(digits.slice(2));
+  if (hours > 18 || minutes > 59 || (hours === 18 && minutes > 0)) {
+    return null;
+  }
+  return (zone.startsWith('-') ? -1 : 1) * (hours * 60 + minutes) * 60_000;
 }
 
 /** 고치는 방법 모음(넣은 순서, 같은 글은 한 번). */
