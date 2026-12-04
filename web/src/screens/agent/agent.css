@@ -218,8 +218,8 @@
 .scr-agent .dfb .hunk { background: color-mix(in srgb, var(--info) 10%, transparent); color: var(--info); padding: 2px 12px; }
 .scr-agent .dfb .meta { color: var(--muted); padding-left: 12px; }
 /* Diff 문법 색: VS Code Dark+ / Light+. 추가·삭제 줄 배경 위 대비 4.5:1 미달 토큰은 명도만 조정(T-041 설명서). 테마 전환은 이 변수만 바꾼다(다시 그리지 않는다). */
-:root, :root[data-theme="light"] { --hl-kw:#0000FF; --hl-ctl:#9B00BD; --hl-str:#A31515; --hl-cmt:#006A00; --hl-num:#06704A; --hl-type:#1B6C82; --hl-fn:#795E26; --hl-var:#001080; --hl-tag:#800000; --hl-re:#811F3F; }
-:root[data-theme="dark"] { --hl-kw:#6CAEE2; --hl-ctl:#C586C0; --hl-str:#CE9178; --hl-cmt:#7DB06A; --hl-num:#B5CEA8; --hl-type:#4EC9B0; --hl-fn:#DCDCAA; --hl-var:#9CDCFE; --hl-tag:#6CAEE2; --hl-re:#E27F7F; }
+.scr-agent, :root[data-theme="light"] .scr-agent { --hl-kw:#0000FF; --hl-ctl:#9B00BD; --hl-str:#A31515; --hl-cmt:#006A00; --hl-num:#06704A; --hl-type:#1B6C82; --hl-fn:#795E26; --hl-var:#001080; --hl-tag:#800000; --hl-re:#811F3F; }
+:root[data-theme="dark"] .scr-agent { --hl-kw:#6CAEE2; --hl-ctl:#C586C0; --hl-str:#CE9178; --hl-cmt:#7DB06A; --hl-num:#B5CEA8; --hl-type:#4EC9B0; --hl-fn:#DCDCAA; --hl-var:#9CDCFE; --hl-tag:#6CAEE2; --hl-re:#E27F7F; }
 .scr-agent .dfb .hljs-keyword, .scr-agent .dfb .hljs-literal, .scr-agent .dfb .hljs-section, .scr-agent .dfb .hljs-selector-tag { color: var(--hl-kw); }
 .scr-agent .dfb .hljs-meta, .scr-agent .dfb .hljs-meta .hljs-keyword, .scr-agent .dfb .hljs-doctag { color: var(--hl-ctl); }
 .scr-agent .dfb .hljs-string, .scr-agent .dfb .hljs-meta .hljs-string, .scr-agent .dfb .hljs-symbol, .scr-agent .dfb .hljs-link, .scr-agent .dfb .hljs-code { color: var(--hl-str); }
