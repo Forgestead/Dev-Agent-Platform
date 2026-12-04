@@ -86,7 +86,7 @@ export class IssueSessionStore {
   }
 
   /**
-   * 끝난 세션을 다시 시작한다: 끝난 상태일 때만 NEW 로 되돌리고 작업 결과를 비운다.
+   * 끝난 세션을 다시 시작한다: 끝난 상태일 때만 NEW 로 되돌리고 작업 결과(설계·요약·검증 기록·작업 유형)를 비운다.
    * false 면 그 사이 다른 요청이 이미 다시 시작했거나 진행 중이다 — 부르는 쪽은 아무것도 지우지 않고 거부한다.
    */
   restartIfFinished(id: number, title: string | null): boolean {
@@ -102,6 +102,11 @@ export class IssueSessionStore {
         prUrl: null,
         lastError: null,
         feedbackRounds: 0,
+        // 앞 실행의 검증 기록도 비운다. 회차가 남으면 새 실행의 첫 검증 실패가 이미 상한을 넘긴 것으로 읽혀 자동 재수정이 돌지 않는다
+        verifyRounds: 0,
+        verifyResult: null,
+        workType: null,
+        baseBranch: null,
         issueTitle: title,
         updatedAt: new Date(this.#now()),
       })

@@ -58,29 +58,27 @@ const ISSUE = {
   state: 'open',
 };
 const posted: { path: string; body: Record<string, unknown> }[] = [];
-const github = Bun.serve({
-  hostname: '127.0.0.1',
-  port: 0,
-  fetch: async (req) => {
-    const path = new URL(req.url).pathname;
-    const reply = (body: unknown, status = 200) => Response.json(body, { status });
-    if (req.method === 'POST') {
-      posted.push({ path, body: (await req.json()) as Record<string, unknown> });
-      return path.endsWith('/pulls') ? reply({ html_url: `https://github.example/${REPO}/pull/1` }, 201) : reply({}, 201);
-    }
-    switch (path) {
-      case `/repos/${REPO}`:
-        return reply({ id: 1, full_name: REPO, default_branch: 'main', clone_url: origin, html_url: `https://github.example/${REPO}`, owner: { type: 'User' } });
-      case `/repos/${REPO}/issues`:
-        return reply([ISSUE]);
-      case `/repos/${REPO}/issues/1`:
-        return reply(ISSUE);
-      case `/repos/${REPO}/issues/1/comments`:
-        return reply([]);
-      default:
-        return reply({ message: 'Not Found' }, 404);
-    }
-  },
+// 가짜 서버도 `listen` 으로 띄운다(Bun 의 기본 유휴 제한 10초가 단계 사이에 조용한 연결을 끊지 않게)
+const github = listen(0);
+github.serve(async (req) => {
+  const path = new URL(req.url).pathname;
+  const reply = (body: unknown, status = 200) => Response.json(body, { status });
+  if (req.method === 'POST') {
+    posted.push({ path, body: (await req.json()) as Record<string, unknown> });
+    return path.endsWith('/pulls') ? reply({ html_url: `https://github.example/${REPO}/pull/1` }, 201) : reply({}, 201);
+  }
+  switch (path) {
+    case `/repos/${REPO}`:
+      return reply({ id: 1, full_name: REPO, default_branch: 'main', clone_url: origin, html_url: `https://github.example/${REPO}`, owner: { type: 'User' } });
+    case `/repos/${REPO}/issues`:
+      return reply([ISSUE]);
+    case `/repos/${REPO}/issues/1`:
+      return reply(ISSUE);
+    case `/repos/${REPO}/issues/1/comments`:
+      return reply([]);
+    default:
+      return reply({ message: 'Not Found' }, 404);
+  }
 });
 
 // ── 앱(임시 홈)
@@ -243,7 +241,7 @@ if (process.argv.includes('--serve')) {
 stream.abort();
 services.stop();
 await listener.server.stop(true);
-await github.stop(true);
+await github.server.stop(true);
 database.close();
 console.log(failures.length === 0 ? '\n모두 확인했습니다.' : `\n실패 ${failures.length}건: ${failures.join(', ')}`);
 process.exit(failures.length === 0 ? 0 : 1);

@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
 
 import { PortInUseError, listen } from '../src/http/listen.ts';
 import { sseResponse, type SseChannel } from '../src/http/sse.ts';
@@ -25,6 +27,20 @@ describe('포트 잡기', () => {
     } finally {
       await first.server.stop(true);
     }
+  });
+
+  test('서버는 listen 으로만 띄운다(Bun.serve 를 직접 부르는 곳이 없다)', () => {
+    const server = join(import.meta.dir, '..');
+    const files = ['src', 'scripts'].flatMap((dir) =>
+      readdirSync(join(server, dir), { recursive: true, encoding: 'utf8' })
+        .filter((f) => f.endsWith('.ts'))
+        .map((f) => join(server, dir, f)),
+    );
+    expect(files.length).toBeGreaterThan(20);
+    const direct = files
+      .filter((f) => /\bBun\s*\.\s*serve\s*\(/.test(readFileSync(f, 'utf8')))
+      .map((f) => relative(server, f).split(sep).join('/'));
+    expect(direct).toEqual(['src/http/listen.ts']);
   });
 
   // Bun 의 기본 유휴 제한은 10초다. 그대로 두면 조용한 실시간 이벤트 연결과 오래 걸리는 요청이 끊긴다

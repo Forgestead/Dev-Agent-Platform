@@ -240,19 +240,18 @@ export class GitRunner {
   async changedFiles(dir: string): Promise<string[]> {
     this.verifyWorktree(dir);
     const out: string[] = [];
-    for (const line of (await this.#run(dir, 'status', '--porcelain', '--untracked-files=all')).split(/\r?\n/)) {
-      if (line.length < 4) {
+    // `-z`: 항목을 NUL 로 나누고 이름을 그대로 준다. 줄 단위 출력은 한글 같은 이름을 `"\355\231\224…"` 로 바꿔 적어
+    // (core.quotepath) 그 글자로는 파일을 찾을 수 없다 — 검사 대상에서 빠진다.
+    const entries = (await this.#run(dir, 'status', '--porcelain', '-z', '--untracked-files=all')).split('\0');
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]!;
+      if (entry.length < 4) {
         continue;
       }
-      let path = line.slice(3).trim();
-      const arrow = path.indexOf(' -> ');
-      if (arrow >= 0) {
-        path = path.slice(arrow + 4);
+      out.push(entry.slice(3).replaceAll('\\', '/'));
+      if (entry[0] === 'R' || entry[0] === 'C' || entry[1] === 'R' || entry[1] === 'C') {
+        i++; // 이름이 바뀐 항목은 새 이름 다음 조각이 옛 이름이다
       }
-      if (path.startsWith('"') && path.endsWith('"')) {
-        path = path.slice(1, -1);
-      }
-      out.push(path.replaceAll('\\', '/'));
     }
     return out;
   }
@@ -282,8 +281,17 @@ export class GitRunner {
       '-m',
       message,
     );
-    // 강제 푸시 없음: 다시 돌릴 때는 부르는 쪽이 새 브랜치 이름을 쓴다
-    await this.#runRemote(dir, 'push', '--quiet', '-u', 'origin', branch);
+    try {
+      // 강제 푸시 없음: 다시 돌릴 때는 부르는 쪽이 새 브랜치 이름을 쓴다
+      await this.#runRemote(dir, 'push', '--quiet', '-u', 'origin', branch);
+    } catch (e) {
+      // 푸시가 실패하면 방금 만든 커밋을 풀어 변경을 작업트리에 돌려놓는다. 그대로 두면 작업트리가 깨끗해 보여
+      // (`hasChanges` 가 false) 다시 시도할 수 없고, 화면의 변경 내용도 비어 보인다.
+      await this.#run(dir, 'reset', '--quiet', '--mixed', 'HEAD~1').catch((undo: unknown) => {
+        log.warn(`푸시 실패 뒤 커밋 되돌리기 실패 ${dir}: ${(undo as Error).message}`);
+      });
+      throw e;
+    }
     return (await this.#run(dir, 'rev-parse', '--short', 'HEAD')).trim();
   }
 

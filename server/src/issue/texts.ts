@@ -39,15 +39,26 @@ const FEEDBACK_PREFIX: readonly string[] = ['피드백:', '피드백 :', '피드
 /** 리뷰 대기에서 코드 수정 없이 검증(플랫폼 검사 + 독립 리뷰)만 다시 돌리는 명령. 「검증만 한번 더 부탁해」 같은 문장도 받는다. */
 const VERIFY_ONLY = /(재검증|검증|verify|recheck|리뷰만)/;
 const CHANGE_WORDS = /(수정|고쳐|고치|바꿔|바꾸|변경|추가|삭제|제거|구현|반영|적용|리팩터|리팩토|rename|fix|change|add|remove)/;
+/** 잘못된 것을 짚는 말. 「검증 로직이 틀렸어요」「입력값 검증이 빠졌어요」는 검증을 다시 돌려 달라는 말이 아니라 피드백이다. */
+const COMPLAINT_WORDS = /(틀렸|틀린|틀림|빠졌|빠진|빠져|누락|잘못|오류|에러|버그|문제|이상하|이상해|안\s?돼|안\s?됨|안\s?되|없어|없네|없다|없음|왜|wrong|missing|bug|error|broken)/;
 
-/** 「검증만 한번 더」「재검증」처럼 검증 재실행만 바라는 짧은 문장인지(수정을 뜻하는 말이 섞이면 피드백). */
+/**
+ * 「검증만 한번 더」「재검증」처럼 검증 재실행만 바라는 짧은 문장인지. 수정을 뜻하는 말이나 잘못을 짚는 말이 섞이면 피드백이고,
+ * 「피드백:」 을 붙여 쓴 글은 언제나 피드백이다.
+ */
 export function isVerifyOnly(text: string | null | undefined): boolean {
   const t = (text ?? '').trim();
-  if (t === '' || t.length > 60) {
+  if (t === '' || t.length > 60 || hasFeedbackPrefix(t)) {
     return false;
   }
   const lower = t.toLowerCase();
-  return VERIFY_ONLY.test(lower) && !CHANGE_WORDS.test(lower);
+  return VERIFY_ONLY.test(lower) && !CHANGE_WORDS.test(lower) && !COMPLAINT_WORDS.test(lower);
+}
+
+/** 「피드백: …」처럼 피드백이라고 밝혀 쓴 글인지. */
+export function hasFeedbackPrefix(text: string | null | undefined): boolean {
+  const lower = (text ?? '').trim().toLowerCase();
+  return FEEDBACK_PREFIX.some((prefix) => lower.startsWith(prefix));
 }
 
 type SessionRefFields = Pick<IssueSession, 'id' | 'projectPath' | 'issueNumber'>;

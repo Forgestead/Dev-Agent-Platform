@@ -147,8 +147,8 @@ describe('실제 git 으로', () => {
     writeFileSync(join(dir, 'a.txt'), 'changed\n');
     writeFileSync(join(dir, '새 파일.txt'), 'new\n');
     expect(await git.hasChanges(dir)).toBe(true);
-    expect((await git.changedFiles(dir)).length).toBe(2);
-    expect(await git.changedFiles(dir)).toContain('a.txt');
+    // 한글·공백이 든 이름도 실제 이름 그대로 나온다(바꿔 적은 글자가 아니다)
+    expect((await git.changedFiles(dir)).sort()).toEqual(['a.txt', '새 파일.txt']);
     // 새 파일도 통계·diff 에 보인다
     expect(await git.diffStat(dir)).toContain('2 files changed');
     expect(await git.diff(dir, 100_000)).toContain('+changed');
@@ -166,6 +166,34 @@ describe('실제 git 으로', () => {
     // 다시 준비하면 기본 브랜치의 깨끗한 작업트리다
     const again = await git.prepare('own/repo', bare, 'main', 12);
     expect(await git.hasChanges(again)).toBe(false);
+  });
+
+  test('푸시가 실패하면 커밋을 풀어 변경을 작업트리에 돌려놓는다 — 다시 시도할 수 있다', async () => {
+    const bare = origin();
+    const dir = await git.prepare('own/repo', bare, 'main', 12);
+    const base = sh(dir, 'git', 'rev-parse', 'HEAD').trim();
+    writeFileSync(join(dir, 'a.txt'), 'changed\n');
+    writeFileSync(join(dir, 'new.txt'), 'new\n');
+
+    // 원격 주소를 없는 곳으로 돌려 푸시만 실패하게 한다(커밋까지는 된다)
+    sh(dir, 'git', 'remote', 'set-url', 'origin', join(tmp, 'gone.git'));
+    await expect(git.commitAndPush(dir, 'fix/12', 'fix: 제목')).rejects.toThrow();
+    expect(sh(dir, 'git', 'rev-parse', 'HEAD').trim()).toBe(base); // 커밋이 남지 않았다
+    expect(await git.hasChanges(dir)).toBe(true);
+    expect((await git.changedFiles(dir)).sort()).toEqual(['a.txt', 'new.txt']);
+    expect(await git.diff(dir, 100_000)).toContain('+changed');
+
+    sh(dir, 'git', 'remote', 'set-url', 'origin', bare);
+    const sha = await git.commitAndPush(dir, 'fix/12', 'fix: 제목');
+    expect(sh(tmp, 'git', '--git-dir', bare, 'log', '-1', '--format=%h %s', 'fix/12').trim()).toBe(`${sha} fix: 제목`);
+    expect(sh(tmp, 'git', '--git-dir', bare, 'show', '--stat', '--format=', 'fix/12')).toContain('new.txt');
+  });
+
+  test('바뀐 파일: 이름을 바꾼 것은 새 이름만', async () => {
+    const dir = await git.prepare('own/repo', origin(), 'main', 12);
+    sh(dir, 'git', 'mv', 'a.txt', '옮긴 것.txt');
+    writeFileSync(join(dir, 'b.txt'), 'b\n');
+    expect((await git.changedFiles(dir)).sort()).toEqual(['b.txt', '옮긴 것.txt']);
   });
 
   test('변경 버리기', async () => {

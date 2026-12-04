@@ -45,6 +45,7 @@ import {
   DIFF,
   feedbackTypeLine,
   firstLine,
+  hasFeedbackPrefix,
   hasRealSummary,
   hasScanLabel,
   isVerifyOnly,
@@ -217,7 +218,7 @@ export class IssueAgentService {
   readonly #now: () => number;
   readonly #newId: () => string;
 
-  /** 검증 중인 세션의 리뷰어 에이전트 세션 id(중단 때 함께 끝낸다). */
+  /** 세션의 본 에이전트 세션과 따로 도는 보조 세션(검증의 리뷰어, 푸시 전 요약 생성)의 id. 중단 때 함께 끝낸다. */
   readonly #reviewerSessions = new Map<number, string>();
   /**
    * 사용량 한도로 멈춰 리뷰 대기에 둔 세션 → 리셋 뒤 자동으로 이을 일(`FIX` = 수정 이어서, `VERIFY` = 검증 다시).
@@ -305,6 +306,8 @@ export class IssueAgentService {
     }
     if (!hasScanLabel(label)) {
       log.warn('스캔 라벨(ISSUE_LABEL)이 비어 있어 이슈를 처리하지 않습니다 — 설치 점검에서 고치는 방법을 확인하세요');
+      // 라벨로 찾지 않을 뿐, 손으로 시작한 세션은 돌아야 한다: 한도로 큐에 되돌아간 세션·한도로 멈춘 세션은 이 주기가 다시 시작한다
+      this.#startNextIfIdle();
       return 0;
     }
     let added = 0;
@@ -388,7 +391,8 @@ export class IssueAgentService {
       this.#guideIgnored(waiting[0]!, body);
       return 'IGNORED';
     }
-    this.#dispatchReply(target, accepted, this.#waitGeneration(target.id));
+    // 「피드백:」 을 붙여 쓴 글은 접두어를 뗀 뒤에도 피드백으로 다룬다(뗀 글이 「검증만 다시」처럼 읽혀도 명령이 아니다)
+    this.#dispatchReply(target, accepted, this.#waitGeneration(target.id), hasFeedbackPrefix(rest));
     return 'DELIVERED';
   }
 
@@ -426,12 +430,12 @@ export class IssueAgentService {
     }
   }
 
-  #dispatchReply(s: IssueSession, reply: string, generation: number): void {
+  #dispatchReply(s: IssueSession, reply: string, generation: number, feedback = false): void {
     const id = s.id;
     const expected = s.state; // 같은 대기 단계·같은 세대의 답변만 적용한다
     log.info(`이슈 ${sessionRef(s)} 답변 수신`);
     this.#d.events.emit(id, REPLY, `자기 대화 답변: ${abbreviate(reply, 200)}`, reply);
-    this.#queue.submitFor(id, () => this.#handleReply(id, reply, expected, generation, null));
+    this.#queue.submitFor(id, () => this.#handleReply(id, reply, expected, generation, null, feedback));
   }
 
   #waitGeneration(id: number): number {
@@ -1272,7 +1276,15 @@ export class IssueAgentService {
   }
 
   /** `note`: 「진행」과 함께 온 코멘트(없으면 null) — `injectReply` 참고. */
-  async #handleReply(id: number, reply: string, expectedState: string | null, expectedGeneration: number, note: string | null): Promise<void> {
+  async #handleReply(
+    id: number,
+    reply: string,
+    expectedState: string | null,
+    expectedGeneration: number,
+    note: string | null,
+    /** 피드백이라고 밝혀 쓴 글 — 「검증만 다시」로 읽지 않는다. */
+    feedback = false,
+  ): Promise<void> {
     const { sessions, events, notifier, git } = this.#d;
     const s = sessions.find(id);
     if (s === null || !isWaiting(s)) {
@@ -1316,7 +1328,7 @@ export class IssueAgentService {
       await this.#abort(s.id, '사용자 요청');
       return;
     }
-    if (s.state === REVIEW_WAIT && isVerifyOnly(raw)) {
+    if (s.state === REVIEW_WAIT && !feedback && isVerifyOnly(raw)) {
       // 수정 없이 검증만 다시: 플랫폼 검사 + 독립 리뷰어(새 세션). FAIL 이면 평소처럼 자동 재수정으로 이어진다
       events.emit(id, INFO, `검증 재실행 요청(코드 수정 없음): ${abbreviate(raw, 80)}`);
       try {
@@ -1600,18 +1612,23 @@ export class IssueAgentService {
           stage: 'VERIFY',
         });
       } catch (e) {
-        if (!(e instanceof UsageLimitError)) {
-          throw e;
+        if (e instanceof UsageLimitError) {
+          notifier.notifyLimit(e); // 리뷰어는 생략하고(판정 없음) 플랫폼 검사 결과만으로 리뷰 대기로 올린다
+          events.emit(id, ERROR, `독립 리뷰 생략: ${e.message} — 리셋 뒤 검증을 자동으로 다시 돌립니다`, errorText(e));
+          this.#limitPaused.set(id, 'VERIFY');
+          reviewText = `(리뷰어 실행 불가 — 사용량 한도 도달, 판정 없음. 리셋 ${usage.limitUntilText()})`;
+        } else if (this.#abortRequested.has(id)) {
+          throw e; // 사용자가 중단해 리뷰어가 끝난 것 → 부르는 쪽이 중단으로 처리한다
+        } else {
+          // 리뷰어가 상한을 넘기거나 엔진 오류로 끝난 것: 끝난 수정을 버리지 않는다(여기서 던지면 세션이 실패로 닫히며
+          // 작업트리째 지워진다). 판정 없이 플랫폼 검사 결과만으로 리뷰 대기로 올린다.
+          events.emit(id, ERROR, `독립 리뷰 실패(판정 없이 진행): ${abbreviate(messageOf(e), 200)}`, errorText(e));
+          reviewText = `(리뷰어 실행 실패 — 판정 없음) ${abbreviate(messageOf(e), 300)}`;
         }
-        notifier.notifyLimit(e); // 리뷰어는 생략하고(판정 없음) 플랫폼 검사 결과만으로 리뷰 대기로 올린다
-        events.emit(id, ERROR, `독립 리뷰 생략: ${e.message} — 리셋 뒤 검증을 자동으로 다시 돌립니다`, errorText(e));
-        this.#limitPaused.set(id, 'VERIFY');
       } finally {
         this.#reviewerSessions.delete(id);
       }
-      if (r === null) {
-        reviewText = `(리뷰어 실행 불가 — 사용량 한도 도달, 판정 없음. 리셋 ${usage.limitUntilText()})`;
-      } else {
+      if (r !== null) {
         events.emit(id, CLAUDE, doneLine('독립 리뷰', r, true), r.text);
         if (r.error) {
           if (this.#abortRequested.has(id)) {
@@ -1689,9 +1706,17 @@ export class IssueAgentService {
     try {
       // 사람이 같은 이슈 브랜치를 이미 쓰고 있거나 다시 실행한 경우: 덮지 않고 -ai(-r시각) 로 구분한다
       branch = await uniqueBranch(branch, (b) => git.remoteBranchExists(dir, b), new Date(this.#now()));
+      // 그 사이(요약 생성·원격 조회)에 들어온 중단은 여기서 멈춘다. 푸시한 뒤에는 끝까지 마친다 —
+      // 브랜치만 올라가고 PR·코멘트가 없는 반쯤 된 상태를 남기지 않으려는 것이다.
+      if (this.#abortRequested.has(s.id)) {
+        throw new Error('푸시 전 중단 요청');
+      }
       events.emit(s.id, GIT, `브랜치 ${branch} 생성 · 커밋 · 푸시`, commitMsg);
       sha = await git.commitAndPush(dir, branch, commitMsg);
     } catch (e) {
+      if (this.#abortRequested.has(s.id)) {
+        throw e; // 부르는 쪽(`#fail`)이 중단으로 처리한다
+      }
       // 푸시 실패(네트워크·권한)는 세션을 죽이지 않는다 — 변경은 작업트리에 그대로 있으니 리뷰 대기로 돌아가 다시 시도할 수 있게
       events.emit(s.id, ERROR, `푸시 실패: ${abbreviate(messageOf(e), 300)}`, errorText(e));
       this.#toWait(s, REVIEW_WAIT);
@@ -2011,10 +2036,12 @@ export class IssueAgentService {
       `## 커밋 메시지\n(첫 줄은 \`feat|fix|docs|style|refactor|test|chore: 제목\`(50자 이내, 이 작업은 ${commitTypeFor(s.workType)}` +
       ` 권장), 빈 줄, 본문 2~5줄. 마지막 줄에 'Resolves #${s.issueNumber}')`;
     events.emit(id, INFO, '변경 요약이 없어 diff 로 다시 생성합니다(읽기 전용 세션)');
+    const summarySession = this.#newId();
+    this.#reviewerSessions.set(id, summarySession); // 중단이 이 세션도 끝낼 수 있게
     try {
       const r = await agent.run({
         cwd: dir,
-        sessionId: this.#newId(),
+        sessionId: summarySession,
         resume: false,
         allowedTools: this.#config.analyzeTools,
         systemAppend: prompts.systemPrompt(s),
@@ -2033,6 +2060,8 @@ export class IssueAgentService {
       }
     } catch (e) {
       events.emit(id, ERROR, `변경 요약 생성 실패(기존 내용으로 진행): ${abbreviate(messageOf(e), 200)}`);
+    } finally {
+      this.#reviewerSessions.delete(id);
     }
   }
 
