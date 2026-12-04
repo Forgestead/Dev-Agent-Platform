@@ -38,7 +38,12 @@ async function main(): Promise<void> {
     await server.stop(true);
     database.close();
     if (checkOnly) {
-      rmSync(home, { recursive: true, force: true });
+      try {
+        rmSync(home, { recursive: true, force: true });
+      } catch (e) {
+        // 임시 폴더 정리는 확인의 결과가 아니다
+        log.warn(`임시 폴더를 지우지 못했습니다: ${home} — ${(e as Error).message}`);
+      }
     }
     process.exit(code);
   };

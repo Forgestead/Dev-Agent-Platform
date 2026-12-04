@@ -135,6 +135,35 @@ describe('DB 파일', () => {
   });
 });
 
+describe('닫기', () => {
+  /** Windows 에서는 문장이 남은 채 닫으면 DB 파일이 잠겨 있다 — 어느 OS 에서나 같은 조건을 확인한다. */
+  test('Drizzle 로 질의한 뒤에도 남는 문장 없이 닫힌다', () => {
+    const h = home('close');
+    const d = openDatabase(h);
+    d.db.insert(notification).values({ kind: 'system', level: 'info', title: 'a' }).run();
+    d.db.select().from(notification).all();
+    d.db.update(notification).set({ title: 'b' }).where(eq(notification.id, 1)).run();
+    d.db.transaction((tx) => {
+      tx.insert(notification).values({ kind: 'system', level: 'info', title: 'c' }).run();
+    });
+    expect(d.db.select().from(notification).all().map((n) => n.title)).toEqual(['b', 'c']);
+    // 엄격하게 닫기: 정리되지 않은 문장이 있으면 여기서 예외가 난다
+    expect(() => d.sqlite.close(true)).not.toThrow();
+    rmSync(h, { recursive: true, force: true });
+    expect(existsSync(h)).toBe(false);
+  });
+
+  test('같은 SQL 을 여러 번 돌려도 값이 섞이지 않는다', () => {
+    const d = openMemoryDatabase();
+    for (const title of ['x', 'y', 'z']) {
+      d.db.insert(notification).values({ kind: 'k', level: 'info', title }).run();
+    }
+    const byId = (n: number) => d.db.select().from(notification).where(eq(notification.id, n)).get()?.title;
+    expect([byId(1), byId(3), byId(2), byId(9)]).toEqual(['x', 'z', 'y', undefined]);
+    d.close();
+  });
+});
+
 describe('마이그레이션', () => {
   const V1: Migration = { tag: '0000_a', sql: 'CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT);' };
   const V2: Migration = {

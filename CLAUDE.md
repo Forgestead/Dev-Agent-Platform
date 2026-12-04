@@ -158,6 +158,7 @@ LLM 호출은 전부 **Claude Code CLI(headless)** 다. 코딩은 저장소 work
   - **macOS 에서는 `bun:sqlite` 가 OS 의 SQLite 를 쓴다**(실측: 컴파일 옵션에 `BUG_COMPATIBLE_20160819`·`ENABLE_SQLLOG`). 그래서 SQLite 버전이 사용자의 macOS 버전을 따른다(macOS 13 은 3.39) → 스키마·질의에 새 SQL 기능을 쓰기 전에 도입 버전을 확인한다. 시각 기본값에 `unixepoch('subsec')`(3.42) 대신 `julianday` 식을 쓴 이유다. 또 macOS 에서는 정상 종료 뒤에도 `-wal`·`-shm` 파일이 남는다(Apple 판의 동작, 문제 아님).
   - 사본 뜨기: 실행 중에는 파일을 그냥 복사하지 않는다(`-wal` 에 아직 합쳐지지 않은 내용이 있다). 앱을 끄고 `dev-agent.db` 를 복사하거나, 실행 중이면 `sqlite3 dev-agent.db ".backup 사본.db"`. 코드에서는 `db/migrate.ts` 의 `snapshot`(`VACUUM INTO`).
   - 기능 코드는 `AppDatabase.db`(Drizzle, 형식이 붙은 질의)를 쓴다. `sqlite`(원본 연결)는 마이그레이션·사본·닫기에만. 테스트는 `openMemoryDatabase()`.
+  - **원본 연결에서 `sqlite.prepare()` 를 쓰지 말고 `sqlite.query()` 를 쓴다.** `prepare` 로 만든 문장은 정리(`finalize`)하지 않으면 `close()` 뒤에도 연결이 실제로 닫히지 않아, Windows 에서 DB 파일이 잠긴 채 남는다(CI 실측: 닫은 뒤 폴더 삭제가 `EBUSY`). `query` 는 문장을 기억해 두고 닫을 때 모두 정리한다. Drizzle 은 질의마다 `prepare` 를 부르므로 `db/database.ts` 의 `cachingClient` 가 그것을 `query` 로 돌려 준다 — Drizzle 에 원본 연결을 직접 넘기지 말 것. `AppDatabase.close()` 는 남은 문장이 있으면 경고를 찍는다.
   - `setting/settings.ts` 의 `Settings` 가 `bot_setting` 전체를 메모리에 두고 읽는다(Java `SettingService` 의 캐시와 같은 뜻). 이 저장소만 쓰기를 하므로, `bot_setting` 을 다른 곳에서 직접 고치지 말 것. 키별 접근자(대상 프로젝트·에이전트 모델 등)는 그 기능을 옮길 때 더한다.
 - **첫 기동**: `.env` 가 없으면 `boot/env-template.ts` 가 틀(`boot/env.template`)을 만든다(권한 600). 틀에 값이 채워진 키는 `ISSUE_ENABLED=false` 하나뿐이어야 한다 — 새 키는 주석이나 빈 값으로 넣는다. `boot/legacy-env.ts` 가 더 읽지 않는 키(`GITLAB_*`, `DB_*`·`SPRING_DATASOURCE_*`)를 이름만 모아 기동 로그로 알린다(설치 점검을 옮길 때 그 항목에도 연결한다).
 - **구조와 지킬 것**

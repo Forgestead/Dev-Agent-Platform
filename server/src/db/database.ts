@@ -49,14 +49,41 @@ export function open(file: string, migrations: readonly Migration[], backupFile?
       log.info(`DB 를 올리기 전 사본: ${migrated.backup}`);
     }
     return {
-      db: drizzle({ client: sqlite, schema }),
+      db: drizzle({ client: cachingClient(sqlite), schema }),
       sqlite,
       file,
       migrated,
-      close: () => sqlite.close(),
+      close: () => closeCleanly(sqlite),
     };
   } catch (e) {
     sqlite.close();
     throw e;
+  }
+}
+
+/**
+ * Drizzle 에 넘길 연결. Drizzle 은 질의마다 `prepare` 로 문장을 새로 만들고 정리하지 않는다 → 그 문장이 남아 있는 동안
+ * `close()` 를 해도 연결이 실제로는 닫히지 않고, Windows 에서는 DB 파일이 잠긴 채 남는다(실측: 닫은 뒤 폴더를 못 지움).
+ * `prepare` 를 Bun 의 `query`(같은 SQL 이면 문장을 다시 쓰고, 닫을 때 모두 정리한다)로 돌려 준다.
+ */
+function cachingClient(sqlite: Database): Database {
+  return new Proxy(sqlite, {
+    get(target, prop) {
+      if (prop === 'prepare') {
+        return (sql: string) => target.query(sql);
+      }
+      const value: unknown = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+/** 정리되지 않은 문장이 남아 있으면 알리고 닫는다(그때는 문장이 사라질 때 연결이 닫힌다). */
+function closeCleanly(sqlite: Database): void {
+  try {
+    sqlite.close(true);
+  } catch (e) {
+    log.warn(`DB 를 바로 닫지 못했습니다(정리되지 않은 질의가 있습니다): ${(e as Error).message}`);
+    sqlite.close();
   }
 }
