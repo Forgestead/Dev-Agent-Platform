@@ -57,7 +57,10 @@ describe('권한', () => {
 
   test('작업 공간 안의 경로는 상대 경로로 줄인다', () => {
     expect(shortenPath('/w/paper/a/b.md', '/w/paper')).toBe('a/b.md');
-    expect(shortenPath('C:\\w\\Paper\\a.md', 'C:\\w\\paper')).toBe('a.md');
+    // 대소문자: 가리지 않는 파일 시스템(Windows·macOS)에서만 같은 폴더로 본다
+    expect(shortenPath('C:\\w\\Paper\\a.md', 'C:\\w\\paper', true)).toBe('a.md');
+    expect(shortenPath('/home/u/App/config.yml', '/home/u/app', false)).toBe('/home/u/App/config.yml');
+    expect(shortenPath('/home/u/app/config.yml', '/home/u/app', false)).toBe('config.yml');
     expect(shortenPath('/w/paper2/a.md', '/w/paper')).toBe('/w/paper2/a.md');
     expect(shortenPath('npm test', '/w/paper')).toBe('npm test');
   });

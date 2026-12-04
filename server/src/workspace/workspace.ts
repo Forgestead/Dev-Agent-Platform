@@ -127,9 +127,17 @@ export function samePath(stored: string, real: string): boolean {
   }
 }
 
-/** 작업 공간 안의 경로를 상대 경로(`/`)로 줄인다. 밖이면 그대로. */
-export function shortenPath(text: string, root: string): string {
-  if (text.length > root.length + 1 && text.slice(0, root.length).toLowerCase() === root.toLowerCase() && '\\/'.includes(text[root.length]!)) {
+/** 이 OS 의 기본 파일 시스템이 경로의 대소문자를 가리지 않는가(Windows·macOS). Linux 는 가린다. */
+const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
+
+/**
+ * 작업 공간 안의 경로를 상대 경로(`/`)로 줄인다. 밖이면 그대로. 확인 창에 보이는 경로라, 대소문자를 가리는 곳(Linux)에서
+ * 대소문자만 다른 바깥 폴더(`/home/u/App` ↔ 작업 공간 `/home/u/app`)를 안쪽 경로로 보여 주지 않게 대소문자는 OS 에 맞춰 본다.
+ */
+export function shortenPath(text: string, root: string, ignoreCase = CASE_INSENSITIVE_FS): string {
+  const head = text.slice(0, root.length);
+  const same = ignoreCase ? head.toLowerCase() === root.toLowerCase() : head === root;
+  if (text.length > root.length + 1 && same && '\\/'.includes(text[root.length]!)) {
     return text.slice(root.length + 1).replaceAll('\\', '/');
   }
   return text;
