@@ -90,7 +90,11 @@ export class MessengerReceiver {
     messenger.setReceiverState('running');
     log.info(`메신저 수신 루프 시작 (${messenger.provider})`);
     this.#loop = this.#run(controller.signal).catch((e: unknown) => {
-      // 루프 자체가 끝났다(있어서는 안 된다)
+      // 루프 자체가 끝났다(있어서는 안 된다). 다시 start() 할 수 있게 비운다(Java 는 isRunning 이 false 가 됐다)
+      if (this.#controller === controller) {
+        this.#controller = null;
+        this.#loop = null;
+      }
       messenger.setReceiverState(`died: ${describe(e)}`);
       log.error(`메신저 수신 루프가 예기치 않게 끝났습니다(${describe(e)}) — 재시작이 필요합니다`);
       notifications.add('system', 'err', '메신저 수신 루프가 멈췄습니다', `${describe(e)} — 앱을 재시작해 주세요`, '/platform.html');
