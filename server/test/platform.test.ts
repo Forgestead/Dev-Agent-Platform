@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 import { cleanEnv } from '../src/platform/child-env.ts';
 import { CallStats } from '../src/platform/port-health.ts';
-import { descendantsOf, killTree, listProcesses, parseProcessTable } from '../src/platform/process-tree.ts';
+import { descendantsOf, killOrphansOf, killTree, listProcesses, orphansOf, parseProcessTable } from '../src/platform/process-tree.ts';
 
 describe('연동 상태 기록', () => {
   test('성공·실패에 따라 요약과 부가 정보를 채운다', () => {
@@ -56,9 +56,59 @@ describe('프로세스 트리', () => {
     expect(descendantsOf(1, [{ pid: 2, ppid: 1 }, { pid: 1, ppid: 2 }])).toEqual([2]);
   });
 
+  test('부모보다 먼저 만들어진 프로세스는 자손이 아니다(Windows 의 pid 재사용)', () => {
+    // 4321 은 새로 뜬 세션. 500 은 예전에 4321 번을 쓰던 프로세스가 띄운 것(부모 번호만 남았다)
+    const table = [
+      { pid: 4321, ppid: 1, startedAt: 10_000 },
+      { pid: 500, ppid: 4321, startedAt: 2_000 },
+      { pid: 501, ppid: 500, startedAt: 3_000 },
+      { pid: 600, ppid: 4321, startedAt: 11_000 },
+      { pid: 601, ppid: 600, startedAt: 12_000 },
+    ];
+    expect(descendantsOf(4321, table)).toEqual([600, 601]);
+    // 만들어진 시각을 모르는 목록(유닉스)은 부모 번호만 본다
+    expect(descendantsOf(4321, table.map(({ pid, ppid }) => ({ pid, ppid })))).toEqual([500, 600, 501, 601]);
+  });
+
+  test('만들어진 시각이 붙은 목록을 읽는다(0 은 모름)', () => {
+    expect(parseProcessTable('4 0 0\r\n100 4 1764800000000\r\n')).toEqual([{ pid: 4, ppid: 0 }, { pid: 100, ppid: 4, startedAt: 1_764_800_000_000 }]);
+  });
+
+  test('끝난 세션이 남긴 자손: 세션을 띄운 뒤에 만들어진 것만 고른다', () => {
+    const table = [
+      { pid: 500, ppid: 4321, startedAt: 2_000 }, // 옛 4321 의 자식 — 건드리지 않는다
+      { pid: 600, ppid: 4321, startedAt: 100_500 },
+      { pid: 601, ppid: 600, startedAt: 101_000 },
+      { pid: 700, ppid: 4321 }, // 만들어진 시각을 모른다 — 건드리지 않는다
+    ];
+    expect(orphansOf(4321, 100_000, table)).toEqual([600, 601]);
+    // 띄운 시각과 OS 가 적은 시각이 조금 어긋나도 받는다
+    expect(orphansOf(4321, 100_000, [{ pid: 600, ppid: 4321, startedAt: 99_000 }])).toEqual([600]);
+    // 그 번호가 목록에 있으면(살아 있거나 다른 프로세스가 다시 쓰는 중) 아무것도 고르지 않는다
+    expect(orphansOf(4321, 100_000, [...table, { pid: 4321, ppid: 1, startedAt: 200_000 }])).toEqual([]);
+  });
+
+  test('유닉스에서는 끝난 세션의 자손을 찾지 않는다', async () => {
+    await killOrphansOf(process.pid, Date.now(), false);
+  });
+
+  test('목록 조회가 멈추면 상한에서 그만두고 빈 목록을 돌려준다', async () => {
+    const started = Date.now();
+    const rows = await listProcesses(200, [process.execPath, '--no-env-file', '-e', 'setInterval(() => {}, 1000)']);
+    expect(rows).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 20_000);
+
   test('지금 도는 프로세스 목록에 이 프로세스가 있다', async () => {
     const table = await listProcesses();
-    expect(table.some((row) => row.pid === process.pid)).toBe(true);
+    const own = table.find((row) => row.pid === process.pid);
+    expect(own).toBeDefined();
+    if (process.platform === 'win32') {
+      // Windows 에서는 만들어진 시각을 읽어야 한다(없으면 끝난 세션의 남은 자손을 고르지 못한다)
+      expect(own!.startedAt).toBeGreaterThan(Date.now() - 3_600_000);
+      expect(own!.startedAt).toBeLessThanOrEqual(Date.now() + 2_000);
+      expect(table.filter((row) => row.startedAt !== undefined).length).toBeGreaterThan(table.length / 2);
+    }
   }, 20_000);
 
   test('프로세스와 그것이 띄운 프로세스를 함께 죽인다', async () => {

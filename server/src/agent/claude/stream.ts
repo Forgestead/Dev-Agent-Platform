@@ -17,6 +17,9 @@ export interface RateLimitInfo {
   /** 초 단위 epoch(실측). */
   readonly resetsAt?: number;
   readonly rateLimitType?: string;
+  /** 추가 사용량으로 계속 쓰는 중(이때는 `status` 가 `rejected` 여도 실행이 이어진다 — SDK 타입 선언 기준, 실측 전). */
+  readonly isUsingOverage?: boolean;
+  readonly overageInUse?: boolean;
   readonly [key: string]: unknown;
 }
 
@@ -36,17 +39,25 @@ export class RunStream {
   toolCalls = 0;
   /** 마지막 result 메시지. */
   result: StreamMessage | null = null;
+  /** result 를 받은 시각. */
+  resultAt: number | null = null;
   /** 마지막으로 메시지가 온 시각(무응답 감시 기준). */
   lastActivityAt: number;
+  /** 사용자의 답을 기다리는 확인 수. 0 보다 크면 무응답 감시를 쉰다. */
+  waiting = 0;
   /** 마지막 메시지(오류 글에 싣는다). */
   lastMessage = '';
-  /** 한도 신호를 봤는지: 한도 이벤트의 거부, 어시스턴트 오류 `rate_limit`, 한도 안내 문구. */
-  sawLimit = false;
-  limitText: string | null = null;
   /** 한도 이벤트가 알려 준 리셋 시각. */
   limitUntil: Date | null = null;
-  /** 모델을 쓸 수 없다는 신호(`model_not_found`). */
+  /** 본 실행의 모델을 쓸 수 없다는 신호(`model_not_found`). 서브 에이전트의 것은 세지 않는다. */
   modelMissing = false;
+  /** 한도 이벤트가 거부를 알렸다(뒤에 허용이 오면 푼다). */
+  #limitByEvent = false;
+  /** 어시스턴트 오류 `rate_limit` 과 그 글. */
+  #limitByError = false;
+  #errorText: string | null = null;
+  /** 마지막 글이 한도 안내 문구였다. 그 뒤로 실행이 이어지면 푼다 — 대상 코드를 설명하다 나온 문구였던 것이다. */
+  #limitByText: string | null = null;
   /** 실행된 Claude Code 버전(init 메시지). */
   cliVersion: string | null = null;
 
@@ -56,6 +67,16 @@ export class RunStream {
     this.#now = now;
     this.#onRateLimit = onRateLimit;
     this.lastActivityAt = now();
+  }
+
+  /** 한도 신호를 봤는지: 한도 이벤트의 거부, 어시스턴트 오류 `rate_limit`, 실행의 마지막 글인 한도 안내 문구. */
+  get sawLimit(): boolean {
+    return this.#limitByEvent || this.#limitByError || this.#limitByText !== null;
+  }
+
+  /** 한도를 알린 글(없으면 null). */
+  get limitText(): string | null {
+    return this.#errorText ?? this.#limitByText;
   }
 
   /** 무응답 시계를 되돌린다(확인 대기를 시작하고 끝낼 때도 부른다). */
@@ -78,6 +99,7 @@ export class RunStream {
     switch (m.type) {
       case 'result':
         this.result = m;
+        this.resultAt = this.#now();
         return;
       case 'assistant':
         this.#assistant(m);
@@ -102,26 +124,39 @@ export class RunStream {
   }
 
   #assistant(m: StreamMessage): void {
+    // 서브 에이전트 안에서 나온 메시지는 본 실행의 한도 문구·모델 오류로 보지 않는다
+    const top = m.parent_tool_use_id == null;
     const texts: string[] = [];
+    let limitText: string | null = null;
+    let went = false;
     for (const block of contentBlocks(m)) {
       if (block.type === 'tool_use') {
+        went = true;
         this.#toolUse(block);
       } else if (block.type === 'text') {
         const text = str(block.text).trim();
         if (text !== '') {
           texts.push(text);
           if (isLimitText(text)) {
-            this.sawLimit = true;
-            this.limitText = text;
+            limitText = text;
+          } else {
+            went = true;
           }
           this.#emit('TEXT', abbreviate(text.replaceAll('\n', ' '), 160), text);
         }
       }
     }
+    if (top) {
+      if (limitText !== null) {
+        this.#limitByText = limitText;
+      } else if (went) {
+        this.#limitByText = null;
+      }
+    }
     if (m.error === 'rate_limit') {
-      this.sawLimit = true;
-      this.limitText ??= texts.join('\n') || null;
-    } else if (m.error === 'model_not_found') {
+      this.#limitByError = true;
+      this.#errorText ??= texts.join('\n') || null;
+    } else if (m.error === 'model_not_found' && top) {
       this.modelMissing = true;
     }
   }
@@ -165,11 +200,16 @@ export class RunStream {
       return;
     }
     const info = m.rate_limit_info as RateLimitInfo;
-    if (info.status === 'rejected') {
-      this.sawLimit = true;
+    // 추가 사용량으로 계속 쓰는 동안에는 거부로 와도 실행이 이어진다 — 한도로 보지 않는다
+    const overage = info.isUsingOverage === true || info.overageInUse === true;
+    if (info.status === 'rejected' && !overage) {
+      this.#limitByEvent = true;
       if (typeof info.resetsAt === 'number' && info.resetsAt > 0) {
         this.limitUntil = new Date(epochMs(info.resetsAt));
       }
+    } else {
+      this.#limitByEvent = false;
+      this.limitUntil = null;
     }
     this.#onRateLimit(info);
   }

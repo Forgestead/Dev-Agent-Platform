@@ -29,7 +29,7 @@ import { findClaude } from './locator.ts';
 import { probeVersion } from './probe.ts';
 import { sessionEnv } from './session-env.ts';
 import { parseResult, RunStream, type StreamMessage } from './stream.ts';
-import { allowList, askFreeNames, disallowedTools, permissionMode, skillStageKey, stageNote } from './tools.ts';
+import { ASK_INTERNAL_TOOLS, allowList, askFreeNames, disallowedTools, permissionMode, skillStageKey, stageNote } from './tools.ts';
 
 /**
  * Claude Agent SDK 로 만든 코딩 에이전트. 세션은 **사용자가 설치한 Claude Code** 를 띄워 돌린다
@@ -80,9 +80,11 @@ export interface Timing {
   readonly killGraceMs: number;
   /** 강제 종료 뒤 스트림이 끝나기를 기다리는 시간. 지나면 기다리지 않고 끝낸다. */
   readonly stopGraceMs: number;
+  /** 결과를 받은 뒤 프로세스가 스스로 끝나기를 기다리는 시간. 지나면 강제 종료한다(결과는 그대로 쓴다). */
+  readonly resultGraceMs: number;
 }
 
-const DEFAULT_TIMING: Timing = { tickMs: 1000, killGraceMs: 5000, stopGraceMs: 10_000 };
+const DEFAULT_TIMING: Timing = { tickMs: 1000, killGraceMs: 5000, stopGraceMs: 10_000, resultGraceMs: 30_000 };
 
 export interface ClaudeAgentDeps {
   readonly config: AgentConfig;
@@ -102,7 +104,7 @@ export interface ClaudeAgentDeps {
   readonly executable?: () => string;
   readonly timing?: Partial<Timing>;
   readonly killTree?: (pid: number) => Promise<void>;
-  readonly killOrphansOf?: (pid: number) => Promise<void>;
+  readonly killOrphansOf?: (pid: number, startedAt: number) => Promise<unknown>;
 }
 
 /** 실행 한 건(대체 실행까지 포함)의 상태. */
@@ -116,6 +118,8 @@ interface ActiveRun {
 interface ChildState {
   pid: number | undefined;
   spawned: boolean;
+  /** 띄운 시각(실제 시계 — OS 가 적는 프로세스 생성 시각과 견준다). */
+  spawnedAt: number;
   stderr: string;
   exited: boolean;
   exitCode: number | null;
@@ -270,7 +274,7 @@ export class ClaudeSdkAgent implements CodingAgent {
     const started = this.#now();
     const stream = new RunStream(request.cwd, request.listener ?? null, this.#now, (info) => this.#deps.usage.notePlan(info));
     const controller = new AbortController();
-    const child: ChildState = { pid: undefined, spawned: false, stderr: '', exited: false, exitCode: null, signal: null, onExit: null };
+    const child: ChildState = { pid: undefined, spawned: false, spawnedAt: 0, stderr: '', exited: false, exitCode: null, signal: null, onExit: null };
 
     const options: Options = {
       cwd: request.cwd,
@@ -278,7 +282,7 @@ export class ClaudeSdkAgent implements CodingAgent {
       // 비밀 변수를 지운 환경에 앱이 일부러 주는 값만 얹는다. `env` 를 주지 않으면 SDK 가 process.env 를 통째로 넘긴다
       env: sessionEnv(cleanEnv(this.#deps.osEnv ?? process.env), { mcpEnv: mcp?.env, port: this.#deps.port, teams, timeoutMs }),
       abortController: controller,
-      spawnClaudeCodeProcess: (spawnOptions) => this.#track(child, this.#spawn(spawnOptions)),
+      spawnClaudeCodeProcess: (spawnOptions) => this.#track(child, Date.now(), this.#spawn(spawnOptions)),
       // 사용자·프로젝트의 MCP 설정과 claude.ai 커넥터를 싣지 않는다(주는 서버만)
       strictMcpConfig: true,
       // 네이티브 스킬·슬래시 명령을 끈다(스킬은 플랫폼 스킬로 싣는다)
@@ -325,6 +329,9 @@ export class ClaudeSdkAgent implements CodingAgent {
         // 세션이 띄운 명령까지 죽인다(목록은 세션을 죽이기 전에 뜬다)
         await (this.#deps.killTree ?? killTree)(child.pid);
       }
+      if (finished) {
+        return; // 목록을 뜨는 사이에 실행이 끝났다 — 정리는 끝낸 쪽이 했다
+      }
       controller.abort();
       timers.push(setTimeout(() => abandoned.resolve(), this.#timing.stopGraceMs));
     };
@@ -344,10 +351,18 @@ export class ClaudeSdkAgent implements CodingAgent {
         return;
       }
       const at = this.#now();
+      if (stream.resultAt !== null) {
+        // 결과를 이미 받았다. 상한을 더 세지 않고, 프로세스가 끝나지 않으면(종료 훅·남은 백그라운드 작업) 정리만 한다
+        if (at - stream.resultAt >= this.#timing.resultGraceMs) {
+          void forceStop();
+        }
+        return;
+      }
       const idle = at - stream.lastActivityAt;
       if (at >= deadline) {
         stopped = { kind: 'timeout' };
-      } else if (idleMs > 0 && idle >= idleMs) {
+      } else if (idleMs > 0 && stream.waiting === 0 && idle >= idleMs) {
+        // 사용자의 답을 기다리는 동안은 출력이 없는 것이 정상이다
         stopped = { kind: 'idle', idleMs: idle };
       }
       if (stopped !== null) {
@@ -382,25 +397,27 @@ export class ClaudeSdkAgent implements CodingAgent {
       }
       if (child.pid !== undefined) {
         // 끝난 뒤에도 남은 자손(빌드·node)이 작업 폴더의 파일을 잡지 않게
-        await (child.exited ? (this.#deps.killOrphansOf ?? killOrphansOf)(child.pid) : (this.#deps.killTree ?? killTree)(child.pid));
+        await (child.exited ? (this.#deps.killOrphansOf ?? killOrphansOf)(child.pid, child.spawnedAt) : (this.#deps.killTree ?? killTree)(child.pid));
       }
     }
 
     const elapsed = this.#now() - started;
-    const timedOut = stopped as { kind: 'timeout' } | { kind: 'idle'; idleMs: number } | null;
-    if (timedOut?.kind === 'timeout') {
-      throw new AgentTimeoutError(false, timeoutMs, stream.toolCalls, elapsed);
-    }
-    if (timedOut?.kind === 'idle') {
-      throw new AgentTimeoutError(true, timedOut.idleMs, stream.toolCalls, elapsed);
-    }
     const raw = stream.result;
     if (raw === null) {
+      // 상한 오류는 결과가 없을 때만이다 — 결과가 왔으면 끝난 작업이니 결과와 토큰 기록을 살린다
+      const timedOut = stopped as { kind: 'timeout' } | { kind: 'idle'; idleMs: number } | null;
+      if (timedOut?.kind === 'timeout') {
+        throw new AgentTimeoutError(false, timeoutMs, stream.toolCalls, elapsed);
+      }
+      if (timedOut?.kind === 'idle') {
+        throw new AgentTimeoutError(true, timedOut.idleMs, stream.toolCalls, elapsed);
+      }
       throw failure(child, streamError, stream.lastMessage);
     }
     if (isSessionMissing(raw, child.stderr)) {
-      // 이어 쓸 세션이 없다. 부르는 쪽이 이 글(`no conversation found`)을 보고 새 세션으로 다시 실행한다
-      throw failure(child, new Error(errorsOf(raw)), stream.lastMessage);
+      // 이어 쓸 세션이 없다. 부르는 쪽이 이 글(`no conversation found`)을 보고 새 세션으로 다시 실행한다 →
+      // stderr 에 다른 글(훅 출력·경고)이 있어도 result 의 오류 글이 빠지지 않게 앞에 둔다
+      throw failure(child, null, stream.lastMessage, errorsOf(raw));
     }
 
     const result = parseResult(raw, stream.toolCalls, elapsed);
@@ -429,11 +446,12 @@ export class ClaudeSdkAgent implements CodingAgent {
   }
 
   /**
-   * 「확인 후 실행」: 묻지 않는 도구(`free`) 밖의 모든 호출을 `ask` 로 보낸다.
+   * 「확인 후 실행」: 묻지 않는 도구(`free`)와 세션 안에서만 도는 도구(`ASK_INTERNAL_TOOLS`) 밖의 모든 호출을 `ask` 로 보낸다.
    *
    * 권한 방식만으로는 읽기 전용으로 분류된 셸 명령(`ls`·`cat`·`git log`)이 묻지 않고 돈다(실측) →
    * 훅이 그 호출들에도 "묻기"를 돌려줘 확인 콜백을 거치게 한다. 금지 목록은 그보다 먼저 적용된다.
    * 허용 목록은 비운다: 이름만 적은 허용 항목은 콜백보다 먼저 통과시킨다 — 그 도구들은 콜백에서 바로 허용한다.
+   * 세션 안에서만 도는 도구는 훅이 손대지 않고 Claude Code 의 판단에 맡긴다(그래도 권한을 물어 오면 사용자에게 묻는다).
    */
   #gateWithAsk(options: Options, free: ReadonlySet<string>, ask: AskHandler, stream: RunStream): void {
     options.allowedTools = [];
@@ -443,7 +461,7 @@ export class ClaudeSdkAgent implements CodingAgent {
           hooks: [
             async (input) => {
               const tool = (input as { tool_name?: unknown }).tool_name;
-              if (typeof tool === 'string' && free.has(tool)) {
+              if (typeof tool === 'string' && (free.has(tool) || ASK_INTERNAL_TOOLS.has(tool))) {
                 return {};
               }
               return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: '실행 전 확인' } };
@@ -456,8 +474,8 @@ export class ClaudeSdkAgent implements CodingAgent {
       if (free.has(toolName)) {
         return { behavior: 'allow', updatedInput: input };
       }
-      // 답을 기다리는 동안은 세션의 출력이 없다. 기다리기 시작한 때와 끝난 때를 활동으로 본다
-      stream.touch();
+      // 답을 기다리는 동안은 세션의 출력이 없다 → 무응답 감시를 쉬고, 답이 온 때부터 다시 잰다
+      stream.waiting++;
       try {
         const decision = await ask(toolName, input, { signal: context.signal, toolUseId: context.toolUseID });
         if (decision.allow) {
@@ -469,13 +487,15 @@ export class ClaudeSdkAgent implements CodingAgent {
         // 확인을 받지 못하면 실행하지 않는다
         return { behavior: 'deny', message: `확인을 받지 못해 실행하지 않았습니다: ${(e as Error).message}` };
       } finally {
+        stream.waiting--;
         stream.touch();
       }
     };
   }
 
-  #track(state: ChildState, child: ReturnType<SpawnFn>): SpawnedProcess {
+  #track(state: ChildState, spawnedAt: number, child: ReturnType<SpawnFn>): SpawnedProcess {
     state.spawned = true;
+    state.spawnedAt = spawnedAt;
     state.pid = child.pid;
     child.stderr?.on('data', (chunk: unknown) => {
       const text = `${state.stderr}${String(chunk)}`;
@@ -535,18 +555,20 @@ function errorsOf(result: StreamMessage): string {
 /**
  * 결과 없이 끝난 실행의 오류. 글의 틀(`claude(agent) 실패 (exit=N): <stderr> / 마지막 출력: …`)은 부르는 쪽이 본다.
  */
-function failure(child: ChildState, streamError: unknown, lastMessage: string): AgentError {
+function failure(child: ChildState, streamError: unknown, lastMessage: string, resultErrors = ''): AgentError {
   const reason = streamError instanceof Error ? streamError.message : streamError == null ? '' : String(streamError);
   if (child.pid === undefined) {
     return new AgentError(`claude(agent) 실행 실패: ${reason || 'Claude Code 를 띄우지 못했습니다.'}`);
   }
   const stderr = child.stderr.trim();
+  // result 가 알려 준 오류가 먼저다. stderr 가 같은 글을 담고 있으면 한 번만 싣는다
+  const detail = resultErrors === '' ? stderr || reason : stderr === '' || stderr.includes(resultErrors) ? resultErrors : `${resultErrors} / ${stderr}`;
   const last = abbreviate(lastMessage, 400);
   if (child.exitCode === 0) {
-    return new AgentError(`claude(agent) result 이벤트 없음: ${abbreviate(stderr || reason, 400)} / 마지막 출력: ${last}`);
+    return new AgentError(`claude(agent) result 이벤트 없음: ${abbreviate(detail, 400)} / 마지막 출력: ${last}`);
   }
   const exit = child.exitCode ?? child.signal ?? '알 수 없음';
-  return new AgentError(`claude(agent) 실패 (exit=${exit}): ${abbreviate(stderr || reason, 800)} / 마지막 출력: ${last}`);
+  return new AgentError(`claude(agent) 실패 (exit=${exit}): ${abbreviate(detail, 800)} / 마지막 출력: ${last}`);
 }
 
 /** 프로세스가 끝나기를 잠깐 기다린다(띄운 적이 없거나 이미 끝났으면 바로). */
