@@ -165,6 +165,16 @@ describe('설치 점검 — 항목', () => {
     expect(loginCheck(false, 'Windows', 'x').status).toBe('fail');
   });
 
+  test('Claude 로그인: USAGE_CREDENTIALS_FILE 로 지정한 파일이 없으면 OS 와 무관하게 그 경로를 보여 준다', () => {
+    for (const os of ['macOS', 'Linux', 'Windows']) {
+      const c = loginCheck(false, os, '/Users/me/.claude/.credential.json', true);
+      expect(c.status, os).toBe('warn');
+      expect(c.detail, os).toContain('USAGE_CREDENTIALS_FILE');
+      expect(c.detail, os).toContain('/Users/me/.claude/.credential.json');
+      expect(c.detail, os).not.toContain('키체인');
+    }
+  });
+
   test('Git Bash: CLAUDE_CODE_GIT_BASH_PATH 를 먼저, 없으면 기본 위치, 못 찾으면 warn', () => {
     const files = new Set(['D:/tools/bash.exe', 'C:/Program Files/Git/usr/bin/bash.exe']);
     const isFile = (p: string) => files.has(p);
@@ -232,7 +242,8 @@ describe('설치 점검 — 전체', () => {
   });
 
   test('Windows 면 Git Bash 를 마지막에 더하고, Git 이 없으면 fail', async () => {
-    const r = await new Doctor(deps({ os: 'Windows', run: runner({}).run, osEnv: { CLAUDE_CODE_GIT_BASH_PATH: join(root, 'bash.exe') } })).report();
+    // 로그인 파일은 기본 위치(~/.claude)를 본다 — Windows 는 그 파일이 유일한 저장소라 없으면 fail
+    const r = await new Doctor(deps({ os: 'Windows', credentialsFile: null, run: runner({}).run, osEnv: { CLAUDE_CODE_GIT_BASH_PATH: join(root, 'bash.exe') } })).report();
     expect(r.checks.map((c) => c.key).at(-1)).toBe('bash');
     expect(r.checks.find((c) => c.key === 'bash')!.status).toBe('warn');
     const git = r.checks.find((c) => c.key === 'git')!;

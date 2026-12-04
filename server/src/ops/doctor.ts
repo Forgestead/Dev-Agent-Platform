@@ -211,11 +211,21 @@ export async function agentCheck(agent: Pick<CodingAgent, 'provider' | 'selfTest
 
 /**
  * Claude 로그인. 로그인 파일이 없을 때: macOS 는 키체인에 저장하므로 정상일 수 있다(warn), Linux 는 서비스 계정의 홈을 보는지 안내(warn),
- * Windows 는 파일이 유일한 저장소라 fail. `custom` 은 `USAGE_CREDENTIALS_FILE` 로 위치를 바꿨는지.
+ * Windows 는 파일이 유일한 저장소라 fail. `custom` 은 `USAGE_CREDENTIALS_FILE` 로 위치를 바꿨는지 — 바꾼 위치에 파일이 없으면 OS 와 무관하게
+ * 그 경로를 보여 준다(잘못 적은 경로를 키체인 안내로 덮지 않게).
  */
 export function loginCheck(exists: boolean, os: string, file: string, custom = false): Check {
   if (exists) {
     return check('login', 'Claude 로그인', 'ok', custom ? '로그인 정보 있음(USAGE_CREDENTIALS_FILE)' : '로그인 정보 있음(~/.claude)');
+  }
+  if (custom) {
+    return check(
+      'login',
+      'Claude 로그인',
+      'warn',
+      `USAGE_CREDENTIALS_FILE 로 지정한 파일이 없습니다(${file})`,
+      '.env 의 경로를 확인하거나, 그 줄을 지워 기본 위치(~/.claude/.credentials.json)를 쓰세요. 그 파일을 읽지 못하는 동안 구독 사용률 게이지는 추정치로 표시됩니다.',
+    );
   }
   if (os === 'macOS') {
     return check(
