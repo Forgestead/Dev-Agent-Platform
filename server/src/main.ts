@@ -105,7 +105,7 @@ function listenOrExit(port: number): Listener {
 }
 
 /**
- * 띄운 서버의 상태 API 를 불러 응답을 찍고, 첫 화면(`/` → 홈)이 HTML 로 뜨는지 본다(릴리스 실행 파일은 화면을 안에 넣었다).
+ * 띄운 서버의 상태 API 를 불러 응답을 찍고, 첫 화면(`/` → `/home`)이 화면 앱으로 뜨는지 본다(릴리스 실행 파일은 화면을 안에 넣었다).
  * 하나라도 받지 못하면 이유를 찍고 false.
  */
 async function selfCheck(port: number): Promise<boolean> {
@@ -124,8 +124,8 @@ async function selfCheck(port: number): Promise<boolean> {
     const home = await fetch(`http://127.0.0.1:${port}/`);
     const type = home.headers.get('content-type') ?? '';
     const page = await home.text();
-    if (!home.ok || !type.startsWith('text/html') || !page.includes('<html')) {
-      log.error(`첫 화면이 뜨지 않습니다(${home.status} ${type}). 화면 파일을 넣지 않은 빌드이거나 화면 폴더를 찾지 못했습니다.`);
+    if (!home.ok || !type.startsWith('text/html') || !page.includes('id="root"')) {
+      log.error(`첫 화면이 뜨지 않습니다(${home.status} ${type}). 화면 앱을 넣지 않은 빌드이거나(web 에서 bun run build) 화면 폴더를 찾지 못했습니다.`);
       return false;
     }
     console.log(`화면: ${new URL(home.url).pathname} (${page.length}자)`);

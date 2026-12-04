@@ -1,11 +1,13 @@
 import { Hono } from 'hono';
 
+import { HOME_PATH } from '../api/screens.ts';
 import type { AppConfig } from '../config/config.ts';
 import { log } from '../log.ts';
 import { NO_SOURCES, type StatusSources, systemStatus } from '../system/status.ts';
 import { checkAccess } from './access-control.ts';
 import { embeddedStatic, serveEmbedded } from './embedded-static.ts';
 import { ParamError } from './params.ts';
+import { screenRoute, serveAppIndex } from './screens.ts';
 import { serveStatic } from './static.ts';
 
 export interface AppDeps {
@@ -37,9 +39,9 @@ function createApp(config: AppConfig, deps: AppDeps): Hono {
   const status = deps.status ?? NO_SOURCES;
 
   // 첫 화면은 홈. 예전 관리 화면 주소는 메신저 화면으로 보낸다.
-  app.get('/', (c) => c.redirect('/home.html'));
-  app.get('/index.html', (c) => c.redirect('/messenger.html'));
-  app.get('/admin.html', (c) => c.redirect('/messenger.html'));
+  app.get('/', (c) => c.redirect(HOME_PATH));
+  app.get('/index.html', (c) => c.redirect('/messenger'));
+  app.get('/admin.html', (c) => c.redirect('/messenger'));
 
   app.get('/api/system/status', (c) => c.json(systemStatus(config, status)));
   for (const register of deps.routes ?? []) {
@@ -56,6 +58,14 @@ function createApp(config: AppConfig, deps: AppDeps): Hono {
     if (isPage) {
       // 화면 폴더가 있으면 폴더(소스 실행·DEV_AGENT_STATIC_DIR), 없으면 실행 파일에 넣은 화면(릴리스 빌드)
       const embedded = embeddedStatic();
+      // 화면 주소(/home·/agent …)는 화면 앱, 옮긴 화면의 옛 문서 주소는 새 주소로(http/screens.ts)
+      const route = screenRoute(path);
+      if (route?.kind === 'app') {
+        return serveAppIndex(config.staticDir, embedded, c.req.raw);
+      }
+      if (route?.kind === 'moved') {
+        return c.redirect(route.to);
+      }
       const res =
         config.staticDir !== null
           ? await serveStatic(config.staticDir, path, c.req.raw)
