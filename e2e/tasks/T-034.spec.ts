@@ -1,4 +1,4 @@
-import { test, expect, type BrowserContext, type Frame, type FrameLocator, type Page, type Route } from '@playwright/test';
+import { test, expect, type BrowserContext, type Frame, type FrameLocator, type Locator, type Page, type Route } from '@playwright/test';
 import os from 'node:os';
 import path from 'node:path';
 import { shot } from '../support/shot.ts';
@@ -11,13 +11,13 @@ const TAG = { tag: ['@task:T-034'] };
 const REPO_ROOT = path.resolve(process.cwd(), '..');
 const FIVE = ['demo-user/alpha', 'demo-user/bravo', 'demo-user/charlie', 'demo-user/delta', 'demo-user/echo'];
 const EMPTY_TEXT = '대상 프로젝트가 없습니다';
-// Agent and research are old documents in frames of the web app (iframe.tabframe, title = its path);
-// home, platform and messenger are React screens drawn in the page itself.
+// Agent is an old document in a frame of the web app (iframe.tabframe, title = its path);
+// home, research, platform and messenger are React screens drawn in the page itself (research: .scr-research).
 // Initial show of a hidden-created frame is skipped within 3 s of load (ui.js INITIAL_SHOW_MS).
 const PAST_INITIAL_MS = 3300;
 
 type Mock = { targets: string[]; failRead: boolean; sets: string[][]; log: { frame: string; api: string }[] };
-type Scope = Page | Frame | FrameLocator;
+type Scope = Page | Frame | FrameLocator | Locator;
 
 async function maskSystemPaths(ctx: BrowserContext): Promise<void> {
   const variants = [REPO_ROOT, REPO_ROOT.replace(/\\/g, '\\\\'), REPO_ROOT.replace(/\\/g, '/')];
@@ -81,14 +81,18 @@ async function pastInitial(page: Page): Promise<void> {
 }
 const addOptions = (scope: Scope) => scope.locator('#projChips select[aria-label="프로젝트 추가"] option:not([hidden])');
 const countOf = (m: Mock, frame: string, api: string) => m.log.filter((l) => l.frame === frame && l.api === api).length;
+// Only the research screen reads its options; it is drawn in the page, whose address follows the shown tab, so count by API.
+const optionsReads = (m: Mock) => m.log.filter((l) => l.api === '/api/research/options').length;
+// The research screen's content (other React screens share the page — scope text lookups to it).
+const researchOf = (page: Page): Locator => page.locator('.scr-research');
 
-// Opens home -> agent -> research (both created hidden-then-shown) and returns the research scope.
-async function warmAgentAndResearch(page: Page): Promise<{ agent: FrameLocator; research: FrameLocator }> {
+// Opens home -> agent (a frame) -> research (drawn in the page) and returns both scopes.
+async function warmAgentAndResearch(page: Page): Promise<{ agent: FrameLocator; research: Locator }> {
   await goTab(await openScreen(page, '/home'), '에이전트');
   const agent = frameOf(page, '/agent.html');
   await expect(agent.getByText('세션을 선택하세요').first()).toBeVisible();
   await goTab(agent, '리서치');
-  const research = frameOf(page, '/research.html');
+  const research = researchOf(page);
   await expect(research.locator('#projChips')).toBeVisible();
   return { agent, research };
 }
@@ -134,7 +138,7 @@ test('TC-032 ① 대상 0개로 에이전트·리서치를 띄운 뒤 플랫폼�
   await shot(page, testInfo, 'research-empty-before');
   await pastInitial(page);
 
-  await saveFromPlatform(research, page, FIVE);
+  await saveFromPlatform(page, page, FIVE);
   expect(m.sets).toEqual([FIVE]);
   await shot(page, testInfo, 'platform-saved');
 
@@ -223,7 +227,7 @@ test('TC-032 ④ 다시 읽기 응답이 500이면 이전 목록 유지(빈 문�
   const m = await mockTargets(context, FIVE.slice(0, 2));
   const { agent, research } = await warmAgentAndResearch(page);
   await expect(addOptions(research)).toHaveCount(2);
-  await goTab(research, '플랫폼');
+  await goTab(page, '플랫폼');
   const platform = page;
   await expect(platform.locator('#projList .chip')).toHaveCount(2);
   await pastInitial(page);
@@ -231,7 +235,7 @@ test('TC-032 ④ 다시 읽기 응답이 500이면 이전 목록 유지(빈 문�
   m.failRead = true;
   await goTab(platform, '에이전트');
   await goTab(agent, '리서치');
-  await goTab(research, '플랫폼');
+  await goTab(page, '플랫폼');
   await expect(platform.locator('#projList .chip')).toHaveCount(2);
   await goTab(platform, '에이전트');
   await expect(agent.locator('.toast', { hasText: EMPTY_TEXT })).toHaveCount(0);
@@ -242,7 +246,7 @@ test('TC-032 ④ 다시 읽기 응답이 500이면 이전 목록 유지(빈 문�
   await goTab(agent, '리서치');
   await expect(research.getByText(EMPTY_TEXT)).toHaveCount(0);
   await expect(addOptions(research)).toHaveCount(2);
-  await expect(research.locator('.toast.err')).toHaveCount(0);
+  await expect(page.locator('#toasts .toast.err')).toHaveCount(0);
   await shot(page, testInfo, 'research-list-kept-after-500');
   expect(errors).toEqual([]);
 });
@@ -256,14 +260,14 @@ test('TC-032 ⑤⑥ 가려진 동안 요청 0, 보일 때 1회 · 홈 오가기�
   await pastInitial(page);
 
   // Hidden: agent and research. The change is made on the platform tab.
-  await saveFromPlatform(research, page, FIVE);
+  await saveFromPlatform(page, page, FIVE);
   const platform = page;
   await expect(platform.locator('#projList .chip')).toHaveCount(FIVE.length);
   m.log.length = 0;
-  // Let a signal and any stray timer fire while both documents are hidden.
-  await expect.poll(() => m.log.filter((l) => l.frame === '/agent.html' || l.frame === '/research.html').length, { timeout: 4_000, intervals: [500] }).toBe(0);
+  // Let a signal and any stray timer fire while both screens are hidden.
+  await expect.poll(() => m.log.filter((l) => l.frame === '/agent.html').length + optionsReads(m), { timeout: 4_000, intervals: [500] }).toBe(0);
   expect(countOf(m, '/agent.html', '/api/issues-projects')).toBe(0);
-  expect(countOf(m, '/research.html', '/api/research/options')).toBe(0);
+  expect(optionsReads(m)).toBe(0);
 
   await goTab(platform, '에이전트');
   await expect(agent.locator('#pfilter option')).toHaveCount(FIVE.length + 1);
@@ -271,11 +275,11 @@ test('TC-032 ⑤⑥ 가려진 동안 요청 0, 보일 때 1회 · 홈 오가기�
   await expect(addOptions(research)).toHaveCount(FIVE.length);
   await shot(page, testInfo, 'research-after-visible');
   expect(countOf(m, '/agent.html', '/api/issues-projects')).toBe(1);
-  expect(countOf(m, '/research.html', '/api/research/options')).toBe(1);
+  expect(optionsReads(m)).toBe(1);
 
-  // Home round trip: no symptom text, no extra target reads from the hidden documents.
+  // Home round trip: no symptom text, no extra target reads from the hidden screens.
   const home = page;
-  await goTab(research, '홈');
+  await goTab(page, '홈');
   await expect(home.getByRole('heading', { name: /이슈 에이전트/ })).toBeVisible();
   await expect(home.getByText(EMPTY_TEXT)).toHaveCount(0);
   await goTab(home, '에이전트');
