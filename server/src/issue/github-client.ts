@@ -1,5 +1,6 @@
 import { type GitHubConfig, apiUrlPolicy, cloneUrl, repoUrl } from '../config/github.ts';
 import { log } from '../log.ts';
+import { deadline } from '../platform/deadline.ts';
 
 /**
  * GitHub REST API 최소 클라이언트(fine-grained PAT, Bearer 인증).
@@ -411,6 +412,8 @@ export class GitHubClient {
     }
     let response: Response;
     let bytes: Uint8Array;
+    // AbortSignal.timeout 을 쓰지 않는다 — Windows 의 Bun 이 그 타이머만 남은 기다림을 풀지 않았다(platform/deadline.ts)
+    const limit = deadline(this.#timeoutMs);
     try {
       response = await this.#fetch(this.#config.apiUrl + path, {
         method,
@@ -418,7 +421,7 @@ export class GitHubClient {
         body: body === undefined ? undefined : JSON.stringify(body),
         // 다른 곳으로 넘기는 응답을 따라가지 않는다(토큰이 든 요청이 다른 호스트로 가지 않게)
         redirect: 'manual',
-        signal: AbortSignal.timeout(this.#timeoutMs),
+        signal: limit.signal,
       });
       bytes = await readCapped(response, MAX_RESPONSE_BYTES);
     } catch (e) {
@@ -427,6 +430,8 @@ export class GitHubClient {
       }
       // 오류 글에는 종류만 싣는다(주소·헤더가 섞여 나오지 않게)
       throw new GitHubError('NETWORK', -1, `GitHub 연결 실패(${e instanceof Error ? e.name : 'Error'})`);
+    } finally {
+      limit.clear();
     }
     let json: unknown = null;
     if (bytes.length > 0) {
