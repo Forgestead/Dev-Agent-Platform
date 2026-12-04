@@ -129,7 +129,8 @@ export interface WorkspaceServiceDeps {
   readonly approvals: WorkspaceApprovals;
   readonly checkpoints: WorkspaceCheckpoints;
   readonly models: () => AgentModels;
-  readonly usage: { isLimited(): boolean; limitUntilText(): string };
+  /** 한도 시각 글은 걸린 적이 없으면 null(`UsageLog` 와 같다). */
+  readonly usage: { isLimited(): boolean; limitUntilText(): string | null };
   /** null 이면 MCP·스킬을 아직 옮기지 않았다: 고를 것이 없고, 저장할 때 기존 선택을 그대로 둔다. */
   readonly catalog?: WorkspaceCatalog | null;
   readonly channel?: WorkspaceChannel;
@@ -480,7 +481,7 @@ export class WorkspaceService {
       throw new InputError('이 작업 공간의 파일을 되돌리는 중입니다. 끝난 뒤 보내 주세요.');
     }
     if (usage.isLimited()) {
-      throw new InputError(`Claude 사용량 한도에 걸려 있습니다. 리셋(${usage.limitUntilText()}) 뒤에 보내 주세요.`);
+      throw new InputError(`Claude 사용량 한도에 걸려 있습니다. 리셋(${usage.limitUntilText() ?? '시각 모름'}) 뒤에 보내 주세요.`);
     }
     let thread = 0;
     if (threadId !== null) {
@@ -684,7 +685,7 @@ export class WorkspaceService {
           w,
           FAILED,
           null,
-          `Claude 사용량 한도에 걸렸습니다(리셋 ${this.#d.usage.limitUntilText()}). 그때까지 고친 내용은 폴더에 남아 있으니 리셋 뒤 「이어서 진행해 줘」라고 보내세요.`,
+          `Claude 사용량 한도에 걸렸습니다(리셋 ${this.#d.usage.limitUntilText() ?? '시각 모름'}). 그때까지 고친 내용은 폴더에 남아 있으니 리셋 뒤 「이어서 진행해 줘」라고 보내세요.`,
         );
       } else if (e instanceof AgentTimeoutError) {
         await this.#finish(t, w, FAILED, null, `${e.message} — 그때까지 고친 내용은 폴더에 남아 있습니다. 「이어서 진행해 줘」로 계속할 수 있습니다.`);
