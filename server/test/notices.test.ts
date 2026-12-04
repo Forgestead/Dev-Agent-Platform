@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { bundledPackages, noticesText, packageNotice, vendorNotices } from '../scripts/notices.ts';
 
@@ -31,8 +31,10 @@ describe('서드파티 목록', () => {
       '/work/server',
     );
     expect([...got.keys()]).toEqual(['@anthropic-ai/claude-agent-sdk', 'b', 'drizzle-orm', 'hono']);
-    expect(got.get('b')).toBe('/work/server/node_modules/a/node_modules/b');
-    expect(got.get('hono')).toBe('/work/server/node_modules/hono');
+    // 폴더는 실행한 OS 의 절대 경로(/ 구분 — Windows 면 드라이브 글자가 붙는다)
+    const abs = (rel: string) => resolve('/work/server', rel).split('\\').join('/');
+    expect(got.get('b')).toBe(abs('node_modules/a/node_modules/b'));
+    expect(got.get('hono')).toBe(abs('node_modules/hono'));
   });
 
   test('패키지 알림: 라이선스(글·객체), 저장소 주소, 라이선스 파일(없으면 null)', () => {
