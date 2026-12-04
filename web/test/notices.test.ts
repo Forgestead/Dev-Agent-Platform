@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import type { NotificationItem } from '@api/common.ts';
 
-import { addTo, badgeOf, mergeNotices, NOTICE_MAX, parseStore } from '../src/lib/notices.ts';
+import { addTo, badgeOf, mergeNotices, NOTICE_MAX, notices, parseStore, resetNoticesForTest } from '../src/lib/notices.ts';
 
 const srv = (at: number, extra: Partial<NotificationItem> = {}): NotificationItem => ({
   id: at,
@@ -59,5 +59,26 @@ describe('알림함', () => {
     const opened = addTo(d, 'x'.repeat(600), 'err', 'agent', 999, true);
     expect(opened.items[0]!.m.length).toBe(500);
     expect(opened.seen).toBe(999);
+  });
+});
+
+describe('알림함 — 저장소를 못 쓰는 브라우저', () => {
+  // 시험 환경에는 localStorage 가 없다(쓰기는 버려지고 읽으면 null) — 저장소가 막힌 브라우저와 같다
+  test('읽음 시각과 화면 알림이 메모리에 남는다(다음 조회·다음 토스트에 빈 값으로 돌아가지 않는다)', () => {
+    resetNoticesForTest();
+    notices.setServer([srv(10), srv(20)]);
+    const seen = notices.snapshot().local.seen;
+    expect(seen).toBeGreaterThan(0);
+    notices.add('첫째', 'ok');
+    notices.add('둘째', 'err');
+    expect(notices.snapshot().local.items.map((n) => n.m)).toEqual(['둘째', '첫째']);
+    notices.setServer([srv(10), srv(20), srv(30)]);
+    expect(notices.snapshot().local.seen).toBe(seen);
+    expect(notices.snapshot().local.items.length).toBe(2);
+    notices.setOpen(true);
+    notices.setOpen(false);
+    notices.setServer([srv(10)]);
+    expect(notices.snapshot().local.seen).toBeGreaterThanOrEqual(seen);
+    expect(badgeOf(mergeNotices(notices.snapshot().local, notices.snapshot().server), notices.snapshot().local.seen).count).toBe(0);
   });
 });

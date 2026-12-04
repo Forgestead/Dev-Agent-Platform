@@ -54,9 +54,14 @@ const KIND_NAMES: Readonly<Record<string, string>> = {
 
 const EMPTY: NoticeStore = { seen: 0, cleared: 0, items: [] };
 
+/** 저장된 값의 모양인가 */
+export function isStore(v: unknown): boolean {
+  return v !== null && typeof v === 'object' && Array.isArray((v as { items?: unknown }).items);
+}
+
 /** 저장된 값을 읽는다(모양이 다르면 빈 값). */
 export function parseStore(v: unknown): NoticeStore {
-  if (v === null || typeof v !== 'object' || !Array.isArray((v as { items?: unknown }).items)) {
+  if (!isStore(v)) {
     return EMPTY;
   }
   const d = v as { seen?: unknown; cleared?: unknown; items: unknown[] };
@@ -112,11 +117,23 @@ const listeners = new Set<() => void>();
 let state: State = { local: EMPTY, server: [], open: false, seenAtOpen: 0, loaded: false };
 let page = '';
 
-const readLocal = (): NoticeStore => parseStore(readJson(KEYS.notices));
+/**
+ * 저장된 값(다른 문서가 쓴 것 포함). 저장소를 못 쓰거나 아직 값이 없으면 이 문서가 마지막으로 쓴 값(메모리) —
+ * 저장소가 막힌 브라우저에서도 읽음 시각·화면 알림이 매번 빈 값으로 돌아가지 않게(옛 `ui.js` 의 `noticeMem` 과 같다).
+ */
+let mem: NoticeStore = EMPTY;
+function readLocal(): NoticeStore {
+  const v = readJson(KEYS.notices);
+  if (isStore(v)) {
+    mem = parseStore(v);
+  }
+  return mem;
+}
 
 function set(next: Partial<State>, persist = false): void {
   state = { ...state, ...next };
   if (persist) {
+    mem = state.local;
     writeJson(KEYS.notices, state.local);
   }
   listeners.forEach((fn) => fn());
@@ -170,6 +187,12 @@ export const notices = {
     return () => listeners.delete(fn);
   },
 };
+
+/** 시험용: 처음 상태로 */
+export function resetNoticesForTest(): void {
+  mem = EMPTY;
+  state = { local: EMPTY, server: [], open: false, seenAtOpen: 0, loaded: false };
+}
 
 export function useNotices(): State {
   return useSyncExternalStore(notices.subscribe, notices.snapshot, notices.snapshot);
