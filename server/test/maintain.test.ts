@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -16,6 +16,7 @@ import { MaintainService, locateRepo, runGit } from '../src/maintain/service.ts'
 import { MaintainStore } from '../src/maintain/store.ts';
 import { Notifications } from '../src/notify/notifications.ts';
 import { cleanEnv } from '../src/platform/child-env.ts';
+import { realPath } from '../src/platform/real-path.ts';
 import { FakeAgent, result } from './support/issue-harness.ts';
 
 /** Java `MaintainServiceTest` 를 옮긴 것 + 저장소 찾기·접수·실행·중단·푸시·화면 API. */
@@ -32,7 +33,7 @@ afterEach(() => {
 });
 
 function tmp(): string {
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'dev-agent-maintain-')));
+  root = realPath(mkdtempSync(join(tmpdir(), 'dev-agent-maintain-')));
   return root;
 }
 
