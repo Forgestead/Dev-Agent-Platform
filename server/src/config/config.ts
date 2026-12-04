@@ -26,6 +26,31 @@ export interface AppConfig {
   readonly runMode: RunMode;
   /** 화면 정적 파일 폴더. 없으면 화면 없이 API 만 뜬다. */
   readonly staticDir: string | null;
+  readonly agent: AgentConfig;
+}
+
+/** 코딩 에이전트의 실행 파일과 단계별 기본값. 모델·노력은 화면에서 바꾼 값(`bot_setting`)이 먼저다 — 여기는 초기값. */
+export interface AgentConfig {
+  /** Claude Code 실행 파일(`CLAUDE_EXE_COMMAND`). 비면 자동으로 찾는다(`agent/claude/locator.ts`). */
+  readonly exeCommand: string | null;
+  /** 못 찾았을 때 PATH 에 맡길 이름(`CLAUDE_CLI_COMMAND`). */
+  readonly cliCommand: string;
+  /** 개발(수정) 모델·노력. 기획(분석)의 초기값이기도 하다. */
+  readonly model: string;
+  readonly effort: string;
+  /** 테스트(검증) 모델. 비면 개발 모델. */
+  readonly verifyModel: string | null;
+  readonly verifyEffort: string;
+  /** 분석 1회 실행 상한. */
+  readonly timeoutMs: number;
+  readonly maxTurns: number;
+  /** 수정 1회 실행 상한. 0 이면 분석 값. */
+  readonly fixTimeoutMs: number;
+  readonly fixMaxTurns: number;
+  /** 리뷰어 1회 실행 상한. 0 이면 분석 값. */
+  readonly reviewerTimeoutMs: number;
+  /** 무응답 상한: 이 시간 동안 세션의 출력이 없으면 멈춘 것으로 보고 중단한다. 0 = 끔. */
+  readonly idleTimeoutMs: number;
 }
 
 /**
@@ -46,7 +71,40 @@ export function loadConfig(osEnv: EnvMap, fileEnv: ReadonlyMap<string, string>, 
     access: accessConfig(get('ACCESS_ALLOWED_ORIGINS'), get('ACCESS_ALLOWED_HOSTS')),
     runMode: detectRunMode(osEnv),
     staticDir: staticDir(get('DEV_AGENT_STATIC_DIR')),
+    agent: agentConfig(get),
   };
+}
+
+function agentConfig(get: (key: string) => string | undefined): AgentConfig {
+  const text = (key: string, fallback: string) => (isBlank(get(key)) ? fallback : get(key)!.trim());
+  const count = (key: string, fallback: number) => parseCount(key, get(key), fallback);
+  return {
+    exeCommand: isBlank(get('CLAUDE_EXE_COMMAND')) ? null : get('CLAUDE_EXE_COMMAND')!.trim(),
+    cliCommand: text('CLAUDE_CLI_COMMAND', 'claude'),
+    model: text('ISSUE_AGENT_MODEL', 'opus'),
+    effort: text('ISSUE_AGENT_EFFORT', 'high'),
+    verifyModel: isBlank(get('ISSUE_VERIFY_MODEL')) ? null : get('ISSUE_VERIFY_MODEL')!.trim(),
+    verifyEffort: text('ISSUE_VERIFY_EFFORT', 'medium'),
+    timeoutMs: count('ISSUE_AGENT_TIMEOUT_MS', 3_600_000),
+    maxTurns: count('ISSUE_AGENT_MAX_TURNS', 80),
+    fixTimeoutMs: count('ISSUE_AGENT_FIX_TIMEOUT_MS', 14_400_000),
+    fixMaxTurns: count('ISSUE_AGENT_FIX_MAX_TURNS', 600),
+    reviewerTimeoutMs: count('ISSUE_VERIFY_REVIEWER_TIMEOUT_MS', 3_600_000),
+    idleTimeoutMs: count('ISSUE_AGENT_IDLE_TIMEOUT_MS', 2_700_000),
+  };
+}
+
+/** 0 이상의 정수 설정값. 읽을 수 없으면 기본값을 쓰고 알린다. */
+function parseCount(key: string, value: string | undefined, fallback: number): number {
+  if (isBlank(value)) {
+    return fallback;
+  }
+  const text = value.trim();
+  if (!/^\d{1,12}$/.test(text)) {
+    log.warn(`${key} 값을 읽을 수 없어 기본값 ${fallback} 을 씁니다.`);
+    return fallback;
+  }
+  return Number(text);
 }
 
 export function accessConfig(originsCsv: string | undefined, hostsCsv: string | undefined): AccessConfig {
