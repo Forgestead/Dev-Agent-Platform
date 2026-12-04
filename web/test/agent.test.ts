@@ -1,0 +1,560 @@
+import type { IssueSessionView } from '@api/agent.ts';
+import type { IssueEventView } from '@api/common.ts';
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { diffTotals, diffTree, fileBodyHtml, fileMatches, type Highlighter, hlFile, hlLang, hlPrepare, hlSplit, HL_MAX_LINES, parseDiff } from '../src/screens/agent/diff.ts';
+import { md, verifyMd } from '../src/screens/agent/md.ts';
+import {
+  actionView,
+  addLiveEvent,
+  branchUrl,
+  byId,
+  filterChoices,
+  fontIndex,
+  hashSession,
+  initialRepo,
+  initialSession,
+  issueAction,
+  mergeSession,
+  parseHash,
+  reloadNeed,
+  repoEntries,
+  repoEntryName,
+  repoStatus,
+  riderView,
+  startConfirm,
+  statsOf,
+  stepModels,
+  stepsView,
+  subagentList,
+  workspaceDraft,
+} from '../src/screens/agent/view.ts';
+
+const T0 = Date.UTC(2026, 11, 5, 1, 0, 0);
+const iso = (ms: number) => new Date(ms).toISOString();
+
+function session(over: Partial<IssueSessionView> = {}): IssueSessionView {
+  return {
+    id: 1,
+    projectPath: 'acme/shop',
+    issueNumber: 12,
+    issueTitle: '로그인 오류',
+    issueUrl: 'https://github.com/acme/shop/issues/12',
+    defaultBranch: 'main',
+    state: 'DESIGN_WAIT',
+    claudeSessionId: null,
+    branchName: null,
+    designText: null,
+    changeSummary: null,
+    commitSha: null,
+    prUrl: null,
+    lastError: null,
+    feedbackRounds: 0,
+    verifyRounds: 0,
+    verifyResult: null,
+    workType: null,
+    baseBranch: null,
+    createdAt: iso(T0),
+    updatedAt: iso(T0 + 60_000),
+    waiting: true,
+    active: true,
+    pending: false,
+    ...over,
+  };
+}
+
+function ev(id: number, kind: string, message: string, over: Partial<IssueEventView> = {}): IssueEventView {
+  return { id, sessionId: 1, kind, message, detail: null, hasDetail: false, createdAt: iso(T0 + id * 1000), ...over };
+}
+
+// ---------------------------------------------------------------- 주소 · 처음 고를 세션
+
+describe('주소의 세션', () => {
+  const sessions = [session({ id: 3, projectPath: 'acme/shop', issueNumber: 12 }), session({ id: 7, projectPath: 'acme/api', issueNumber: 3 })];
+
+  test('#s= 는 id, #ref= 는 풀어서 목록에서 찾는다', () => {
+    expect(parseHash('#s=42')).toEqual({ kind: 'id', id: 42 });
+    expect(parseHash('#ref=acme%2Fapi%233')).toEqual({ kind: 'ref', ref: 'acme/api#3' });
+    expect(parseHash('#ref=%E0%A4%A')).toEqual({ kind: 'ref', ref: '%E0%A4%A' }); // 잘못된 % 표기는 글자 그대로
+    expect(parseHash('')).toBeNull();
+    expect(hashSession('#ref=acme%2Fapi%233', sessions)).toBe(7);
+    expect(hashSession('#ref=acme/api#3', sessions)).toBe(7);
+    expect(hashSession('#ref=acme%2Fnone%231', sessions)).toBeNull();
+    // #s= 는 목록에 없어도 그 id(오래된 세션 — 이슈 목록의 「보기」·홈의 링크)
+    expect(hashSession('#s=99', sessions)).toBe(99);
+  });
+
+  test('처음 고를 세션: 주소(목록에 있을 때) → 대표 세션 → 맨 위, 지워진 세션은 빼고', () => {
+    const ov = { sessions, activeId: 7 };
+    expect(initialSession('#s=3', ov)).toBe(3);
+    expect(initialSession('#s=99', ov)).toBe(7);
+    expect(initialSession('', { sessions, activeId: null })).toBe(3);
+    expect(initialSession('#ref=acme%2Fshop%2312', { sessions, activeId: null })).toBe(3);
+    expect(initialSession('', ov, 7)).toBe(3);
+    expect(initialSession('#s=3', { sessions, activeId: null }, 3)).toBe(7);
+    expect(initialSession('', { sessions: [], activeId: null })).toBeNull();
+    expect(initialSession('', { sessions: [session({ id: 5 })], activeId: 5 }, 5)).toBeNull();
+  });
+});
+
+describe('세션 목록의 프로젝트 거르기', () => {
+  test('대상 프로젝트 + 세션의 프로젝트가 둘 이상일 때만, 고른 값이 없으면 전체', () => {
+    expect(filterChoices(['acme/shop'], [session()], 'acme/shop')).toEqual({ show: false, value: '', options: [] });
+    const f = filterChoices(['acme/shop', 'acme/api'], [session(), session({ id: 2 }), session({ id: 3, projectPath: 'old/repo' })], 'acme/api');
+    expect(f.show).toBe(true);
+    expect(f.value).toBe('acme/api');
+    expect(f.options).toEqual([
+      { value: '', label: '전체 프로젝트 (3)' },
+      { value: 'acme/shop', label: 'shop (2)' },
+      { value: 'acme/api', label: 'api (0)' },
+      { value: 'old/repo', label: 'repo (1)' },
+    ]);
+    // 목록에서 빠진 프로젝트를 골라 두었으면 전체(고른 값은 저장한 채로 둔다 — 다시 나타나면 다시 걸린다)
+    expect(filterChoices(['a/b', 'c/d'], [], 'x/y').value).toBe('');
+  });
+});
+
+// ---------------------------------------------------------------- 이벤트 합치기
+
+describe('세션 상세와 실시간 이벤트 합치기', () => {
+  const s = session();
+
+  test('id 순으로, 겹치지 않게(id 없는 이벤트는 끝에 받은 순서대로)', () => {
+    const out = byId([ev(3, 'INFO', 'c'), ev(1, 'INFO', 'a'), ev(0, 'INFO', 'x'), ev(3, 'INFO', 'c2'), ev(2, 'INFO', 'b'), ev(0, 'INFO', 'y')]);
+    expect(out.map((e) => e.message)).toEqual(['a', 'b', 'c', 'x', 'y']);
+  });
+
+  test('실시간 이벤트는 조회 커서를 옮기지 않고, 늦게 온 조회 결과는 id 순으로 끼워 넣는다', () => {
+    let d = mergeSession(null, 1, s, [ev(1, 'STATE', 'a'), ev(2, 'INFO', 'b')], true);
+    expect(d.lastEventId).toBe(2);
+    d = addLiveEvent(d, ev(5, 'INFO', 'live'));
+    expect(d.lastEventId).toBe(2);
+    expect(addLiveEvent(d, ev(5, 'INFO', 'live'))).toBe(d); // 이미 있다
+    expect(addLiveEvent(d, ev(9, 'INFO', 'x', { sessionId: 2 }))).toBe(d); // 다른 세션
+    // 증분 조회: 놓쳤던 3·4 와 이미 받은 5 — 겹침 없이 id 순
+    d = mergeSession(d, 1, s, [ev(3, 'INFO', 'c'), ev(4, 'INFO', 'd'), ev(5, 'INFO', 'live')], false);
+    expect(d.events.map((e) => e.id)).toEqual([1, 2, 3, 4, 5]);
+    expect(d.lastEventId).toBe(5);
+  });
+
+  test('처음부터 읽으면 조회 결과가 기준이고 그보다 새 실시간 이벤트만 남긴다, 다른 세션이면 새로', () => {
+    let d = mergeSession(null, 1, s, [ev(1, 'INFO', 'a')], true);
+    d = addLiveEvent(d, ev(8, 'INFO', 'live'));
+    const full = mergeSession(d, 1, s, [ev(1, 'INFO', 'a'), ev(2, 'INFO', 'b')], true);
+    expect(full.events.map((e) => e.id)).toEqual([1, 2, 8]);
+    expect(full.lastEventId).toBe(2);
+    const other = mergeSession(d, 2, session({ id: 2 }), [ev(20, 'INFO', 'z', { sessionId: 2 })], true);
+    expect(other.events.map((e) => e.id)).toEqual([20]);
+    // 이벤트가 하나도 없는 세션: 커서 0, 다시 읽어도 그대로(끝없이 다시 읽지 않는다)
+    const empty = mergeSession(null, 3, session({ id: 3 }), [], true);
+    expect(empty.lastEventId).toBe(0);
+    expect(mergeSession(empty, 3, session({ id: 3 }), [], false).lastEventId).toBe(0);
+  });
+
+  test('다시 읽을지: 같으면 안 읽고, 끝난 세션이 다시 시작됐으면 처음부터', () => {
+    expect(reloadNeed({ state: 'FIXING', updatedAt: 'a' }, { state: 'FIXING', updatedAt: 'a' })).toBe('none');
+    expect(reloadNeed({ state: 'FIXING', updatedAt: 'a' }, { state: 'FIXING', updatedAt: 'b' })).toBe('inc');
+    expect(reloadNeed({ state: 'FIXING', updatedAt: 'a' }, { state: 'FAILED', updatedAt: 'b' })).toBe('inc');
+    expect(reloadNeed({ state: 'DONE', updatedAt: 'a' }, { state: 'NEW', updatedAt: 'b' })).toBe('full');
+  });
+});
+
+// ---------------------------------------------------------------- 단계 · 아바타 · 합계 · 확인 카드
+
+describe('진행 단계', () => {
+  const states = (...list: string[]) => list.map((st, i) => ev(i + 1, 'STATE', `→ ${st}`, { detail: st, createdAt: iso(T0 + i * 60_000) }));
+
+  test('단계마다 머문 시간·현재 단계(확인 대기는 wait)·진행선', () => {
+    const v = stepsView({ state: 'DESIGN_WAIT' }, states('ANALYZING', 'DESIGN_WAIT'), T0 + 90_000);
+    expect(v.steps.map((x) => x.cls)).toEqual(['done', 'cur wait', '', '', '', '', '']);
+    expect(v.steps[0]?.mark).toBe('✓');
+    expect(v.steps[0]?.du).toBe('1m 00s');
+    expect(v.steps[1]?.du).toBe('30s');
+    expect(v.progress).toBeCloseTo(1 / 6);
+    // 선분석이 끝나 기다리는 세션(READY)은 설계 확인이 지금 단계지만 wait 가 아니다
+    expect(stepsView({ state: 'READY' }, [], T0).steps[1]?.cls).toBe('cur');
+    const done = stepsView({ state: 'DONE' }, states('ANALYZING', 'DONE'), T0 + 999_000);
+    expect(done.steps.every((x) => x.cls === 'done')).toBe(true);
+    expect(done.progress).toBe(1);
+  });
+
+  test('실패하면 마지막으로 들어간 단계에 !, 앞 단계는 완료', () => {
+    const v = stepsView({ state: 'FAILED' }, [...states('ANALYZING', 'DESIGN_WAIT', 'FIXING'), ev(9, 'STATE', '→ FAILED', { detail: 'FAILED' })], T0);
+    expect(v.steps.map((x) => x.cls)).toEqual(['done', 'done', 'fail', '', '', '', '']);
+    expect(v.steps[2]?.mark).toBe('!');
+    expect(v.progress).toBeCloseTo(2 / 6);
+    // 상태 이벤트의 detail 이 없으면 글의 → 뒤
+    const legacy = stepsView({ state: 'ABORTED' }, [ev(1, 'STATE', 'NEW → ANALYZING'), ev(2, 'STATE', 'ANALYZING → ABORTED')], T0);
+    expect(legacy.steps[0]?.cls).toBe('fail');
+  });
+
+  test('단계별 모델: 「▶ … 시작 (모델/노력」 + 대체 실행 경고', () => {
+    const events = [
+      ev(1, 'CLAUDE', '▶ 분석 시작 (sonnet/high, 새 세션)'),
+      ev(2, 'CLAUDE', '▶ 코드 수정 시작 (fable/max, 세션 이어서)'),
+      ev(3, 'ERROR', "⚠ 모델 'fable' 사용 불가(권한 없음 또는 미지원) → 'opus' 로 대체 실행"),
+      ev(4, 'CLAUDE', '▶ 독립 리뷰 시작 (haiku/low, 새 세션)'),
+      ev(5, 'CLAUDE', '▶ 코드 수정 시작 (opus/max, 세션 이어서)'),
+      ev(6, 'CLAUDE', '▶ 알 수 없는 일 시작 (opus/max)'),
+    ];
+    const m = stepModels(events);
+    expect(m.get('ANALYZING')).toEqual({ model: 'sonnet', effort: 'high', runs: 1 });
+    expect(m.get('FIXING')).toEqual({ model: 'opus', effort: 'max', runs: 2 });
+    expect(m.get('VERIFYING')?.model).toBe('haiku');
+    expect(stepsView({ state: 'REVIEW_WAIT' }, events, T0).steps[2]?.title).toBe('opus / max · 2회 실행');
+  });
+
+  test('아바타: 실행 중이면 그 단계에서 다음 쪽으로(최대 85%), 대기면 마지막 모델로 서 있고, 끝나면 없다', () => {
+    const run = riderView({ state: 'FIXING' }, { model: 'sonnet', effort: 'high', stage: 'FIX', startedAt: T0 }, [], T0 + 40 * 60_000);
+    expect(run?.mode).toBe('run');
+    expect(run?.info).toBe('sonnet · high · 개발 · 코드 수정');
+    // 개발 단계(2번째 칸) + 1-e^-1 ≈ 0.632
+    expect(run?.left).toBe(`calc(10px + (100% - 20px) * ${(2 + 0.5 + (1 - Math.exp(-1))) / 7})`);
+    expect(run?.elapsed).toBe(`40m 00s · ${Math.round(((1 - Math.exp(-1)) / 0.85) * 100)}%`);
+    const long = riderView({ state: 'FIXING' }, { model: 'opus', effort: 'max', stage: 'FIX', startedAt: T0 }, [], T0 + 10 * 3_600_000);
+    expect(long?.elapsed.endsWith('· 100%')).toBe(true);
+    const idle = riderView({ state: 'REVIEW_WAIT' }, null, [ev(1, 'CLAUDE', '▶ 분석 시작 (sonnet/high)'), ev(2, 'CLAUDE', '▶ 독립 리뷰 시작 (haiku/low)')], T0);
+    expect(idle).toMatchObject({ mode: 'idle', model: 'haiku', info: 'haiku · 리뷰 확인 대기', elapsed: '' });
+    expect(riderView({ state: 'NEW' }, null, [], T0)?.model).toBe('opus');
+    expect(riderView({ state: 'DONE' }, null, [], T0)).toBeNull();
+  });
+
+  test('합계: 실행 완료 이벤트의 토큰 합, 걸린 시간은 첫 이벤트부터', () => {
+    const events = [
+      ev(1, 'CLAUDE', '▶ 분석 시작 (sonnet/high)', { createdAt: iso(T0) }),
+      ev(2, 'TOOL', 'Read a.ts'),
+      ev(3, 'CLAUDE', '■ 분석 완료 · 3턴 · 도구 1회 · 토큰 in=1500 out=200 · 12s'),
+      ev(4, 'CLAUDE', '■ 코드 수정 완료 · 토큰 in=2500000 out=800'),
+      ev(5, 'CLAUDE', '■ 옛 형식 $0.33'),
+    ];
+    const st = statsOf(session({ state: 'DONE', updatedAt: iso(T0 + 125_000) }), events, T0 + 999_999);
+    expect(st).toEqual({ elapsed: '2m 05s', claudeRuns: 3, tools: 1, tokens: '↑2.5M ↓1.0k' });
+    expect(statsOf(session(), [], T0 + 30_000).tokens).toBe('—');
+    expect(statsOf(session(), [], T0 + 30_000).elapsed).toBe('30s');
+  });
+
+  test('확인 카드: 대표 세션이 아니거나 앞 답변을 처리하는 중이면 막는다', () => {
+    const ov = { activeIds: [1], busyIds: [] as number[] };
+    expect(actionView(session(), ov)).toEqual({ show: true, waiting: true, blocked: false, note: '메신저 자기방에서는 「진행」「중단」「diff」「피드백: …」 만 인정됩니다' });
+    expect(actionView(session(), { activeIds: [1], busyIds: [1] })).toMatchObject({ blocked: true, note: '이전 답변을 처리하는 중입니다…' });
+    expect(actionView(session(), { activeIds: [2, 1], busyIds: [] }).note).toContain('repo#1 진행');
+    expect(actionView(session(), { activeIds: [2], busyIds: [] }).blocked).toBe(true);
+    expect(actionView(session(), null).blocked).toBe(true);
+    expect(actionView(session({ state: 'FIXING' }), ov)).toMatchObject({ show: true, waiting: false, note: '' });
+    expect(actionView(session({ state: 'DONE' }), ov).show).toBe(false);
+  });
+
+  test('브랜치 주소는 http(s) 이슈 주소에서만', () => {
+    expect(branchUrl('https://github.com/acme/shop/issues/12', 'fix/12')).toBe('https://github.com/acme/shop/tree/fix/12');
+    expect(branchUrl('javascript:alert(1)//issues/1', 'x')).toBeNull();
+    expect(branchUrl(null, 'x')).toBeNull();
+  });
+});
+
+describe('서브 에이전트', () => {
+  test('설명으로 시작·완료를 짝짓고(병렬), 결과가 없으면 작업 중이면 실행 중·아니면 결과 미기록', () => {
+    const events = [
+      ev(1, 'TOOL', 'Agent 파일 찾기', { createdAt: iso(T0) }),
+      ev(2, 'TOOL', 'Task 테스트 실행', { createdAt: iso(T0 + 1000) }),
+      ev(3, 'TOOL', 'Agent 문서 읽기', { createdAt: iso(T0 + 2000) }),
+      ev(4, 'TOOL_RESULT', '↳ Agent 완료 (테스트 실행) · 30s', { detail: '결과   여러\n줄' }),
+      ev(5, 'TOOL_RESULT', '⚠ Agent 완료 (파일 찾기) · 12s · 오류'),
+    ];
+    const list = subagentList(events, true, T0 + 60_000);
+    expect(list.map((x) => [x.desc, x.status, x.sec, x.detailId])).toEqual([
+      ['파일 찾기', 'err', 12, 5],
+      ['테스트 실행', 'done', 30, 4],
+      ['문서 읽기', 'run', 58, 3],
+    ]);
+    expect(list[1]?.summary).toBe('결과 여러 줄');
+    expect(subagentList(events, false, T0)[2]?.status).toBe('lost');
+  });
+});
+
+describe('작업 공간으로 넘겨줄 글', () => {
+  test('이슈·상태·브랜치·PR 과 기록(길면 잘라서)', () => {
+    const d = workspaceDraft(session({ state: 'REVIEW_WAIT', branchName: 'fix/12', prUrl: 'https://x/pr/1', designText: 'a'.repeat(7001), changeSummary: '변경\r\n요약', verifyResult: '  ' }));
+    expect(d.from).toBe('이슈 shop#12 기록');
+    expect(d.text).toStartWith('아래는 이슈 acme/shop#12 「로그인 오류」 의 에이전트 작업 기록입니다.');
+    expect(d.text).toContain('이슈: https://github.com/acme/shop/issues/12\n상태: 리뷰 확인 대기\n브랜치: fix/12\nPR: https://x/pr/1');
+    expect(d.text).toContain(`## 설계안\n${'a'.repeat(7000)}\n…(이하 생략)`);
+    expect(d.text).toContain('## 변경 요약\n변경\n요약');
+    expect(d.text).not.toContain('## 검증 결과');
+  });
+});
+
+// ---------------------------------------------------------------- 이슈 목록 창
+
+describe('이슈 목록 창', () => {
+  const repos = [
+    { path: 'me/alpha', private: true, archived: false },
+    { path: 'me/old', private: false, archived: true },
+    { path: 'Acme/Shop', private: false, archived: false },
+  ];
+
+  test('대상(★) 먼저, 그다음 대상이 아닌 내 저장소(대소문자 무시)', () => {
+    const list = repoEntries(['acme/shop', 'other/x'], repos);
+    expect(list.map((e) => [e.path, e.target, e.mine])).toEqual([
+      ['acme/shop', true, true],
+      ['other/x', true, false],
+      ['me/alpha', false, true],
+      ['me/old', false, true],
+    ]);
+    expect(list[2]?.isPrivate).toBe(true);
+    expect(repoEntryName(list[2]!)).toBe('alpha');
+    expect(repoEntryName(list[1]!)).toBe('other/x');
+  });
+
+  test('처음 고를 저장소: 마지막으로 본 것 → 목록 거르기 → 첫 대상 → 맨 위', () => {
+    const list = repoEntries(['acme/shop'], repos);
+    expect(initialRepo(list, 'ME/ALPHA', '')).toBe('me/alpha');
+    expect(initialRepo(list, 'gone/x', 'me/old')).toBe('me/old');
+    expect(initialRepo(list, '', '')).toBe('acme/shop');
+    expect(initialRepo(repoEntries([], repos), '', '')).toBe('me/alpha');
+    expect(initialRepo([], '', '')).toBe('');
+  });
+
+  test('상태 줄·이슈 버튼·시작 확인 문구', () => {
+    const e = repoEntries([], repos)[1]!;
+    expect(repoStatus({ archived: false, target: false, label: 'ai-fix' }, e).kind).toBe('archived');
+    expect(repoStatus({ archived: false, target: true, label: 'ai-fix' }, e).text).toContain("'ai-fix' 라벨 이슈 자동 처리 중 · 보관된");
+    expect(repoStatus({ archived: false, target: false, label: 'ai-fix' }, repoEntries([], repos)[0]!).text).toBe('대상 아님 — 시작하면 대상에 추가됩니다');
+
+    expect(issueAction({ active: true }, false).kind).toBe('go');
+    expect(issueAction({ state: 'DONE', active: false }, false)).toMatchObject({ kind: 'go', label: '보기' });
+    expect(issueAction({ blocked: '신뢰 작성자가 아님' }, false).kind).toBe('none');
+    expect(issueAction({}, false)).toEqual({ kind: 'start', label: '시작', disabled: false, primary: true });
+    expect(issueAction({ state: 'FAILED', active: false }, false)).toEqual({ kind: 'start', label: '다시 시작', disabled: false, primary: false });
+    expect(issueAction({}, true)).toMatchObject({ disabled: true, primary: false });
+
+    const d = { project: 'me/alpha', target: false, label: 'ai-fix', issues: [{ labels: ['ai-fix'] }, { labels: [] }, { labels: ['bug', 'ai-fix'] }] };
+    expect(startConfirm({ iid: 5 }, { ...d, target: true })).toBe('');
+    const both = startConfirm({ iid: 5, state: 'FAILED' }, d);
+    expect(both).toContain('me/alpha#5 를 처음부터 다시 시작할까요?');
+    expect(both).toContain('지금 목록에 2건');
+  });
+});
+
+test('글자 크기 단계: 옛 값(s·m·l)도 읽고 범위 밖은 0', () => {
+  expect(fontIndex(null)).toBe(0);
+  expect(fontIndex('2')).toBe(2);
+  expect(fontIndex('m')).toBe(1);
+  expect(fontIndex('9')).toBe(3);
+  expect(fontIndex('x')).toBe(0);
+});
+
+// ---------------------------------------------------------------- 보고서 마크다운
+
+/** 이 변환기가 만드는 태그의 모양 전부. 결과에서 지우고 나면 `<`·`>`·`"` 가 하나도 남지 않아야 한다. */
+const OWN_TAGS =
+  /<\/?(?:section|h2|h3|ul|li|p|b|em|code|pre|div|span)>|<\/(?:ol|a)>|<section class="msec(?: warn)?">|<ol start="\d+">|<div class="(?:sub|vb (?:ok|err)|lbl)">|<span class="(?:tg (?:ok|err|warn|gray)|vd (?:ok|err))">|<pre class="commit">|<a href="https?:\/\/[^"<>\s]*" target="_blank" rel="noopener">/g;
+const leftover = (html: string) => html.replace(OWN_TAGS, '');
+
+describe('에이전트 보고서 마크다운', () => {
+  const NASTY = [
+    '<img src=x onerror=alert(1)>',
+    '## <script>alert(1)</script>',
+    '- [OK] "><svg onload=alert(1)>',
+    '[<b>]',
+    '```\n</code></pre><img src=x>\n```',
+    '## 커밋 메시지\nfix: <b>"x"</b>',
+    'https://a.com/"onmouseover="alert(1)',
+    '**https://a.com/" x="y**',
+    '`<b onclick=x>`',
+    '1) [FAIL] <i>',
+    '✅ <img>',
+    '\u00001\u0000 https://x.com \u00000\u0000',
+  ];
+  for (const src of NASTY) {
+    test(`태그·속성을 끼워 넣지 못한다: ${JSON.stringify(src).slice(0, 50)}`, () => {
+      const html = md(src);
+      expect(leftover(html)).not.toMatch(/[<>"]/);
+      expect(html).not.toMatch(/href="(?!https?:\/\/)/);
+      expect(html).not.toContain('\u0000');
+    });
+  }
+
+  test('절마다 카드(확인 필요·위험·수정 요청은 강조), 커밋 메시지는 줄바꿈 그대로', () => {
+    const html = md('## 원인\n본문\n## 확인 필요\n- a\n## 커밋 메시지\nfix: 제목\n\n본문 줄');
+    expect(html).toBe(
+      '<section class="msec"><h2>원인</h2><p>본문</p></section>' +
+        '<section class="msec warn"><h2>확인 필요</h2><ul><li>a</li></ul></section>' +
+        '<section class="msec"><h2>커밋 메시지</h2><pre class="commit">fix: 제목\n\n본문 줄</pre></section>',
+    );
+  });
+
+  test('들여쓴 목록은 중첩, 빈 줄로는 번호 목록을 닫지 않는다, 항목에 딸린 들여쓴 줄', () => {
+    const html = md('1. 하나\n   - 아래\n\n2. 둘\n   이어진 설명');
+    expect(html).toBe('<ol start="1"><li>하나<ul><li>아래</li></ul></li><li>둘<div class="sub">이어진 설명</div></li></ol>');
+  });
+
+  test('배지: 항목의 [OK]/[FAIL], PASS/FAIL 한 줄, 절 밖의 ✅/❌ 줄, [라벨] 한 줄', () => {
+    expect(md('- [OK] 빌드\n- [SKIP] JSP\n- [NOPE] 그대로')).toBe(
+      '<ul><li><span class="tg ok">OK</span>빌드</li><li><span class="tg gray">SKIP</span>JSP</li><li>[NOPE] 그대로</li></ul>',
+    );
+    expect(md('PASS')).toBe('<p><span class="vd ok">PASS</span></p>');
+    expect(md('❌ 검증 실패 (2회차)')).toBe('<div class="vb err">❌ 검증 실패 (2회차)</div>');
+    expect(md('## 결과\n✅ 통과')).toBe('<section class="msec"><h2>결과</h2><p>✅ 통과</p></section>');
+    expect(md('[봇 검사]')).toBe('<div class="lbl">봇 검사</div>');
+  });
+
+  test('검증 보고: 「독립 리뷰」 아래의 ## 절은 소제목으로 내린다', () => {
+    const html = verifyMd('✅ 통과\n## 봇 검사\n- [OK] 빌드\n## 독립 리뷰\n## 판정\nPASS\n## 근거\n- 좋다');
+    expect(html).toContain('<section class="msec"><h2>독립 리뷰</h2><h3>판정</h3><p><span class="vd ok">PASS</span></p><h3>근거</h3>');
+    expect(html).toContain('<section class="msec"><h2>봇 검사</h2>');
+  });
+});
+
+// ---------------------------------------------------------------- Diff
+
+const DIFF = [
+  'commit abc123',
+  'Author: me',
+  '',
+  'diff --git a/src/A.java b/src/A.java',
+  'index 1..2 100644',
+  '--- a/src/A.java',
+  '+++ b/src/A.java',
+  '@@ -10,3 +10,4 @@ class A',
+  ' int a = 1;',
+  '-int b = 2;',
+  '+int b = 3;',
+  '+int c = 4;',
+  '\\ No newline at end of file',
+  'diff --git a/web/new.ts b/web/new.ts',
+  'new file mode 100644',
+  '--- /dev/null',
+  '+++ b/web/new.ts',
+  '@@ -0,0 +1 @@',
+  '+export const x = 1;',
+  'diff --git a/img.png b/img.png',
+  'deleted file mode 100644',
+  'Binary files a/img.png and /dev/null differ',
+  'diff --git a/old/name.md b/doc/name.md',
+  'rename from old/name.md',
+  'rename to doc/name.md',
+  '',
+].join('\r\n');
+
+describe('Diff 나누기 · 트리', () => {
+  test('파일마다 줄·추가/삭제 수·표시(신규·바이너리·이름 변경), 첫 파일 앞은 머리', () => {
+    const p = parseDiff(DIFF);
+    expect(p.head).toEqual(['commit abc123', 'Author: me', '']);
+    expect(p.files.map((f) => [f.path, f.tag, f.add, f.del, f.lines.length])).toEqual([
+      ['src/A.java', '', 2, 1, 6],
+      ['web/new.ts', '신규', 1, 0, 2],
+      ['img.png', '바이너리', 0, 0, 0], // 삭제된 바이너리는 뒤의 「Binary files」 가 이긴다(옛 화면과 같다)
+      ['doc/name.md', '이름 변경', 0, 0, 0],
+    ]);
+    expect(diffTotals(p.files)).toEqual({ add: 3, del: 1, lines: 8 });
+    expect(fileMatches(p.files[0]!, ' a.JAVA ')).toBe(true);
+    expect(fileMatches(p.files[0]!, 'zzz')).toBe(false);
+  });
+
+  test('트리: 폴더는 이름순, 파일 없이 하위 폴더 하나만 가진 폴더는 한 줄로 합친다', () => {
+    const files = parseDiff(['src/main/java/a/A.java', 'src/main/java/a/B.java', 'src/test/T.java', 'README.md'].map((p) => `diff --git a/${p} b/${p}\n@@ -1 +1 @@\n+x`).join('\n')).files;
+    const t = diffTree(files);
+    expect(t.files.map((x) => x.name)).toEqual(['README.md']);
+    expect(t.dirs.map((d) => d.name)).toEqual(['src']);
+    const src = t.dirs[0]!;
+    expect(src.dirs.map((d) => d.name)).toEqual(['main/java/a', 'test']);
+    expect(src.dirs[0]!.files.map((x) => [x.name, x.i])).toEqual([
+      ['A.java', 0],
+      ['B.java', 1],
+    ]);
+  });
+});
+
+describe('Diff 줄 그리기 · 문법 강조', () => {
+  test('줄 번호(수정 전/후)·hunk·메타, 글자는 이스케이프', () => {
+    const f = parseDiff('diff --git a/x.txt b/x.txt\n@@ -5,2 +7,2 @@\n <a>\n-"old"\n+&new\n\\ No newline').files[0]!;
+    expect(fileBodyHtml(f, null, false)).toBe(
+      '<div class="w"><div class="l hunk">@@ -5,2 +7,2 @@</div>' +
+        '<div class="l"><i>5</i><i>7</i> &lt;a&gt;</div>' +
+        '<div class="l del"><i>6</i><i></i>-&quot;old&quot;</div>' +
+        '<div class="l add"><i></i><i>8</i>+&amp;new</div>' +
+        '<div class="l meta">\\ No newline</div></div>',
+    );
+    expect(fileBodyHtml({ lines: [] }, null, false)).toContain('표시할 줄이 없습니다');
+    expect(fileBodyHtml({ lines: [] }, null, true)).toContain('큰 파일 — 문법 강조 생략');
+  });
+
+  test('강조 결과를 줄로 나눌 때 줄을 넘는 span 은 닫았다 다시 연다, 허용 밖 태그·짝 불일치는 거부', () => {
+    expect(hlSplit('<span class="hljs-comment">/* a\nb */</span> x')).toEqual(['<span class="hljs-comment">/* a</span>', '<span class="hljs-comment">b */</span> x']);
+    expect(hlSplit('<span class="language-css"><span class="hljs-attr">a</span>\n</span>')).toEqual(['<span class="language-css"><span class="hljs-attr">a</span></span>', '<span class="language-css"></span>']);
+    expect(() => hlSplit('<img src=x>')).toThrow('unexpected markup');
+    expect(() => hlSplit('<span class="hljs-x" onclick="a">y</span>')).toThrow();
+    expect(() => hlSplit('</span>')).toThrow('unbalanced span');
+    expect(() => hlSplit('<span class="hljs-x">open')).toThrow('unbalanced span');
+  });
+
+  /** 가짜 강조기: 줄마다 `<span class="hljs-x">…</span>` 로 감싼다(글자는 이스케이프) */
+  const fake = (out?: (code: string) => string): Highlighter => ({
+    getLanguage: (n) => n === 'java' || n === 'typescript',
+    highlight: (code) => ({ value: out ? out(code) : code.split('\n').map((l) => `<span class="hljs-x">${l.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</span>`).join('\n') }),
+  });
+
+  test('hunk 마다 수정 전·후 쪽을 따로 칠해 줄에 붙인다(공통 줄은 수정 후 쪽)', () => {
+    const f = parseDiff('diff --git a/A.java b/A.java\n@@ -1,2 +1,2 @@\n ctx\n-old\n+new\n@@ -9 +9 @@\n+<t>').files[0]!;
+    const calls: string[] = [];
+    const rows = hlFile(f, 'java', fake((c) => (calls.push(c), c.split('\n').map((l) => `<span class="hljs-x">${l.replace(/</g, '&lt;')}</span>`).join('\n'))));
+    expect(calls).toEqual(['ctx\nold', 'ctx\nnew', '<t>']); // 두 번째 hunk 는 수정 전 쪽이 비어 칠하지 않는다
+    expect(rows).toEqual([null, '<span class="hljs-x">ctx</span>', '<span class="hljs-x">old</span>', '<span class="hljs-x">new</span>', null, '<span class="hljs-x">&lt;t></span>']);
+    expect(fileBodyHtml(f, rows, false)).toContain('<div class="l del"><i>2</i><i></i>-<span class="hljs-x">old</span></div>');
+  });
+
+  test('칠할지: 모르는 확장자·확장자 없음은 평문, 큰 파일은 생략, 결과가 이상하면 평문 + 이유', () => {
+    const hl = fake();
+    expect(hlLang('src/A.JAVA', hl)).toBe('java');
+    expect(hlLang('Makefile', hl)).toBeNull();
+    expect(hlLang('a.xyz', hl)).toBeNull();
+    expect(hlLang('a.py', hl)).toBeNull(); // 라이브러리에 없는 언어
+    expect(hlLang('a.java', null)).toBeNull();
+    const big = parseDiff(`diff --git a/B.java b/B.java\n@@ -0,0 +1 @@\n${Array.from({ length: HL_MAX_LINES }, (_, i) => `+int v${i};`).join('\n')}`).files[0]!;
+    expect(hlPrepare(big, hl)).toEqual({ rows: null, big: true, fail: null });
+    const small = parseDiff('diff --git a/A.java b/A.java\n@@ -1,2 +1,2 @@\n c\n-a\n+b').files[0]!;
+    expect(hlPrepare(small, fake(() => '<img>\n<b>')).fail).toBe('unexpected markup');
+    expect(hlPrepare(small, fake(() => 'one line only')).fail).toBe('line count mismatch');
+    expect(
+      hlPrepare(small, {
+        getLanguage: () => true,
+        highlight: () => {
+          throw new Error('boom');
+        },
+      }).fail,
+    ).toBe('exception');
+    expect(hlPrepare(small, null)).toEqual({ rows: null, big: false, fail: null });
+  });
+
+  // 실제 highlight.js(서버에 고정해 둔 배포본)로: 여러 줄 주석이 줄마다 이어지고, 악성 글은 글자 그대로
+  const VENDOR = join(import.meta.dir, '../../server/static/vendor/highlight');
+  const real = new Function(`${readFileSync(join(VENDOR, 'highlight.min.js'), 'utf8')}; return hljs;`)() as Highlighter & { registerLanguage(n: string, f: unknown): void };
+  new Function('hljs', readFileSync(join(VENDOR, 'groovy.min.js'), 'utf8'))(real);
+
+  test('실제 highlight.js: 여러 줄 주석·JSX·script/style 이 줄로 나뉘고 줄마다 span 짝이 맞는다', () => {
+    const cases: [string, string[]][] = [
+      ['Demo.java', [' /* block', '  * middle */', '-int a = 1;', '+String s = "x";']],
+      ['View.tsx', ['+return <section className="b"><span>{n}</span></section>;']],
+      ['page.html', ['+<style>.k { color: red; }</style>', '+<script>const v = 1;</script>']],
+      ['build.gradle', ["+implementation 'a:b:1'"]],
+      ['evil.js', ["+const a = '</span><script>window.__x=1</script>';", '+const c = "\\"><svg onload=x>";']],
+    ];
+    for (const [path, body] of cases) {
+      const f = parseDiff(`diff --git a/${path} b/${path}\n@@ -1,9 +1,9 @@\n${body.join('\n')}`).files[0]!;
+      const r = hlPrepare(f, real);
+      expect(r.fail, path).toBeNull();
+      expect(r.rows?.filter((x) => x !== null).length, path).toBe(body.length);
+      const html = fileBodyHtml(f, r.rows, false);
+      for (const line of html.split('<div class="l').slice(2)) {
+        expect((line.match(/<span/g) ?? []).length, `${path}: ${line}`).toBe((line.match(/<\/span>/g) ?? []).length);
+      }
+      expect(html).not.toMatch(/<(?:script|img|svg|style)\b/);
+    }
+    const java = parseDiff('diff --git a/D.java b/D.java\n@@ -1,3 +1,3 @@\n /* a\n  * b */\n int x;').files[0]!;
+    const rows = hlPrepare(java, real).rows ?? [];
+    expect(rows[1]).toStartWith('<span class="hljs-comment">');
+    expect(rows[2]).toStartWith('<span class="hljs-comment">');
+  });
+});
