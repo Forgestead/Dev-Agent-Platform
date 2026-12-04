@@ -451,7 +451,8 @@ describe('중단', () => {
 
 describe('기동 정리', () => {
   test('진행 중이던 차례는 실패로 닫는다(꺼져 있어도)', async () => {
-    for (const env of [{}, { WORKSPACE_ENABLED: 'false' }]) {
+    const envs: Record<string, string>[] = [{}, { WORKSPACE_ENABLED: 'false' }];
+    for (const env of envs) {
       h = workspaceHarness({ env });
       const w = h.store.insertWorkspace({ name: 'paper', path: h.folder('paper'), mode: 'bypass', opsMcp: false, mcpServers: '', skills: '' });
       const running = h.store.insert({ workspaceId: w.id, threadId: 0, question: '하던 일', model: null, origin: null });
@@ -698,7 +699,7 @@ describe('메신저 명령', () => {
     await until(() => h.approvals.oldest() !== null, '확인');
     expect(h.service.messengerCommand('거부 아직 올리지 마', false)).toBe('거부했습니다 — Bash: git push');
     await h.settle();
-    expect(answer).toEqual({ allow: false, message: '아직 올리지 마' });
+    expect(answer as AskDecision | null).toEqual({ allow: false, message: '아직 올리지 마' });
     expect(h.turn(h.store.lastThread(w.id)!).state).toBe(DONE);
   });
 
