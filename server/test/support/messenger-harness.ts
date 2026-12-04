@@ -96,6 +96,13 @@ export class FakeMessengerPort implements MessengerPort {
     return this.receive === null ? this.inboxAfter(cursor) : this.receive(cursor, timeoutMs, signal);
   }
 
+  /** 보낼 수 있는가(페어링 전 흉내는 false). */
+  sendable = true;
+
+  canSend(): boolean {
+    return this.sendable;
+  }
+
   async sendSelf(text: string): Promise<void> {
     this.sent.push(text);
   }

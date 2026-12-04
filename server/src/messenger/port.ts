@@ -38,6 +38,11 @@ export interface MessengerPort {
    *   않은 글은 다음 수신에서 다시 온다. `nextCursor` 는 묶음 끝 커서다. 글이 없어도 앞으로 보낼 수 있다.
    */
   receiveSelf(cursor: string | null, timeoutMs: number, signal?: AbortSignal): Promise<SelfInbox>;
+  /**
+   * 지금 자기 대화로 보낼 수 있는가(즉시 응답 — 네트워크 호출 없음). 자격 증명이나 보낼 대화가 아직 없으면(예: Telegram 의 페어링 전)
+   * false — 코어는 알림을 보내지 않는다(보내면 매번 실패해 연동 상태가 down 으로 바뀐다). 받기는 따로다(페어링하려면 받아야 한다).
+   */
+  canSend(): boolean;
   /** 자기 대화로 글 전송. */
   sendSelf(text: string): Promise<void>;
   /** 버튼을 그릴 수 있는가. false 면 코어는 선택지를 만들지도 등록하지도 않고 글만 보낸다. */
@@ -104,6 +109,7 @@ export const NO_MESSENGER_PORT: MessengerPort = {
   connect: () => Promise.resolve(),
   reset: () => {},
   receiveSelf: (cursor) => Promise.resolve({ messages: [], nextCursor: cursor }),
+  canSend: () => false,
   sendSelf: () => Promise.resolve(),
   supportsChoices: () => false,
   sendSelfChoices: () => Promise.resolve(),

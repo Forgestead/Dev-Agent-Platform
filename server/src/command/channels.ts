@@ -21,10 +21,11 @@ import type { WorkspaceChannel } from '../workspace/service.ts';
 
 /**
  * 기능 모듈의 메신저 자리(이슈 `SelfChannel`·질의 `ResearchChannel`·작업 공간 `WorkspaceChannel`·시스템 알림)에 끼우는 구현.
- * 모두 플랫폼이 스스로 보내는 **알림**이라 유형별 끄기(`notifyOn`)를 따르고, 메신저가 없으면 보내지 않는다.
+ * 모두 플랫폼이 스스로 보내는 **알림**이라 유형별 끄기(`notifyOn`)를 따르고, 보낼 수 없으면(메신저 없음·Telegram 페어링 전) 보내지 않는다
+ * — 보내면 매번 실패해 연동 상태가 down 으로 바뀌고 페어링 안내를 가린다.
  */
 
-type Messenger = Pick<MessengerService, 'connected' | 'notifyOn' | 'connect' | 'sendToSelf' | 'supportsChoices' | 'sendWithChoices'>;
+type Messenger = Pick<MessengerService, 'canSend' | 'notifyOn' | 'connect' | 'sendToSelf' | 'supportsChoices' | 'sendWithChoices'>;
 
 /** 확인 대기 버튼 줄(설계 확인: 진행·피드백·중단 / 리뷰 확인: 진행·diff·검증 + 피드백·중단). 버튼을 못 그리면 빈 목록(등록도 하지 않는다). */
 export function waitRows(messenger: Pick<MessengerService, 'supportsChoices'>, registry: ChoiceRegistry, w: WaitTarget | null): Choice[][] {
@@ -48,7 +49,7 @@ export function waitRows(messenger: Pick<MessengerService, 'supportsChoices'>, r
 /** 이슈 에이전트 알림. 확인 대기 알림(마지막 조각)에는 답변 버튼을 붙인다. */
 export function issueChannel(messenger: Messenger, registry: ChoiceRegistry): SelfChannel {
   return {
-    enabled: () => messenger.connected && messenger.notifyOn(NOTICE_ISSUE),
+    enabled: () => messenger.canSend() && messenger.notifyOn(NOTICE_ISSUE),
     async send(text, wait) {
       await messenger.connect();
       const rows = waitRows(messenger, registry, wait);
@@ -64,7 +65,7 @@ export function issueChannel(messenger: Messenger, registry: ChoiceRegistry): Se
 /** 질의 알림(메신저로 접수한 질문의 완료). */
 export function researchChannel(messenger: Messenger): ResearchChannel {
   return {
-    enabled: () => messenger.connected && messenger.notifyOn(NOTICE_RESEARCH),
+    enabled: () => messenger.canSend() && messenger.notifyOn(NOTICE_RESEARCH),
     send: (text) => messenger.sendToSelf(text),
   };
 }
@@ -72,7 +73,7 @@ export function researchChannel(messenger: Messenger): ResearchChannel {
 /** 작업 공간 알림(메신저로 보낸 요청의 결과·실행 전 확인). */
 export function workspaceChannel(messenger: Messenger): WorkspaceChannel {
   return {
-    enabled: () => messenger.connected && messenger.notifyOn(NOTICE_WORKSPACE),
+    enabled: () => messenger.canSend() && messenger.notifyOn(NOTICE_WORKSPACE),
     send: (text) => messenger.sendToSelf(text),
   };
 }
@@ -80,7 +81,7 @@ export function workspaceChannel(messenger: Messenger): WorkspaceChannel {
 /** 시스템 알림(시작·오류) — `AlertService` 의 `sendSelf`. 기다리지 않고 보낸다(실패는 로그만). */
 export function systemSender(messenger: Messenger): (text: string) => void {
   return (text) => {
-    if (!messenger.connected || !messenger.notifyOn(NOTICE_SYSTEM)) {
+    if (!messenger.canSend() || !messenger.notifyOn(NOTICE_SYSTEM)) {
       return;
     }
     // Java AlertService 처럼 연결을 확인한 뒤 보낸다(연결이 있어야 보낼 수 있는 어댑터도 있다)

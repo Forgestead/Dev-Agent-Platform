@@ -32,7 +32,7 @@ export const CODE_LENGTH = 8;
 /** 후보 이름(안내 문구에 들어가는 표시)의 최대 글자 수(코드 포인트). */
 export const MAX_NAME_CHARS = 64;
 
-const NO_CHAT_MESSAGE = 'TELEGRAM_CHAT_ID 미설정 — 설치 점검 참고';
+const NO_CHAT_MESSAGE = 'TELEGRAM_CHAT_ID 미설정 — 연동 카드의 안내 참고';
 /** 전달·봇 경유 글임을 나타내는 message 필드(하나라도 있으면 버린다). */
 const FORWARD_FIELDS = ['forward_origin', 'forward_from', 'forward_from_chat', 'forward_sender_name', 'forward_date', 'via_bot'];
 /** clearChoices 가 받는 메시지 id(숫자만). */
@@ -68,7 +68,7 @@ type Json = Record<string, unknown>;
 /** setMyCommands 결과: pending(연결 전) / registered / failed. 허용 대화가 없으면 화면에는 skipped. */
 type CommandsState = 'pending' | 'registered' | 'failed';
 
-/** 페어링 코드를 보낸 1:1 대화(메모리에만 — 설치 점검 안내용). */
+/** 페어링 코드를 보낸 1:1 대화(메모리에만 — 연동 카드 안내용). */
 interface Candidate {
   readonly chatId: number;
   readonly name: string;
@@ -124,7 +124,7 @@ export class TelegramMessenger implements MessengerPort {
     this.#allowedChatId = allowedChatId(config);
     this.#pairingCode = this.#allowedChatId === null ? newPairingCode() : null;
     if (this.#allowedChatId === null) {
-      this.#log.warn('TELEGRAM_CHAT_ID 미설정 또는 숫자 아님 — 수신한 글은 명령으로 처리하지 않습니다(설치 점검의 안내 참고)');
+      this.#log.warn('TELEGRAM_CHAT_ID 미설정 또는 숫자 아님 — 수신한 글은 명령으로 처리하지 않습니다(플랫폼 탭 연동 카드의 안내 참고)');
     }
   }
 
@@ -143,7 +143,8 @@ export class TelegramMessenger implements MessengerPort {
       summary = 'TELEGRAM_BOT_TOKEN 없음';
     } else if (allowed === null) {
       status = 'warn';
-      summary = '허용 대화 미설정 — 설치 점검의 안내대로 TELEGRAM_CHAT_ID 를 넣으세요';
+      // 페어링 안내(코드 또는 찾은 대화 id)는 요약에 싣는다 — 연동 카드는 요약을 보여 준다(설치 점검은 아직 옮기지 않았다)
+      summary = `허용 대화 미설정 — ${this.#fixText()}`;
       details.fix = this.#fixText(); // 미설정 안내가 API 주소 안내보다 먼저
     } else if (kind !== 'default') {
       status = 'warn';
@@ -169,18 +170,23 @@ export class TelegramMessenger implements MessengerPort {
   #fixText(): string {
     const c = this.#candidate;
     if (c === null) {
-      return `Telegram 에서 봇에게 1:1 로 코드 ${this.#pairingCode} 를 보낸 뒤 설치 점검을 다시 실행하세요`;
+      return `Telegram 에서 봇에게 1:1 로 코드 ${this.#pairingCode} 를 보낸 뒤 이 카드를 새로 보세요`;
     }
     return `코드를 보낸 1:1 대화: id ${c.chatId} (${c.name}, ${stamp(c.at)}) — 이 값을 .env 의 TELEGRAM_CHAT_ID 에 넣고 재시작하세요`;
   }
 
-  /** 이 어댑터의 페어링 코드(허용 대화가 있으면 null). 화면에는 `health().details.fix` 로만 나간다. */
+  /** 이 어댑터의 페어링 코드(허용 대화가 있으면 null). 화면에는 `health()` 의 요약·`details.fix` 로 나간다. */
   pairingCode(): string | null {
     return this.#pairingCode;
   }
 
   selfId(): string {
     return this.#botId;
+  }
+
+  /** 토큰과 허용 대화가 있어야 보낼 수 있다(페어링 전에는 받기만). */
+  canSend(): boolean {
+    return hasToken(this.#config) && this.#allowedChatId !== null;
   }
 
   async connect(): Promise<void> {

@@ -84,6 +84,11 @@ export class MessengerService {
     return this.#port.selfId();
   }
 
+  /** 지금 자기 대화로 보낼 수 있는가(메신저가 있고, 보낼 대화가 정해졌다 — Telegram 페어링 전에는 false). 알림 채널이 본다. */
+  canSend(): boolean {
+    return this.#port.canSend();
+  }
+
   /** 어댑터 상태 + 최근 호출 성공·실패(최근 호출이 실패였으면 down) + 수신 루프 상태. */
   health(): PortHealth {
     const h = this.#port.health();

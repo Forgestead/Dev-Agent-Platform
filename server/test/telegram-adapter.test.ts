@@ -321,6 +321,17 @@ describe('TC-033 허용 대화 미설정·숫자 아님', () => {
     expect(fix).toContain('TELEGRAM_CHAT_ID');
     expect(fix).not.toContain(code);
     expect(fix).not.toContain(TOKEN);
+    // 연동 카드는 요약을 보여 준다 — 찾은 대화 id 도 요약에 있다(설치 점검은 아직 옮기지 않았다)
+    expect(a.health().summary).toContain('id 321');
+  });
+
+  test('페어링 안내는 연동 카드가 보여 주는 요약에 싣고, 페어링 전에는 보낼 수 없다', async () => {
+    const a = await connected(new FakeTelegramApi(), { chatId: '' });
+    const code = a.pairingCode()!;
+    expect(a.health().summary).toBe(`허용 대화 미설정 — Telegram 에서 봇에게 1:1 로 코드 ${code} 를 보낸 뒤 이 카드를 새로 보세요`);
+    expect(a.canSend()).toBe(false); // 알림을 보내지 않게(보내면 매번 실패해 down 이 된다)
+    expect(adapter(new FakeTelegramApi()).canSend()).toBe(true);
+    expect(adapter(new FakeTelegramApi(), { token: '' }).canSend()).toBe(false);
   });
 
   test('마지막으로 코드를 보낸 대화가 후보, 전달·봇 경유 코드는 후보가 아니다', async () => {

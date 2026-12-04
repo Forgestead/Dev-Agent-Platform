@@ -111,6 +111,7 @@ describe('확인 대기 버튼 줄(waitRows)', () => {
   test('메신저가 없으면 이슈 알림을 보내지 않는다(알림함에만)', async () => {
     const none = new FakeMessengerPort();
     none.provider = 'none';
+    none.sendable = false; // 메신저 없음: 보낼 곳이 없다
     h = messengerHarness({ port: none });
     await h.sendWait('[이슈] 확인해 주세요', WAIT);
     expect(none.sent).toEqual([]);
@@ -139,6 +140,7 @@ describe('질의·작업 공간·시스템 알림 채널', () => {
   test('질의·작업 공간: 메신저가 없으면 꺼져 있다', () => {
     const none = new FakeMessengerPort();
     none.provider = 'none';
+    none.sendable = false; // 메신저 없음: 보낼 곳이 없다
     h = messengerHarness({ port: none });
     expect(researchChannel(h.messenger).enabled()).toBe(false);
     expect(workspaceChannel(h.messenger).enabled()).toBe(false);
