@@ -1,5 +1,5 @@
 import type { SkillList, SkillView } from '@api/settings.ts';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { api } from '../../lib/api.ts';
 import { Book } from '../../ui/icons.tsx';
@@ -34,6 +34,13 @@ export function SkillsCard({ reload }: { readonly reload: number }) {
   const [form, setForm] = useState<Form | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const focusNext = useRef<{ readonly current: HTMLElement | null } | null>(null);
+  // 폼을 연 직후 같은 흐름에서 초점을 준다(다음 그리기 틀로 미루면 그 사이 시작한 다른 칸의 입력이 이 칸으로 간다 — e2e 실측)
+  useLayoutEffect(() => {
+    const target = focusNext.current;
+    focusNext.current = null;
+    target?.current?.focus();
+  });
   const load = useCallback(async () => {
     try {
       setData(await api.skills.list());
@@ -56,7 +63,7 @@ export function SkillsCard({ reload }: { readonly reload: number }) {
       stages: all ? [] : [...(x?.stages ?? [])],
       enabled: x?.enabled !== false,
     });
-    requestAnimationFrame(() => (x === null ? nameRef.current : bodyRef.current)?.focus());
+    focusNext.current = x === null ? nameRef : bodyRef;
   };
   const save = async () => {
     if (form === null) {
