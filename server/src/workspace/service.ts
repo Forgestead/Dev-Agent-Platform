@@ -15,14 +15,15 @@ import {
   tokensText,
 } from '../agent/coding-agent.ts';
 import type { McpChoice, SkillChoice, WorkspaceOverview, WorkspaceThreadRow } from '../api/lists.ts';
+import type { Crumb, TurnDiffResult, WorkspaceBrowse, WorkspaceThread } from '../api/workspace.ts';
 import type { WorkspaceConfig } from '../config/workspace.ts';
 import { WorkQueue } from '../issue/work-queue.ts';
-import { CLAUDE, ERROR, INFO, type IssueEventBus, type IssueEventView, REPLY, STATE } from '../issue/event-bus.ts';
+import { CLAUDE, ERROR, INFO, type IssueEventBus, REPLY, STATE } from '../issue/event-bus.ts';
 import { log } from '../log.ts';
 import type { Notifications } from '../notify/notifications.ts';
 import { InputError } from '../platform/input-error.ts';
 import type { AgentModels } from '../setting/agent-settings.ts';
-import type { Pending, WorkspaceApprovals } from './approvals.ts';
+import type { WorkspaceApprovals } from './approvals.ts';
 import type { WorkspaceCheckpoints } from './checkpoints.ts';
 import * as files from './files.ts';
 import { bashLimitMinutes, systemPrompt } from './prompts.ts';
@@ -133,15 +134,8 @@ export interface WorkspaceServiceDeps {
   readonly now?: () => number;
 }
 
-export interface ThreadDetail {
-  readonly threadId: number;
-  readonly workspaceId: number;
-  readonly turns: Record<string, unknown>[];
-  readonly liveId: number;
-  readonly events: IssueEventView[];
-  readonly pending: Pending[];
-  readonly running?: { model: string; effort: string; startedAt: number };
-}
+/** 대화 상세(모양은 화면과 함께 쓰는 `api/workspace.ts`). */
+export type ThreadDetail = WorkspaceThread;
 
 function isDirectory(path: string): boolean {
   try {
@@ -289,10 +283,10 @@ export class WorkspaceService {
   }
 
   /** 폴더 한 단계(하위 폴더 이름만) + 바로 가기(기본 폴더·홈·바탕 화면·문서·다운로드·등록한 작업 공간의 상위 폴더). */
-  browse(dir: string | null | undefined): Record<string, unknown> {
+  browse(dir: string | null | undefined): WorkspaceBrowse {
     this.#requireEnabled();
     const start = this.#browseStart();
-    const out: Record<string, unknown> = { ...files.browse(dir, start) };
+    const found = files.browse(dir, start);
     const sc = new Map<string, string>();
     if (start !== this.#home) {
       sc.set(start, '기본 폴더');
@@ -315,23 +309,25 @@ export class WorkspaceService {
         sc.set(parent, basename(parent) === '' ? parent : basename(parent));
       }
     }
-    out.shortcuts = [...sc].slice(0, 8).map(([path, name]) => ({ name, path }));
+    const shortcuts: Crumb[] = [...sc].slice(0, 8).map(([path, name]) => ({ name, path }));
     // 지금 위치를 그대로 등록할 수 있는가(루트·홈 자체는 안 된다)
-    const cur = out.dir as string;
+    const cur = found.dir;
+    let selectable: boolean;
+    let reason: string | undefined;
     try {
       checkPath(cur, this.#home);
-      out.selectable = true;
+      selectable = true;
     } catch (e) {
-      out.selectable = false;
-      out.reason = messageOf(e);
+      selectable = false;
+      reason = messageOf(e);
     }
     for (const w of all) {
       if (samePath(w.path, cur)) {
-        out.selectable = false;
-        out.reason = `이미 등록된 폴더입니다: ${w.name}`;
+        selectable = false;
+        reason = `이미 등록된 폴더입니다: ${w.name}`;
       }
     }
-    return out;
+    return { ...found, shortcuts, selectable, ...(reason === undefined ? {} : { reason }) };
   }
 
   // ---- 작업 공간 등록
@@ -958,21 +954,18 @@ export class WorkspaceService {
   }
 
   /** 그 차례에서 이 파일이 바뀐 내용(요청 전 → 요청 후). 되돌리기 지점이 없으면 {@link InputError}. */
-  async turnDiff(turnId: number, path: string | null | undefined): Promise<Record<string, unknown>> {
+  async turnDiff(turnId: number, path: string): Promise<TurnDiffResult> {
     this.#requireEnabled();
     const t = this.#d.store.find(turnId);
-    const sides = t === null ? null : this.#d.checkpoints.sides(t.workspaceId, turnId, (path ?? '').trim().replaceAll('\\', '/'));
+    const sides = t === null ? null : this.#d.checkpoints.sides(t.workspaceId, turnId, path.trim().replaceAll('\\', '/'));
     if (sides === null) {
       throw new InputError('이 요청에서 바뀐 내용을 보관하고 있지 않습니다(오래되었거나 큰 폴더).');
     }
     if (sides.before === null && sides.after === null) {
       throw new InputError('큰 파일이라 내용을 보관하지 않았습니다.');
     }
-    const out: Record<string, unknown> = { ...(await files.fileDiff(sides.before, sides.after)) };
-    out.path = path;
-    out.turn = turnId;
-    out.kind = sides.before === null ? 'A' : sides.after === null ? 'D' : 'M';
-    return out;
+    const kind = sides.before === null ? 'A' : sides.after === null ? 'D' : 'M';
+    return { ...(await files.fileDiff(sides.before, sides.after)), path, turn: turnId, kind };
   }
 
   /** 폴더 전체의 파일 경로(화면의 「파일 찾기」용). */

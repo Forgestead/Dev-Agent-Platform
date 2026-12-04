@@ -1,6 +1,7 @@
 import { statSync } from 'node:fs';
 import { dirname, isAbsolute, sep } from 'node:path';
 
+import type { WorkspaceTurnView } from '../api/workspace.ts';
 import type { workspace, workspaceTurn } from '../db/schema.ts';
 import { InputError } from '../platform/input-error.ts';
 import { realPath, sameFile } from '../platform/real-path.ts';
@@ -219,7 +220,7 @@ export function match<T extends Pick<Workspace, 'name'>>(all: readonly T[], name
 }
 
 /** 화면에 보내는 차례(Java `WorkspaceTurn` 의 JSON 과 같은 이름 — 시각은 ISO 글). `checkpoint` 는 되돌리기 지점이 남아 있는가. */
-export function turnView(t: WorkspaceTurn, checkpoint = false): Record<string, unknown> {
+export function turnView(t: WorkspaceTurn, checkpoint = false): WorkspaceTurnView {
   const iso = (d: Date | null) => (d === null ? null : d.toISOString());
   return {
     id: t.id,

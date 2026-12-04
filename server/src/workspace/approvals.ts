@@ -1,14 +1,8 @@
 import type { AskDecision } from '../agent/coding-agent.ts';
+import type { WorkspacePending } from '../api/workspace.ts';
 
-/** 화면에 보여 줄 대기 항목(Java `WorkspaceApprovals.Pending` 과 같은 이름 — `createdAt` 은 밀리초). */
-export interface Pending {
-  readonly id: number;
-  readonly turnId: number;
-  readonly tool: string;
-  readonly summary: string;
-  readonly detail: string;
-  readonly createdAt: number;
-}
+/** 화면에 보여 줄 대기 항목(Java `WorkspaceApprovals.Pending` 과 같은 이름 — `createdAt` 은 밀리초). 모양은 `api/workspace.ts`. */
+export type Pending = WorkspacePending;
 
 interface Entry {
   readonly pending: Pending;

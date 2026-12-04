@@ -3,16 +3,20 @@ import { lstat, readdir } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+import type { BrowseItem, BrowseResult, Crumb, FileDiffResult, FileResult, GitDiffResult, TreeItem as ListItem, TreeResult as ListResult } from '../api/workspace.ts';
 import { DIFF_SAFE, HARDENING } from '../issue/git-runner.ts';
 import { cleanEnv } from '../platform/child-env.ts';
 import { InputError } from '../platform/input-error.ts';
 import { realPath } from '../platform/real-path.ts';
 
+/** 응답 모양은 화면과 함께 쓰는 `api/workspace.ts` 에 있다. */
+export type { BrowseItem, BrowseResult, Crumb, FileDiffResult, FileResult, GitDiffResult, ListItem, ListResult };
+
 /**
  * 작업 공간 폴더 보기(읽기 전용): 폴더 한 단계 목록, 파일 내용, git 변경분, 그리고 요청 전후의 파일 스냅샷 비교(이번 차례에 바뀐 파일).
  * 모든 경로는 작업 공간 루트 기준 상대 경로('/' 구분)로 받고, {@link resolveInside} 가 루트 밖으로 나가는 경로
  * (.. · 절대 경로 · 바깥을 가리키는 링크)를 막는다. 화면에 돌려주는 경로도 OS 와 무관하게 '/' 로 잇는다.
- * Java `WorkspaceFiles` 를 옮긴 것이다 — 반환 키·문구·상한은 같다(지금 화면 `workspace.html` 이 그대로 읽는다).
+ * Java `WorkspaceFiles` 를 옮긴 것이다 — 반환 키·문구·상한은 같다(화면이 그대로 읽는다 — 모양은 `api/workspace.ts`).
  */
 
 /** 스냅샷에서 건너뛰는 폴더: 저장소 내부·의존성·빌드 산출물(파일이 많고 사람이 보는 변경이 아니다). 폴더 목록에서는 .git 만 숨긴다. */
@@ -139,34 +143,6 @@ function nearestExisting(p: string, base: string): string | null {
 
 // ---------------------------------------------------------------- 폴더 찾아보기(작업 공간을 등록할 때: 이 PC 의 폴더를 고른다)
 
-export interface BrowseItem {
-  readonly name: string;
-  /** 절대 경로(이 PC 의 표기 그대로). */
-  readonly path: string;
-  readonly git: boolean;
-}
-
-export interface Crumb {
-  readonly name: string;
-  readonly path: string;
-}
-
-export interface BrowseResult {
-  /** 지금 위치(실제 경로). */
-  readonly dir: string;
-  readonly parent: string | null;
-  /** 위치를 이루는 조각(루트부터). */
-  readonly crumbs: Crumb[];
-  readonly items: BrowseItem[];
-  readonly more: boolean;
-  /** 드라이브 루트(유닉스는 '/' 하나). */
-  readonly roots: string[];
-  readonly git: boolean;
-  readonly claudeMd: boolean;
-  /** 받은 경로가 없어 기본 위치를 보여 줄 때 그 경로. */
-  readonly missing?: string;
-}
-
 /**
  * 등록할 폴더를 고르기 위한 한 단계 목록: 하위 폴더 이름만 보여 준다(파일 내용·이름은 싣지 않는다). 숨김 폴더(. 이나 $ 로 시작)는 뺀다.
  * `dir` 이 비었거나 없는 경로면 `start`(기본 위치)에서 시작한다.
@@ -261,22 +237,6 @@ function driveRoots(): string[] {
 
 // ---------------------------------------------------------------- 폴더 목록(한 단계)
 
-export interface ListItem {
-  readonly name: string;
-  /** 루트 기준 상대 경로('/' 구분). */
-  readonly path: string;
-  readonly dir: boolean;
-  readonly size: number;
-  /** 수정 시각(ms). */
-  readonly mtime: number;
-}
-
-export interface ListResult {
-  readonly dir: string;
-  readonly items: ListItem[];
-  readonly more: boolean;
-}
-
 /** 폴더 한 단계: 폴더 먼저, 이름순. `.git` 은 숨긴다. 링크는 따라가서 보여 준다(바깥을 가리키면 펼칠 때 {@link resolveInside} 가 막는다). */
 export function list(root: string, rel: string | null | undefined): ListResult {
   const dir = resolveInside(root, rel);
@@ -331,20 +291,6 @@ export function imageType(name: string): string | null {
     return 'image/webp';
   }
   return null;
-}
-
-export interface FileResult {
-  readonly path: string;
-  readonly name: string;
-  readonly size: number;
-  readonly mtime: number;
-  /** `ifMtime` 이 지금 수정 시각과 같다(내용을 싣지 않음). */
-  readonly unchanged?: true;
-  /** 그림(바이트는 raw 로). */
-  readonly image?: true;
-  readonly tooBig?: true;
-  readonly binary?: true;
-  readonly text?: string;
 }
 
 /**
@@ -528,14 +474,6 @@ async function walkFiles(base: string, max: number): Promise<{ files: string[]; 
 
 // ---------------------------------------------------------------- 차례의 변경분(되돌리기 지점의 요청 전·후 파일 비교)
 
-export interface FileDiffResult {
-  readonly git?: true;
-  /** 첫 변경 묶음(@@)부터의 통합 diff. */
-  readonly diff?: string;
-  readonly truncated?: true;
-  readonly error?: string;
-}
-
 /**
  * 두 파일의 차이(통합 diff). 저장소가 아니어도 되도록 `git diff --no-index` 를 쓴다(없는 쪽(null)은 빈 파일과 비교).
  * git 이 없으면 `error`.
@@ -575,16 +513,6 @@ export async function fileDiff(before: string | null, after: string | null): Pro
 }
 
 // ---------------------------------------------------------------- git 변경분
-
-export interface GitDiffResult {
-  readonly path: string;
-  /** git 저장소이고 커밋이 있다(아니면 diff 없음). */
-  readonly git: boolean;
-  /** 커밋된 적 없는 새 파일(diff 가 비어 있을 때만 본다). */
-  readonly untracked?: boolean;
-  readonly diff?: string;
-  readonly truncated?: true;
-}
 
 /**
  * 마지막 커밋 대비 이 파일의 변경분(작업트리 diff). git 저장소가 아니거나 커밋이 없으면 `git=false`.
