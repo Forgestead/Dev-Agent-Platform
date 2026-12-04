@@ -1,10 +1,11 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { type GitHubConfig, apiUrlPolicy, webBase } from '../config/github.ts';
 import type { IssueConfig } from '../config/issue.ts';
 import { log } from '../log.ts';
 import { cleanEnv } from '../platform/child-env.ts';
+import { realPath, sameFile } from '../platform/real-path.ts';
 
 /**
  * 저장소 git 조작. 인증 토큰은 `.git/config` 에 남기지 않도록 명령별 환경변수(`GIT_CONFIG_*`)로
@@ -334,8 +335,8 @@ export class GitRunner {
     }
     let content: string;
     let adminDir: string;
-    let expectedParent: string;
-    let back: string;
+    let insideBase: boolean;
+    let pointsBack: boolean;
     try {
       content = readFileSync(gitFile, 'utf8').trim();
     } catch {
@@ -344,22 +345,24 @@ export class GitRunner {
     if (!content.startsWith('gitdir:') || content.includes('\n')) {
       throw tampered(dir, '.git 파일 형식');
     }
+    // 경로를 글자로 비교하지 않는다: git 이 적은 경로와 플랫폼이 아는 경로는 같은 폴더여도 글자가 다를 수 있다
+    // (Windows 의 짧은 이름·대소문자). `sameFile` 이 실제 경로와 파일 번호로 본다.
     try {
       const target = content.slice('gitdir:'.length).trim();
-      adminDir = realpathSync(isAbsolute(target) ? target : resolve(dir, target));
-      expectedParent = realpathSync(join(base, '.git', 'worktrees'));
+      adminDir = realPath(isAbsolute(target) ? target : resolve(dir, target));
+      insideBase = sameFile(dirname(adminDir), join(base, '.git', 'worktrees'));
     } catch {
       throw tampered(dir, '확인 실패');
     }
-    if (expectedParent !== dirname(adminDir)) {
+    if (!insideBase) {
       throw tampered(dir, 'gitdir 이 기준 clone 의 worktrees 밖');
     }
     try {
-      back = realpathSync(dirname(readFileSync(join(adminDir, 'gitdir'), 'utf8').trim()));
+      pointsBack = sameFile(dirname(readFileSync(join(adminDir, 'gitdir'), 'utf8').trim()), dir);
     } catch {
       throw tampered(dir, '확인 실패');
     }
-    if (back !== realpathSync(dir)) {
+    if (!pointsBack) {
       throw tampered(dir, 'gitdir 이 다른 worktree 의 것');
     }
   }
