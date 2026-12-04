@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 
 import type { AgentOverview } from '../api/agent.ts';
+import type { ProjectList, RepoListResult, ResultText, SetProjectsResult } from '../api/settings.ts';
 import type { IssueAgentService } from '../issue/agent-service.ts';
 import type { IssueEventBus } from '../issue/event-bus.ts';
 import { sessionView } from '../issue/session-store.ts';
@@ -106,19 +107,19 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
 
     /** 대상 프로젝트 목록(항목마다 GitHub 조회 결과). */
     app.get('/api/issues-projects', async (c) =>
-      c.json({ enabled: service.enabled(), projects: service.enabled() ? await service.projects.projectList() : [] }),
+      c.json({ enabled: service.enabled(), projects: service.enabled() ? await service.projects.projectList() : [] } satisfies ProjectList),
     );
 
-    app.post('/api/issues-projects/add', async (c) => c.json({ result: await service.projects.addProject((await Params.of(c.req.raw)).required('path')) }));
+    app.post('/api/issues-projects/add', async (c) => c.json({ result: await service.projects.addProject((await Params.of(c.req.raw)).required('path')) } satisfies ResultText));
 
     /** 토큰의 내 GitHub 저장소 목록(화면 「GitHub에서 고르기」가 창을 열 때만 부른다). 실패해도 200 에 ok=false + reason. */
-    app.get('/api/issues-repos', async (c) => c.json(await service.projects.repoList((await Params.of(c.req.raw)).bool('refresh', false))));
+    app.get('/api/issues-repos', async (c) => c.json((await service.projects.repoList((await Params.of(c.req.raw)).bool('refresh', false))) satisfies RepoListResult));
 
     /** 대상 프로젝트를 보낸 묶음(path 여러 개, 0개 허용)으로 한 번에 저장한다. */
-    app.post('/api/issues-projects/set', async (c) => c.json(await service.projects.setProjects((await Params.of(c.req.raw)).all('path'))));
+    app.post('/api/issues-projects/set', async (c) => c.json((await service.projects.setProjects((await Params.of(c.req.raw)).all('path'))) satisfies SetProjectsResult));
 
     app.post('/api/issues-projects/remove', async (c) =>
-      c.json({ result: await service.projects.removeProject((await Params.of(c.req.raw)).required('path')) }),
+      c.json({ result: await service.projects.removeProject((await Params.of(c.req.raw)).required('path')) } satisfies ResultText),
     );
 
     /**

@@ -1,3 +1,4 @@
+import type { BundleImportResult } from '../api/settings.ts';
 import type { RoutineService } from '../routine/routine-service.ts';
 import { AGENT_EFFORTS, AGENT_MODELS, type AgentSettings } from '../setting/agent-settings.ts';
 import { stageList } from '../skill/skill.ts';
@@ -46,11 +47,8 @@ export interface BundleDeps {
   readonly now?: () => Date;
 }
 
-export interface ImportResult {
-  readonly ok: boolean;
-  readonly result: string;
-  readonly errors: string[];
-}
+/** 가져오기 결과(`POST /api/bundle/import` — 모양은 화면과 함께 쓴다). */
+export type ImportResult = BundleImportResult;
 
 /** 내려받을 파일 이름의 날짜(이 PC 의 날짜). */
 export function bundleFileName(at: Date): string {

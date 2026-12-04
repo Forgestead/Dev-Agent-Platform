@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 
+import type { AgentModelsInfo, ResultText } from '../api/settings.ts';
 import { AGENT_EFFORTS, AGENT_MODELS, type AgentSettings } from '../setting/agent-settings.ts';
 import { Params } from './params.ts';
 
@@ -21,21 +22,21 @@ export function agentSettingsRoutes(agent: AgentSettings): (app: Hono) => void {
         fallback: FALLBACK_MODEL,
         subagents: agent.subagents(),
         teams: agent.teams(),
-      }),
+      } satisfies AgentModelsInfo),
     );
 
     /** 서브 에이전트 허용 토글(다음 Claude 실행부터). */
     app.post('/api/agent-subagents', async (c) => {
       const on = (await Params.of(c.req.raw)).requiredBool('on');
       agent.setSubagents(on);
-      return c.json({ result: on ? '서브 에이전트 허용 — 병렬로 토큰을 많이 쓸 수 있습니다 (다음 실행부터)' : '서브 에이전트 금지 (다음 실행부터)' });
+      return c.json({ result: on ? '서브 에이전트 허용 — 병렬로 토큰을 많이 쓸 수 있습니다 (다음 실행부터)' : '서브 에이전트 금지 (다음 실행부터)' } satisfies ResultText);
     });
 
     /** 팀 에이전트(실험 기능) 허용/금지. 서브 에이전트와 별개 — 서브는 두고 팀만 끌 수 있다. */
     app.post('/api/agent-teams', async (c) => {
       const on = (await Params.of(c.req.raw)).requiredBool('on');
       agent.setTeams(on);
-      return c.json({ result: on ? '팀 에이전트 허용 — 팀원 세션이 병렬로 토큰을 씁니다 (다음 실행부터)' : '팀 에이전트 금지 (다음 실행부터)' });
+      return c.json({ result: on ? '팀 에이전트 허용 — 팀원 세션이 병렬로 토큰을 씁니다 (다음 실행부터)' : '팀 에이전트 금지 (다음 실행부터)' } satisfies ResultText);
     });
 
     /** 모델 저장. 기획 값이 없으면 개발 값을 따른다. */
@@ -49,12 +50,12 @@ export function agentSettingsRoutes(agent: AgentSettings): (app: Hono) => void {
       const designEffort = (params.text('designEffort') ?? '').trim() === '' ? devEffort : params.text('designEffort')!;
       for (const m of [designModel, devModel, verifyModel]) {
         if (!AGENT_MODELS.includes(m.trim().toLowerCase())) {
-          return c.json({ result: `모델은 [${AGENT_MODELS.join(', ')}] 중 하나여야 합니다: ${m}` });
+          return c.json({ result: `모델은 [${AGENT_MODELS.join(', ')}] 중 하나여야 합니다: ${m}` } satisfies ResultText);
         }
       }
       for (const e of [designEffort, devEffort, verifyEffort]) {
         if (!AGENT_EFFORTS.includes(e.trim().toLowerCase())) {
-          return c.json({ result: `노력 단계는 [${AGENT_EFFORTS.join(', ')}] 중 하나여야 합니다: ${e}` });
+          return c.json({ result: `노력 단계는 [${AGENT_EFFORTS.join(', ')}] 중 하나여야 합니다: ${e}` } satisfies ResultText);
         }
       }
       const norm = (v: string) => v.trim().toLowerCase();
@@ -68,7 +69,7 @@ export function agentSettingsRoutes(agent: AgentSettings): (app: Hono) => void {
       });
       return c.json({
         result: `저장했습니다: 기획 ${designModel}/${designEffort} · 개발 ${devModel}/${devEffort} · 테스트 ${verifyModel}/${verifyEffort} (다음 실행부터 적용, 사용 불가 모델은 ${FALLBACK_MODEL} 로 대체)`,
-      });
+      } satisfies ResultText);
     });
   };
 }

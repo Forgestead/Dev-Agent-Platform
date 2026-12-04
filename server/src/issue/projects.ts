@@ -1,3 +1,4 @@
+import type { ProjectListItem, RejectedPath, RepoListItem, RepoListResult, SetProjectsResult } from '../api/settings.ts';
 import type { IssueConfig } from '../config/issue.ts';
 import { log } from '../log.ts';
 import type { Settings } from '../setting/settings.ts';
@@ -70,10 +71,7 @@ function distinctTrimmed(items: readonly string[]): string[] {
 /** `IssueProjects` 가 쓰는 GitHub 호출. */
 export type ProjectsGitHub = Pick<GitHubClient, 'hasToken' | 'project' | 'ownRepos'>;
 
-/** 대상 프로젝트 현황 한 건(관리 화면). 조회에 성공하면 id·webUrl·defaultBranch, 실패하면 error. */
-export type ProjectListItem =
-  | { readonly path: string; readonly id: number; readonly webUrl: string; readonly defaultBranch: string }
-  | { readonly path: string; readonly error: string };
+export type { ProjectListItem } from '../api/settings.ts';
 
 /**
  * `addProjectChecked` 의 결과. `added` = 이번 호출로 목록에 넣었음, `present` = 호출 뒤 목록에 있음(이미 있었던 경우 포함).
@@ -93,37 +91,8 @@ export type OwnRepo =
   | { readonly found: true; readonly path: string; readonly archived: boolean; readonly failure: null }
   | { readonly found: false; readonly path: null; readonly archived: false; readonly failure: string };
 
-/** 「GitHub에서 고르기」 목록의 저장소 한 건. `selected` 는 지금 대상인지. */
-export interface RepoListItem {
-  readonly path: string;
-  readonly defaultBranch: string;
-  readonly private: boolean;
-  readonly archived: boolean;
-  readonly fork: boolean;
-  readonly updatedAt: string;
-  readonly webUrl: string;
-  readonly selected: boolean;
-}
+export type { RejectedPath, RepoListItem, RepoListResult, SetProjectsResult } from '../api/settings.ts';
 
-/** `repoList` 의 응답(화면이 그대로 읽는다). 실패면 `reason`(토큰·헤더 값 없음)이 있고 목록은 비어 있다. */
-export type RepoListResult =
-  | { readonly max: number; readonly ok: true; readonly repos: RepoListItem[]; readonly truncated: boolean }
-  | { readonly max: number; readonly ok: false; readonly reason: string; readonly repos: RepoListItem[]; readonly truncated: false };
-
-export interface RejectedPath {
-  readonly path: string;
-  readonly reason: string;
-}
-
-/** `setProjects` 의 응답(화면이 그대로 읽는다). */
-export interface SetProjectsResult {
-  readonly ok: boolean;
-  /** 한 줄 요약. */
-  readonly result: string;
-  readonly added: string[];
-  readonly removed: string[];
-  readonly rejected: RejectedPath[];
-}
 
 /** 새로고침 간격 제한에 걸렸고 돌려줄 캐시도 없을 때. */
 class RefreshTooSoon extends Error {

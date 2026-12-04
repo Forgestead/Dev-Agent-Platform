@@ -1,3 +1,4 @@
+import type { SkillView } from '../api/settings.ts';
 import { InputError } from '../platform/input-error.ts';
 
 /**
@@ -84,7 +85,7 @@ export function validate(input: SkillInput): SkillValues {
 }
 
 /** 화면용 모양(Java `SkillController.list` 의 항목과 같은 키). */
-export function skillView(s: AgentSkill): Record<string, unknown> {
+export function skillView(s: AgentSkill): SkillView {
   return {
     name: s.name,
     description: s.description,

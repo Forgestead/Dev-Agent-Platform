@@ -1,18 +1,9 @@
+import type { AgentModels } from '../api/settings.ts';
 import type { AgentConfig } from '../config/config.ts';
 import type { Settings } from './settings.ts';
 
-/** 단계별 모델·노력. 플랫폼 탭 「에이전트 설정」에서 바꾼 값(`bot_setting`)이 `.env` 보다 먼저다. */
-export interface AgentModels {
-  /** 기획(분석) */
-  readonly designModel: string;
-  readonly designEffort: string;
-  /** 개발(수정) */
-  readonly devModel: string;
-  readonly devEffort: string;
-  /** 테스트(검증) */
-  readonly verifyModel: string;
-  readonly verifyEffort: string;
-}
+/** 단계별 모델·노력. 플랫폼 탭 「에이전트 설정」에서 바꾼 값(`bot_setting`)이 `.env` 보다 먼저다(모양은 화면과 함께 쓴다 — `api/settings.ts`). */
+export type { AgentModels } from '../api/settings.ts';
 
 /** 엔진이 실행마다 읽는 런타임 설정. */
 export interface AgentSettings {
