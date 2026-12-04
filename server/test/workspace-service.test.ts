@@ -311,6 +311,16 @@ describe('실행', () => {
     const t = h.service.submit(w.id, '봐 줘', null, null);
     await h.settle();
     expect(h.turn(t.id).answerMd).toBe('0123456789\n\n…(답변이 길어 10자에서 잘랐습니다)');
+
+    // 중단한 차례의 답도 같은 상한으로
+    const run = held();
+    h.agent.script.push(run.step);
+    const stopped = h.service.submit(w.id, '길게 써 줘', null, null);
+    await run.started;
+    h.service.abort(stopped.id);
+    run.finish(result('0123456789abc'));
+    await h.settle();
+    expect([h.turn(stopped.id).state, h.turn(stopped.id).answerMd]).toEqual([ABORTED, '0123456789\n\n…(답변이 길어 10자에서 잘랐습니다)']);
   });
 
   test('실행 전에 폴더가 사라졌거나 작업 공간을 지웠으면 FAILED', async () => {

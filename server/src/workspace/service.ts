@@ -664,13 +664,14 @@ export class WorkspaceService {
       t.outputTokens = r.outputTokens;
       t.elapsedMs = r.elapsedMs;
       events.emit(eid, CLAUDE, `■ 완료 · ${r.turns}턴 · ${tokensText(r)} · ${Math.floor(r.elapsedMs / 1000)}s${r.error ? ' · 오류' : ''}`, r.text);
-      if (aborted()) {
-        await this.#finish(t, w, ABORTED, r.text, '사용자 중단');
-        return;
-      }
+      // 답은 어떻게 끝났든 같은 상한으로 자른다(중단한 차례도 — 대화 상세는 화면이 2초마다 다시 받는다)
       let text = r.text.trim();
       if (text.length > config.maxAnswerChars) {
         text = `${text.slice(0, config.maxAnswerChars)}\n\n…(답변이 길어 ${config.maxAnswerChars}자에서 잘랐습니다)`;
+      }
+      if (aborted()) {
+        await this.#finish(t, w, ABORTED, text === '' ? null : text, '사용자 중단');
+        return;
       }
       if (r.error) {
         // 턴 상한 등: 작업은 폴더에 남아 있다
