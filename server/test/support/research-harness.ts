@@ -44,6 +44,7 @@ export interface ResearchHarnessOptions {
 
 export interface ResearchHarness {
   service: ResearchService;
+  database: AppDatabase;
   config: ResearchConfig;
   github: FakeGitHub;
   git: FakeGit;
@@ -59,7 +60,7 @@ export interface ResearchHarness {
   sent: string[];
   usage: { limited: boolean; untilText: string | null };
   clock: { now: number };
-  /** 만들어 줄 세션 id 의 다음 번호(`sid-1`, `sid-2` …). */
+  /** 질의 한 건(없으면 오류). */
   job(id: number): ResearchJob;
   /** 질의의 이벤트 글(`종류 글`). */
   log(jobId: number): string[];
@@ -129,6 +130,7 @@ export function researchHarness(options: ResearchHarnessOptions = {}): ResearchH
 
   return {
     service,
+    database,
     config,
     github,
     git,
