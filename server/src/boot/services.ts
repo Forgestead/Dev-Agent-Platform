@@ -5,6 +5,8 @@ import { ClaudeSdkAgent } from '../agent/claude/sdk-agent.ts';
 import type { AppConfig } from '../config/config.ts';
 import type { AppDatabase } from '../db/database.ts';
 import { issueRoutes } from '../http/issue-routes.ts';
+import { researchRoutes } from '../http/research-routes.ts';
+import { routineRoutes } from '../http/routine-routes.ts';
 import { IssueAgentService } from '../issue/agent-service.ts';
 import { IssueEventBus } from '../issue/event-bus.ts';
 import { GitRunner } from '../issue/git-runner.ts';
@@ -18,6 +20,12 @@ import { IssueSessionStore } from '../issue/session-store.ts';
 import { VerifyService } from '../issue/verify.ts';
 import { Notifications } from '../notify/notifications.ts';
 import { AlertService } from '../ops/alerts.ts';
+import { ResearchAttachments } from '../research/attachments.ts';
+import { ResearchJobStore } from '../research/job-store.ts';
+import { ResearchScheduler } from '../research/scheduler.ts';
+import { ResearchService } from '../research/service.ts';
+import { RoutineService } from '../routine/routine-service.ts';
+import { RoutineStore } from '../routine/routine-store.ts';
 import { agentSettings } from '../setting/agent-settings.ts';
 import { Settings } from '../setting/settings.ts';
 import type { StatusSources } from '../system/status.ts';
@@ -76,21 +84,44 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
   });
   const issueScheduler = new IssueScheduler(issues, config.issue);
 
+  // ── 질의·루틴: 이슈 에이전트의 GitHub 연결·저장소 준비·이벤트 버스를 함께 쓴다
+  const research = new ResearchService({
+    config: config.research,
+    issue: config.issue,
+    port: config.port,
+    jobs: new ResearchJobStore(db),
+    agent,
+    git,
+    github,
+    projects,
+    events,
+    models: () => agentConfig.models(),
+    usage,
+    notifications,
+    // 첨부는 작업 디렉터리 아래(저장소 밖)
+    attachments: new ResearchAttachments(resolve(config.home, config.issue.workDir, 'research-attach')),
+  });
+  const routines = new RoutineService(new RoutineStore(db), research);
+  const researchScheduler = new ResearchScheduler(research, routines);
+
   return {
-    routes: [issueRoutes({ service: issues, events, usage })],
+    routes: [issueRoutes({ service: issues, events, usage }), researchRoutes(research), routineRoutes(routines)],
     status: {
-      // 작업 중인 세션 수. 0 이 아니면 재시작을 막는다(질의·작업 공간·플랫폼 관리는 옮길 때 더한다)
-      busy: () => issues.busySessionIds().length,
+      // 작업 중인 세션 수. 0 이 아니면 재시작을 막는다(작업 공간·플랫폼 관리는 옮길 때 더한다)
+      busy: () => issues.busySessionIds().length + (research.busy() ? 1 : 0),
       // 첫 실행 길잡이(메신저 연결은 메신저를 옮길 때 더한다)
       setup: () => (config.issue.enabled ? [] : ['GitHub 연결(이슈 에이전트·질의)']),
       db: () => 'embedded',
     },
     async start() {
       await issues.start();
+      research.start();
       issueScheduler.start();
+      researchScheduler.start();
     },
     stop() {
       issueScheduler.stop();
+      researchScheduler.stop();
     },
   };
 }
