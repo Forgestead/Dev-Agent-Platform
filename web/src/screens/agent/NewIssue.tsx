@@ -42,9 +42,21 @@ export function NewIssueDialog({
     titleRef.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 열 때만
   }, [signal]);
+  // 연 동안 대상 프로젝트가 바뀌어(다른 탭에서 뺐다) 고른 것이 없어지면, 상자에 보이는 첫 프로젝트로 맞춘다
+  // (그대로 두면 상자는 다른 프로젝트를 보이는데 등록은 빠진 프로젝트로 간다)
+  // 닫혀 있을 때는 손대지 않는다 — 열 때 고르는 순서(목록 거르기 먼저)를 앞지르지 않게
+  useEffect(() => {
+    if (dlg.current?.open) {
+      setProject((cur) => (projects.includes(cur) ? cur : (projects[0] ?? '')));
+    }
+  }, [projects]);
 
   const create = async () => {
     if (busy) {
+      return;
+    }
+    if (!projects.includes(project)) {
+      toast('대상 프로젝트가 없습니다. 플랫폼 탭에서 먼저 등록해 주세요.', 'err');
       return;
     }
     const t = title.trim();
