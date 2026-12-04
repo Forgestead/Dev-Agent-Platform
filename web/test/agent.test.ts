@@ -14,11 +14,13 @@ import {
   filterChoices,
   fontIndex,
   hashSession,
+  incrementalVerdict,
   initialRepo,
   initialSession,
   issueAction,
   mergeSession,
   parseHash,
+  refSession,
   reloadNeed,
   repoEntries,
   repoEntryName,
@@ -82,6 +84,8 @@ describe('주소의 세션', () => {
     expect(hashSession('#ref=acme%2Fapi%233', sessions)).toBe(7);
     expect(hashSession('#ref=acme/api#3', sessions)).toBe(7);
     expect(hashSession('#ref=acme%2Fnone%231', sessions)).toBeNull();
+    expect(refSession('acme/shop#12', sessions)).toBe(3);
+    expect(refSession('acme/shop#1', sessions)).toBeNull();
     // #s= 는 목록에 없어도 그 id(오래된 세션 — 이슈 목록의 「보기」·홈의 링크)
     expect(hashSession('#s=99', sessions)).toBe(99);
   });
@@ -158,6 +162,18 @@ describe('세션 상세와 실시간 이벤트 합치기', () => {
     expect(reloadNeed({ state: 'FIXING', updatedAt: 'a' }, { state: 'FIXING', updatedAt: 'b' })).toBe('inc');
     expect(reloadNeed({ state: 'FIXING', updatedAt: 'a' }, { state: 'FAILED', updatedAt: 'b' })).toBe('inc');
     expect(reloadNeed({ state: 'DONE', updatedAt: 'a' }, { state: 'NEW', updatedAt: 'b' })).toBe('full');
+  });
+
+  test('증분 응답: 처음부터 읽는 중이면 버리고, 끝난 세션이 다시 시작됐으면 합치지 않고 처음부터', () => {
+    expect(incrementalVerdict({ state: 'FIXING' }, { state: 'VERIFYING' }, false)).toBe('apply');
+    expect(incrementalVerdict({ state: 'FIXING' }, { state: 'FAILED' }, false)).toBe('apply');
+    expect(incrementalVerdict({ state: 'DONE' }, { state: 'DONE' }, false)).toBe('apply');
+    // 상태 이벤트 뒤의 증분 응답이 목록 조회보다 먼저 와도 다시 시작을 알아본다(합치면 앞 회차 로그가 남고 목록 조회는 진행 중 ↔ 진행 중을 본다)
+    expect(incrementalVerdict({ state: 'FAILED' }, { state: 'NEW' }, false)).toBe('full');
+    expect(incrementalVerdict({ state: 'ABORTED' }, { state: 'ANALYZING' }, false)).toBe('full');
+    // 같은 세션을 처음부터 읽는 중: 그 결과가 이 응답에 밀려 버려지지 않게
+    expect(incrementalVerdict({ state: 'FAILED' }, { state: 'NEW' }, true)).toBe('drop');
+    expect(incrementalVerdict({ state: 'FIXING' }, { state: 'FIXING' }, true)).toBe('drop');
   });
 });
 

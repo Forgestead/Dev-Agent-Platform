@@ -64,7 +64,12 @@ export function hashSession(hash: string, sessions: readonly Pick<IssueSessionVi
   if (t.kind === 'id') {
     return t.id;
   }
-  return sessions.find((s) => `${s.projectPath}#${s.issueNumber}` === t.ref)?.id ?? null;
+  return refSession(t.ref, sessions);
+}
+
+/** `owner/repo#번호` 이슈의 세션 id(목록에 없으면 null) */
+export function refSession(ref: string, sessions: readonly Pick<IssueSessionView, 'id' | 'projectPath' | 'issueNumber'>[]): number | null {
+  return sessions.find((s) => `${s.projectPath}#${s.issueNumber}` === ref)?.id ?? null;
 }
 
 /**
@@ -177,6 +182,21 @@ export function reloadNeed(shown: Pick<IssueSessionView, 'state' | 'updatedAt'>,
     return 'none';
   }
   return !isActive(shown.state) && isActive(row.state) ? 'full' : 'inc';
+}
+
+/**
+ * 증분 조회(`afterId`) 응답을 어떻게 다룰지.
+ * - drop: 같은 세션을 처음부터 읽는 중이다 — 그 조회가 이 응답보다 새 것을 가져오고 스스로 메운다(먼저 온 증분이 반영되면
+ *   순번 확인에 걸려 처음부터 읽은 결과가 버려진다).
+ * - full: 화면의 세션은 끝났는데 응답은 진행 중이다 — 다시 시작됐다. 서버가 앞 회차의 이벤트를 지웠으니 합치지 말고 처음부터
+ *   (합치면 앞 회차의 로그가 남고, 그 뒤 목록 조회는 이미 진행 중인 상태를 보고 다시 읽지 않는다).
+ * - apply: 합친다.
+ */
+export function incrementalVerdict(shown: Pick<IssueSessionView, 'state'>, fetched: Pick<IssueSessionView, 'state'>, fullInFlight: boolean): 'apply' | 'drop' | 'full' {
+  if (fullInFlight) {
+    return 'drop';
+  }
+  return !isActive(shown.state) && isActive(fetched.state) ? 'full' : 'apply';
 }
 
 // ---------------------------------------------------------------- 단계 · 모델 아바타

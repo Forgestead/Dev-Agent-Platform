@@ -24,9 +24,12 @@ import {
   FONT_SCALES,
   fontIndex,
   hashSession,
+  incrementalVerdict,
   initialSession,
   ISSUE_EVENT_MAX,
   mergeSession,
+  parseHash,
+  refSession,
   reloadNeed,
   repoName,
   type SessionData,
@@ -37,10 +40,11 @@ import {
 /**
  * 에이전트 화면(옛 `agent.html`): 왼쪽 이슈 세션 목록(프로젝트 거르기·새 이슈·이슈 목록·가져오기), 오른쪽 고른 세션
  * (진행 단계·확인 카드·활동 로그·설계안·변경 요약·검증·Diff·서브 에이전트·타임라인).
- * 주소 `#s=<세션 id>` 가 고른 세션이고, 알림 링크의 `#ref=<owner/repo#번호>` 는 목록에서 그 이슈의 세션으로 푼다.
+ * 주소 `#s=<세션 id>` 가 고른 세션이고, 알림 링크의 `#ref=<owner/repo#번호>` 는 목록에서 그 이슈의 세션으로 푼다
+ * (가진 목록에 없으면 목록을 다시 읽어 한 번 더 찾고, 그래도 없으면 알린다).
  *
  * - 목록 15초마다(가려지면 쉰다). 고른 세션은 목록의 상태·고친 시각이 바뀔 때만 이벤트 증분(`afterId`)으로 다시 읽는다
- *   (끝난 세션이 다시 시작됐으면 처음부터 — 서버가 앞 회차의 이벤트를 지운다).
+ *   (끝난 세션이 다시 시작됐으면 처음부터 — 서버가 앞 회차의 이벤트를 지운다. 목록 조회와 증분 조회 어느 쪽이 먼저 알아채도).
  * - 실시간 이벤트(SSE)는 보이는 동안만: 고른 세션의 것은 로그에 붙이고(상태·오류·답변이면 다시 읽기, 상태면 토스트),
  *   다른 이슈 세션의 상태 변화는 목록만 다시 읽는다. 다시 연결되면(다시 보일 때 포함) 놓친 것을 읽는다.
  * - 대상 프로젝트는 처음 한 번 + 다시 보일 때·변경 신호 때 다시 읽는다(T-034 — 실패하면 이전 목록 유지).
@@ -67,6 +71,11 @@ function toWorkspace(s: IssueSessionView): void {
   shell.go('/workspace');
 }
 
+/** 알림 링크(`#ref=`)의 이슈가 목록에 없다 — 아무 일도 없는 것처럼 보이지 않게 알린다(목록은 최근 세션만 받는다). */
+function refMissing(ref: string): void {
+  toast(`${ref} 의 세션이 최근 ${OVERVIEW_LIMIT}개 목록에 없습니다.`, 'err');
+}
+
 export function Agent({ hash }: ScreenProps) {
   const [overview, setOverview] = useState<AgentOverview | null>(null);
   const ovRef = useRef<AgentOverview | null>(null);
@@ -85,8 +94,13 @@ export function Agent({ hash }: ScreenProps) {
   /** 세션 조회 순번: 겹친 조회 중 늦게 온 옛 응답이 새 응답을 덮지 않게 */
   const loadSeq = useRef(0);
   const appliedSeq = useRef(0);
-  /** 처음부터 읽는 중인 세션(목록 주기가 같은 조회를 또 보내지 않게) */
-  const fullLoading = useRef<number | null>(null);
+  /**
+   * 처음부터 읽는 중인 조회(세션·순번). 그동안은 같은 세션의 증분 조회를 보내지 않고 받은 증분 응답도 버린다 — 처음부터 읽은 결과가
+   * 늦게 오면 순번 확인에 걸려 버려지므로. 순번으로 표시해 두어 앞서 보낸 조회가 끝나도 뒤에 보낸 조회의 표시를 지우지 않는다.
+   */
+  const fullLoading = useRef<{ readonly id: number; readonly seq: number } | null>(null);
+  /** 주소의 `#ref=` 가 그때 가진 목록에 없던 이슈(다음 목록 조회 — 순번 `seq` 이후 — 에서 한 번 더 찾는다) */
+  const pendingRef = useRef<{ readonly ref: string; readonly seq: number } | null>(null);
   /** 못 읽어 알린 세션(같은 세션을 다시 시도할 때마다 알리지 않게) */
   const failedId = useRef<number | null>(null);
   // 세션 바꿔 끼우기: 옛 내용을 둔 채 흐리게(swap-out), 새 내용이 오면 목록에서 움직인 방향으로 밀어 넣는다(swap-in)
@@ -139,15 +153,15 @@ export function Agent({ hash }: ScreenProps) {
     if (id === null) {
       return;
     }
+    if (!full && fullLoading.current?.id === id) {
+      return; // 처음부터 읽는 중이다 — 그 조회가 끝나면 스스로 메운다(연결 직후·상태 이벤트 뒤의 증분 요청이 그 결과를 밀어내지 않게)
+    }
     const my = ++loadSeq.current;
     const prev = dataRef.current;
     const fresh = full || prev === null || prev.id !== id;
     const after = fresh ? 0 : prev.lastEventId;
-    if (fresh && !full && fullLoading.current === id) {
-      return; // 처음부터 읽는 중이다 — 그 조회가 끝나면 스스로 메운다(연결 직후의 증분 요청이 같은 조회를 또 보내지 않게)
-    }
     if (fresh) {
-      fullLoading.current = id;
+      fullLoading.current = { id, seq: my };
     }
     let d: AgentSessionDetail | null;
     try {
@@ -155,11 +169,22 @@ export function Agent({ hash }: ScreenProps) {
     } catch {
       d = null;
     }
-    if (fresh && fullLoading.current === id) {
+    if (fresh && fullLoading.current?.seq === my) {
       fullLoading.current = null;
     }
     if (id !== selRef.current || my < appliedSeq.current) {
       return; // 그 사이 다른 세션으로 옮겼거나, 나중에 보낸 조회가 먼저 반영됐다
+    }
+    const shown = dataRef.current;
+    if (!fresh && d !== null && d.session !== null && shown !== null && shown.id === id) {
+      const v = incrementalVerdict(shown.session, d.session, fullLoading.current?.id === id);
+      if (v === 'drop') {
+        return;
+      }
+      if (v === 'full') {
+        void loadDetail(true); // 끝난 세션이 다시 시작됐다 — 앞 회차의 이벤트와 합치지 않는다
+        return;
+      }
     }
     if (d === null) {
       detailRef.current?.classList.remove('swap-out');
@@ -250,17 +275,35 @@ export function Agent({ hash }: ScreenProps) {
     ovRef.current = d;
     setOverview(d);
     const sel = selRef.current;
+    const target = parseHash(hashRef.current);
     if (sel === null) {
+      pendingRef.current = null;
+      if (target?.kind === 'ref' && refSession(target.ref, d.sessions) === null) {
+        refMissing(target.ref);
+      }
       const pick = initialSession(hashRef.current, d);
       if (pick !== null) {
         selectSession(pick);
       }
       return;
     }
+    const pend = pendingRef.current;
+    if (pend !== null && my >= pend.seq) {
+      // 알림 링크가 가리킨 이슈를 그때는 목록에서 찾지 못했다 — 새로 받은 목록에서 한 번 더
+      pendingRef.current = null;
+      const found = target?.kind === 'ref' && target.ref === pend.ref ? refSession(pend.ref, d.sessions) : null;
+      if (found !== null && found !== sel) {
+        selectSession(found);
+        return;
+      }
+      if (found === null && target?.kind === 'ref' && target.ref === pend.ref) {
+        refMissing(pend.ref);
+      }
+    }
     const cur = dataRef.current;
     if (cur?.id !== sel) {
       // 고른 세션을 아직 못 읽었다(앞 조회 실패) — 읽는 중이 아니면 다시
-      if (fullLoading.current !== sel) {
+      if (fullLoading.current?.id !== sel) {
         void loadDetail(true);
       }
       return;
@@ -287,8 +330,18 @@ export function Agent({ hash }: ScreenProps) {
       return;
     }
     const h = hashSession(hash, ov.sessions);
-    if (h !== null && h !== selRef.current) {
-      selectSession(h);
+    if (h !== null) {
+      pendingRef.current = null;
+      if (h !== selRef.current) {
+        selectSession(h);
+      }
+      return;
+    }
+    const t = parseHash(hash);
+    if (t?.kind === 'ref') {
+      // 가진 목록에 없다(목록을 받은 뒤 생긴 세션일 수 있다) — 지금 목록을 다시 읽어 한 번 더 찾는다
+      pendingRef.current = { ref: t.ref, seq: ovSeq.current + 1 };
+      void loadOverview();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 주소가 바뀔 때만
   }, [hash]);
