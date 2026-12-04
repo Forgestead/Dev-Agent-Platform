@@ -35,16 +35,18 @@ jobs:
         run: |
           (cd server && bun install --frozen-lockfile)
           (cd e2e && npm ci && npx playwright install --with-deps chromium)
+      # QA 홈은 /tmp 아래에 둔다 — 실행기의 임시 폴더(/home/runner/…)는 계정 이름(runner)이 들어 있어, 화면에 경로가 보이면
+      # 「계정 이름이 화면에 없다」 시험(T-033·T-034)이 실패한다
       - name: 시드 없이 — core·T-034
-        run: bash e2e/scripts/run-group.sh "$RUNNER_TEMP/qa-empty" 0 test-results-empty core tasks/T-034
+        run: bash e2e/scripts/run-group.sh /tmp/dev-agent-qa-empty 0 test-results-empty core tasks/T-034
       - name: 이슈 세션을 시드하고 — T-033·T-041
         if: success() || failure()
-        run: bash e2e/scripts/run-group.sh "$RUNNER_TEMP/qa-seeded" 1 test-results-seeded tasks/T-033 tasks/T-041
+        run: bash e2e/scripts/run-group.sh /tmp/dev-agent-qa-seeded 1 test-results-seeded tasks/T-033 tasks/T-041
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: e2e-results
           path: |
             e2e/test-results-*
-            ${{ runner.temp }}/qa-*/app.log
+            /tmp/dev-agent-qa-*/app.log
           retention-days: 7
