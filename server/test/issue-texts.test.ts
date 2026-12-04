@@ -1,0 +1,254 @@
+import { describe, expect, test } from 'bun:test';
+
+import { DESIGN_WAIT, FIXING, NEW, REVIEW_WAIT, isActive, isPending, isWaiting, sessionRef } from '../src/issue/session.ts';
+import {
+  abbreviate,
+  abortChooseText,
+  abortStateLabel,
+  closesIssue,
+  commitTypeFor,
+  conventionalTitle,
+  feedbackTypeLine,
+  firstLine,
+  hasRealSummary,
+  hasScanLabel,
+  isVerifyOnly,
+  lastLine,
+  looksLikeSentence,
+  norm,
+  parseReferenceRepos,
+  parseSelfReply,
+  parseWorkType,
+  section,
+  splitSessionRef,
+  uniqueBranch,
+} from '../src/issue/texts.ts';
+
+const ALLOWED = ['feature', 'fix', 'refactor', 'doc', 'hotfix'];
+
+describe('세션 상태', () => {
+  test('확인 대기·활성·선분석 구분', () => {
+    expect(isWaiting({ state: DESIGN_WAIT })).toBe(true);
+    expect(isWaiting({ state: REVIEW_WAIT })).toBe(true);
+    expect(isWaiting({ state: FIXING })).toBe(false);
+    expect(isActive({ state: NEW })).toBe(true);
+    expect(isActive({ state: 'DONE' })).toBe(false);
+    expect(isActive({ state: 'ABORTED' })).toBe(false);
+    expect(isActive({ state: 'FAILED' })).toBe(false);
+    expect(isPending({ state: 'PREPARING' })).toBe(true);
+    expect(isPending({ state: 'READY' })).toBe(true);
+    expect(isPending({ state: NEW })).toBe(false);
+    expect(sessionRef({ projectPath: 'acme/shop', issueNumber: 7 })).toBe('acme/shop#7');
+  });
+});
+
+describe('보고서 절', () => {
+  test('제목 아래 본문을 뽑고, 절이 없으면 글 전체', () => {
+    const t = '## 변경 요약\nA.java 수정\nB.java 추가\n## 검증 결과\nok\n## 커밋 메시지\nfix: x\n\nResolves #3';
+    expect(section(t, '변경 요약')).toBe('A.java 수정\nB.java 추가');
+    expect(section(t, '커밋 메시지')).toBe('fix: x\n\nResolves #3');
+    expect(section(t, '없는 절')).toBe(t.trim());
+    expect(section(null, '변경 요약')).toBe('');
+    // 제목의 특수 문자는 글자 그대로 본다
+    expect(section('## 영향/위험\n없음\n## 끝\nx', '영향/위험')).toBe('없음');
+    expect(section('## a.b\n1\n## axb\n2', 'a.b')).toBe('1');
+  });
+
+  test('진짜 변경 요약인지', () => {
+    expect(hasRealSummary('## 변경 요약\nA.java 수정\n## 검증 결과\nok')).toBe(true);
+    expect(hasRealSummary('## 변경 요약\n⏱ 실행 상한에 걸려 중단됐습니다')).toBe(false);
+    expect(hasRealSummary('## 변경 요약\n\n## 검증 결과\nok')).toBe(false);
+    expect(hasRealSummary('요약 절이 없는 글')).toBe(false);
+    expect(hasRealSummary(' ')).toBe(false);
+    expect(hasRealSummary(null)).toBe(false);
+  });
+});
+
+describe('작업 유형과 커밋 제목', () => {
+  test('작업 유형 절의 첫 낱말', () => {
+    expect(parseWorkType('## 작업 유형\nfix — 표시 버그\n## 원인\n…', ALLOWED)).toBe('fix');
+    expect(parseWorkType('## 작업 유형\n**hotfix** (운영 장애)\n## 원인\n…', ALLOWED)).toBe('hotfix');
+    expect(parseWorkType('## 작업 유형\n기능 추가입니다\n', ALLOWED)).toBe('feature');
+    expect(parseWorkType('## 작업 유형\ndocs\n', ALLOWED)).toBe('doc');
+    expect(parseWorkType('## 작업 유형\n\n  리팩토링\n', ALLOWED)).toBe('refactor');
+    expect(parseWorkType('## 작업 유형\nhotfix\n', ['fix'])).toBeNull();
+    expect(parseWorkType('## 작업 유형\nconstructor\n', ALLOWED)).toBeNull();
+    expect(parseWorkType('## 원인\n절이 없음', ALLOWED)).toBeNull();
+    expect(parseWorkType(null, ALLOWED)).toBeNull();
+  });
+
+  test('피드백의 유형 지정', () => {
+    expect(feedbackTypeLine('설계는 좋은데 작업 유형: hotfix 로 가자')).toBe('hotfix');
+    expect(feedbackTypeLine('유형：문서')).toBe('문서');
+    expect(feedbackTypeLine('그냥 진행')).toBe('');
+    expect(feedbackTypeLine(null)).toBe('');
+  });
+
+  test('커밋 제목을 컨벤션으로', () => {
+    expect(conventionalTitle('fix: 기준정보 표시', 'fix')).toBe('fix: 기준정보 표시');
+    expect(conventionalTitle('feat(api): 추가', 'feature')).toBe('feat(api): 추가');
+    expect(conventionalTitle('행위 상세 사용자지표 기준정보 사용자명 표시', 'fix')).toBe('fix: 행위 상세 사용자지표 기준정보 사용자명 표시');
+    expect(conventionalTitle('지표 추가', 'feature')).toBe('feat: 지표 추가');
+    expect(conventionalTitle('Docs : 가이드', 'doc')).toBe('docs: 가이드'); // 공백이 섞인 타입은 정규화
+    expect(conventionalTitle('긴급', 'hotfix')).toBe('fix: 긴급');
+    expect(conventionalTitle('  refactor: 정리 ', 'refactor')).toBe('refactor: 정리');
+    expect(conventionalTitle(null, null)).toBe('fix: ');
+    expect(commitTypeFor('hotfix')).toBe('fix');
+    expect(commitTypeFor('doc')).toBe('docs');
+  });
+
+  test('이슈를 닫는 낱말은 그 번호일 때만', () => {
+    expect(closesIssue('fix: 제목\n\nResolves #1', 1)).toBe(true);
+    expect(closesIssue('fix: 제목\n본문\nCloses #7', 7)).toBe(true);
+    expect(closesIssue('fixes: #3', 3)).toBe(true);
+    expect(closesIssue('fix: 제목 (#1)\n\nRefs #1', 1)).toBe(false); // 언급만 — 닫지 않는다
+    expect(closesIssue('fix: 제목\n\nResolves #12', 1)).toBe(false); // 다른 번호
+    expect(closesIssue(null, 1)).toBe(false);
+  });
+
+  test('브랜치 이름이 원격에 있으면 -ai, 또 있으면 -ai-r<MMddHHmm>', async () => {
+    const at = new Date(2026, 10, 25, 10, 30);
+    expect(await uniqueBranch('fix/12', () => false, at)).toBe('fix/12');
+    expect(await uniqueBranch('fix/12', (b) => b === 'fix/12', at)).toBe('fix/12-ai');
+    expect(await uniqueBranch('fix/12', async () => true, at)).toBe('fix/12-ai-r11251030');
+    expect(await uniqueBranch('fix/12', () => true, new Date(2026, 0, 5, 9, 7))).toBe('fix/12-ai-r01050907');
+  });
+});
+
+describe('자기 대화 답변', () => {
+  test('명령 낱말과 접두어가 붙은 피드백만 받는다', () => {
+    expect(parseSelfReply('진행')).toBe('진행');
+    expect(parseSelfReply('승인해줘')).toBe('승인해줘');
+    expect(parseSelfReply(' 중단 ')).toBe('중단');
+    expect(parseSelfReply('DIFF')).toBe('DIFF'); // 원문 그대로(정규화는 답변 처리에서 다시 한다)
+    expect(parseSelfReply('이슈 상태')).toBe('이슈 상태');
+    expect(parseSelfReply('이슈')).toBe('이슈');
+    expect(parseSelfReply('피드백: null 체크를 빼고 기본값으로')).toBe('null 체크를 빼고 기본값으로');
+    expect(parseSelfReply('FB: 두 줄\n피드백')).toBe('두 줄\n피드백');
+    expect(parseSelfReply('피드백:')).toBeNull();
+    expect(parseSelfReply('(충격_우람)')).toBeNull();
+    expect(parseSelfReply('ㅋㅋㅋ')).toBeNull();
+    expect(parseSelfReply('오늘 점심 뭐 먹지')).toBeNull();
+    expect(parseSelfReply('이 설계 괜찮아 보이는데 진행하자')).toBeNull(); // 문장 속 낱말은 받지 않는다
+    expect(parseSelfReply('이슈가 많네')).toBeNull();
+    expect(parseSelfReply('')).toBeNull();
+    expect(parseSelfReply(null)).toBeNull();
+  });
+
+  test('검증만 다시: 짧고 수정을 뜻하는 말이 없을 때', () => {
+    for (const text of ['검증', '재검증', '검증만 한번 더', '중요한 작업이니 검증만 한번 더 부탁해', '다시 검증 돌려줘', 'verify again']) {
+      expect(isVerifyOnly(text)).toBe(true);
+    }
+    for (const text of [
+      '검증 통과하게 테스트 수정해줘',
+      '로그 레벨을 debug 로 바꾸고 검증',
+      '진행',
+      '',
+      '검증 결과를 보니 null 처리가 빠졌다 그 부분 추가하고 StatService 도 같이 봐줘 길게 쓰는 문장은 피드백이다',
+    ]) {
+      expect(isVerifyOnly(text)).toBe(false);
+    }
+    expect(parseSelfReply('검증만 한번 더')).toBe('검증만 한번 더');
+    expect(parseSelfReply('재검증')).toBe('재검증');
+  });
+
+  test('스티커와 짧은 추임새는 문장으로 보지 않는다', () => {
+    expect(looksLikeSentence('(충격_우람)')).toBe(false);
+    expect(looksLikeSentence('ㅋㅋㅋ')).toBe(false);
+    expect(looksLikeSentence('ok')).toBe(false);
+    expect(looksLikeSentence('!!!!!!!!!!')).toBe(false);
+    expect(looksLikeSentence('이 설계 괜찮아 보이는데 진행하자')).toBe(true);
+    expect(looksLikeSentence('please change the default value')).toBe(true);
+  });
+
+  test('뜻 비교용 정규화', () => {
+    expect(norm(' 진행해 줘!! ')).toBe('진행해줘');
+    expect(norm('「OK」.')).toBe('ok');
+    expect(norm(null)).toBe('');
+  });
+
+  test('글 앞의 세션 참조를 떼어 낸다', () => {
+    const waiting = [
+      { id: 1, projectPath: 'acme/shop', issueNumber: 1 },
+      { id: 2, projectPath: 'acme/shop', issueNumber: 7 },
+      { id: 3, projectPath: 'Acme/Board', issueNumber: 7 },
+    ];
+    expect(splitSessionRef('#1 진행', waiting)).toEqual({ sessionId: 1, rest: '진행' });
+    expect(splitSessionRef('shop#7 피드백: 두 줄\n입니다', waiting)).toEqual({ sessionId: 2, rest: '피드백: 두 줄\n입니다' });
+    expect(splitSessionRef('acme/board#7: 중단', waiting)).toEqual({ sessionId: 3, rest: '중단' });
+    expect(splitSessionRef('#7 진행', waiting)).toBeNull(); // 두 프로젝트에 같은 번호 — 프로젝트까지 써야 한다
+    expect(splitSessionRef('#9 진행', waiting)).toBeNull();
+    expect(splitSessionRef('op#1 진행', waiting)).toBeNull(); // 이름의 일부만 맞는 것은 받지 않는다
+    expect(splitSessionRef('진행', waiting)).toBeNull();
+    expect(splitSessionRef(null, waiting)).toBeNull();
+  });
+
+  test('중단 대상 안내', () => {
+    expect(abortStateLabel('NEW')).toBe('대기열');
+    expect(abortStateLabel('REVIEW_WAIT')).toBe('리뷰 확인 대기');
+    expect(abortStateLabel('ETC')).toBe('ETC');
+    expect(abortStateLabel(null)).toBe('');
+    expect(
+      abortChooseText([
+        { projectPath: 'acme/shop', issueNumber: 1, state: 'FIXING' },
+        { projectPath: 'acme/shop', issueNumber: 2, state: 'PREPARING' },
+      ]),
+    ).toBe('중단할 대상을 지정하세요(예: 이슈 중단 acme/shop#1) — 대상 2건: acme/shop#1 (수정 중), acme/shop#2 (선분석 중)');
+  });
+});
+
+describe('참고 저장소 표기', () => {
+  test('저장소와 브랜치 표기 세 가지', () => {
+    const description = [
+      '## 배경',
+      '설명 acme/shop/board 는 여기선 무시.',
+      '## 참고 저장소 (읽기 전용, 수정 금지)',
+      '- `acme/shop/batch` **main** 브랜치. 원본 위치 `src/main/java/com/acme/batch/application/`:',
+      '  - `controller/` — `@Call(name, title)` 메서드',
+      '- group/other@release/1.2',
+      '- group/third develop 브랜치',
+      '- 이 저장소: `docs/03-job-contract.md`, `jobs/java/sample`',
+      '## 해야 할 일',
+      '- group/ignored 는 다른 절',
+    ].join('\n');
+    expect(parseReferenceRepos(description)).toEqual([
+      { path: 'acme/shop/batch', branch: 'main' },
+      { path: 'group/other', branch: 'release/1.2' },
+      { path: 'group/third', branch: 'develop' },
+    ]);
+  });
+
+  test('브랜치가 없으면 null, 같은 저장소는 한 번만', () => {
+    expect(parseReferenceRepos('# 참고저장소\n- grp/repo\n- grp/repo@main\n')).toEqual([{ path: 'grp/repo', branch: null }]);
+    expect(parseReferenceRepos('### Reference Repos\r\n- grp/repo@dev\r\n')).toEqual([{ path: 'grp/repo', branch: 'dev' }]);
+  });
+
+  test('절이 없으면 아무것도 없다', () => {
+    expect(parseReferenceRepos('본문에 grp/repo 가 있어도 절이 없으면 무시')).toEqual([]);
+    expect(parseReferenceRepos(null)).toEqual([]);
+  });
+
+  test('파일 경로·생략 표기는 저장소가 아니다', () => {
+    const description = '## 참고 저장소\n- src/main/App.java, conf/app.yml, docs/guide, jobs/java/sample, resources/.../dsl, a/b.';
+    expect(parseReferenceRepos(description)).toEqual([]);
+  });
+});
+
+describe('글 도우미', () => {
+  test('스캔 라벨이 비면 처리하지 않는다', () => {
+    expect(hasScanLabel(null)).toBe(false);
+    expect(hasScanLabel('  ')).toBe(false);
+    expect(hasScanLabel('ai-fix')).toBe(true);
+  });
+
+  test('첫 줄·마지막 줄·줄임', () => {
+    expect(firstLine('  첫 줄 \n둘째')).toBe('첫 줄');
+    expect(firstLine('한 줄')).toBe('한 줄');
+    expect(lastLine('a\n 3 files changed \n')).toBe('3 files changed');
+    expect(lastLine(' ')).toBe('(변경 없음)');
+    expect(lastLine(null)).toBe('(변경 없음)');
+    expect(abbreviate('abcdef', 3)).toBe('abc…');
+    expect(abbreviate('abc', 3)).toBe('abc');
+    expect(abbreviate(null, 3)).toBe('');
+  });
+});
