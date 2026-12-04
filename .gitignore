@@ -4,11 +4,15 @@
 .env.*.local
 *.env
 
-# build
+# build / dependencies
 build/
 out/
 dist/
+target/
+.gradle/
 node_modules/
+venv/
+__pycache__/
 
 # IDE
 .idea/
