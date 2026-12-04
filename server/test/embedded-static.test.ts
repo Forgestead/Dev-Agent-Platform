@@ -70,14 +70,18 @@ describe('실행 파일에 넣은 화면', () => {
 });
 
 describe('빌드 스크립트', () => {
-  test('화면 파일 목록 모듈: 상대 경로 가져오기와 이름표(JSON 글자)', () => {
+  test('화면 파일 목록: 하위 폴더까지 / 구분 상대 경로로, 정렬해서', () => {
     const dir = join(root, 'assets');
     mkdirSync(join(dir, 'vendor', 'x'), { recursive: true });
     writeFileSync(join(dir, 'home.html'), 'h');
-    writeFileSync(join(dir, 'vendor', 'x', 'a "q".js'), 'q');
-    const list = listFiles(dir);
-    expect(list).toEqual(['home.html', 'vendor/x/a "q".js']);
-    const text = staticAssetsModule(dir, list, join(root, '.build'));
+    writeFileSync(join(dir, 'vendor', 'x', "한글 'q'.js"), 'q');
+    expect(listFiles(dir)).toEqual(['home.html', "vendor/x/한글 'q'.js"]);
+  });
+
+  test('화면 파일 목록 모듈: 상대 경로 가져오기와 이름표(JSON 글자 — 따옴표가 든 이름도)', () => {
+    // 파일이 없어도 된다(경로만 만든다). Windows 는 이름에 " 를 못 쓰므로 실제 파일로 만들지 않는다
+    const dir = join(root, 'assets');
+    const text = staticAssetsModule(dir, ['home.html', 'vendor/x/a "q".js'], join(root, '.build'));
     expect(text).toContain(`import f0 from "../assets/home.html" with { type: 'file' };`);
     expect(text).toContain(`import f1 from "../assets/vendor/x/a \\"q\\".js" with { type: 'file' };`);
     expect(text).toContain(`  "vendor/x/a \\"q\\".js": f1,`);
