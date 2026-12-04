@@ -124,4 +124,4 @@ DB 는 새 버전이 처음 뜰 때 알아서 올립니다. 올리기 전 사본
 
 ## 라이선스
 
-함께 배포하는 서드파티 소프트웨어와 그 라이선스는 `THIRD_PARTY_NOTICES.md` 에 있습니다.
+Dev Agent 는 Apache License 2.0 입니다(`LICENSE.txt`, `NOTICE.txt`). 함께 배포하는 서드파티 소프트웨어와 그 라이선스는 `THIRD_PARTY_NOTICES.md` 에 있습니다.
