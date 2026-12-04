@@ -58,7 +58,8 @@ code, kbd { font-family: var(--mono); }
 .nav a .k { font-family: var(--mono); font-size: 10px; opacity: .55; border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
 /* 상단 띠(에이전트 상태·실시간 칩)는 남은 폭만 쓰고 줄어든다 — 칩 글이 길면(대기 세션 여럿) 말줄임. 줄어들지 않으면 상단바가 화면을 넘친다
    (대기 세션이 있으면 768~1600px 의 모든 화면이 가로로 넘쳤다 — e2e T-033·T-034·T-041). 오른쪽 묶음(버전·사용량·종·테마)은 줄이지 않는다 */
-.strip { display: flex; align-items: center; gap: 10px; flex: 1; flex-wrap: nowrap; min-width: 0; overflow: hidden; }
+/* 안쪽 여백: 넘친 칩을 잘라 낼 때(overflow) 칩 링크의 키보드 초점 테두리까지 잘리지 않게 */
+.strip { display: flex; align-items: center; gap: 10px; flex: 1; flex-wrap: nowrap; min-width: 0; overflow: hidden; padding: 4px 3px; }
 .strip .chip { min-width: 0; flex-shrink: 1; max-width: 100%; }
 .strip .chip > span:nth-of-type(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .strip .chip.live { flex: none; }
@@ -250,8 +251,9 @@ a.nitem:hover { background: var(--surface2); }
 }
 /* 넓은 화면부터 차례로 덜어 낸다: 단축키 표시 → 부제·탭 여백 → 버전·사용량 글자 → (태블릿) 로고 글자·상단 띠. 탭 이름은 601px 이상에서 늘 보인다 */
 @media (max-width: 1420px) { .nav a .k { display: none; } }
-@media (max-width: 1280px) { .brand .s { display: none; } .nav a { padding: 0 11px; } .top { gap: 12px; } }
-@media (max-width: 1100px) { .top .ver, .battery .lbl { display: none; } }
+/* 601px 이상만 — 600px 이하(휴대폰)는 위의 두 줄 배치를 그대로 둔다(같은 우선순위라 뒤에 오는 규칙이 이긴다) */
+@media (max-width: 1280px) and (min-width: 601px) { .brand .s { display: none; } .nav a { padding: 0 11px; } .top { gap: 12px; } }
+@media (max-width: 1100px) and (min-width: 601px) { .top .ver, .battery .lbl { display: none; } }
 @media (max-width: 960px) and (min-width: 601px) { .brand .t, .strip { display: none; } .nav a { padding: 0 9px; gap: 5px; } .top { gap: 10px; } }
 
 /* ---------- 선택 상자(UI: selectOpen) — 닫힌 모양은 select.in, 펼친 목록은 .selpop(검색 포함). 브라우저 기본 목록은 쓰지 않는다 ---------- */

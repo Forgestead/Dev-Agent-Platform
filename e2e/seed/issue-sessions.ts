@@ -29,15 +29,20 @@ if (home === undefined) {
 
 const database = openDatabase(home);
 const sqlite = database.sqlite;
+// QA 의 새 DB 에만 넣는다 — 이미 세션이 있는 DB(개발 홈 server/ 등)에 가짜 세션 600여 건을 섞지 않게
+const existing = (sqlite.query('SELECT count(*) AS n FROM issue_session').get() as { n: number }).n;
+if (existing > 0) {
+  database.close();
+  console.error(`seed: ${join(home, 'dev-agent.db')} already has ${existing} issue sessions — seed only a fresh QA DB (start-app.sh wipes it first)`);
+  process.exit(1);
+}
 const now = Date.now();
-const insertSession = sqlite.prepare(
-  'INSERT INTO issue_session (project_path, issue_number, issue_title, issue_url, state, branch_name, pr_url, feedback_rounds, created_at, updated_at)' +
-    ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
-);
-const insertEvent = sqlite.prepare('INSERT INTO issue_event (session_id, kind, message, detail, created_at) VALUES (?, ?, ?, ?, ?)');
+// 문장은 쓰고 바로 정리한다(정리하지 않은 문장이 남으면 Windows 에서 DB 파일이 잠긴 채 남는다) — 둘 다 try 안에서 만든다
+let insertSession: ReturnType<typeof sqlite.prepare> | null = null;
+let insertEvent: ReturnType<typeof sqlite.prepare> | null = null;
 
 function session(project: string, n: number, title: string, state: string, prPath: string | null, branch: string | null, rounds: number): number {
-  const row = insertSession.get(
+  const row = insertSession!.get(
     project,
     n,
     title,
@@ -53,12 +58,17 @@ function session(project: string, n: number, title: string, state: string, prPat
 }
 
 function event(sessionId: number, kind: string, message: string, detail: string | null): void {
-  insertEvent.run(sessionId, kind, message, detail, Date.now());
+  insertEvent!.run(sessionId, kind, message, detail, Date.now());
 }
 
 let rows = 0;
 let boundary = 0;
 try {
+  insertSession = sqlite.prepare(
+    'INSERT INTO issue_session (project_path, issue_number, issue_title, issue_url, state, branch_name, pr_url, feedback_rounds, created_at, updated_at)' +
+      ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
+  );
+  insertEvent = sqlite.prepare('INSERT INTO issue_event (session_id, kind, message, detail, created_at) VALUES (?, ?, ?, ?, ?)');
   sqlite.transaction(() => {
     const wait = session(MAIN, 9001, '설계 확인 대기 이슈', 'DESIGN_WAIT', null, null, 0);
     const review = session(MAIN, 9002, '변경 확인 대기 이슈 PR 있음', 'REVIEW_WAIT', 'pull/9002', 'fix/9002', 1);
@@ -85,8 +95,8 @@ try {
     }
   })();
 } finally {
-  insertSession.finalize();
-  insertEvent.finalize();
+  insertSession?.finalize();
+  insertEvent?.finalize();
   database.close();
 }
 console.log(`seed: ${rows} rows, boundary ${boundary} (${join(home, 'dev-agent.db')})`);

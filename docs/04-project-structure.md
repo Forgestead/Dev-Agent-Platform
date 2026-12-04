@@ -125,24 +125,25 @@ qa가 개발 PC(Windows)에서 앱을 띄울 때 쓴다. T-004에서 실제로 �
 
 | 항목 | 값 |
 |---|---|
-| 빌드 | `gradlew.bat bootJar` (JDK 17 toolchain. 첫 실행은 Gradle 배포판 다운로드가 필요하다) |
-| 띄우기 명령 | `bash e2e/scripts/start-app.sh` (jar는 `QA_JAR`, 없으면 `build/libs/dev-agent.jar`). 스크립트가 주는 값: `ADMIN_PORT=8778`·`MAINTAIN_ENABLED=false`·`ISSUE_PROJECTS=qa-group/qa-sample`(가짜 대상 프로젝트 — 루틴 저장에 프로젝트가 필요하다), JVM 인자 `-Duser.home=<작업 디렉터리>/home`(시험용 앱과 그 앱이 홈 아래에 쓰는 Claude CLI 상태를 사용자 홈과 분리). `DB_URL`을 주지 않아 내장 DB를 쓴다 |
-| 작업 디렉터리 | 기본 `e2e/test-results/qa-home/`(git 제외). 앱은 **현재 디렉터리**를 홈으로 써서 `.env`(틀 자동 생성)·`pgdata-embedded/`·`pg-bin/`·`logs/`·`work/`를 그 안에 만든다 |
+| 빌드 | 필요 없음 — `server/` 를 Bun 으로 소스에서 띄운다(`bun install` 은 먼저). 빌드한 실행 파일로 확인할 때만 `bun run build`(server/) 뒤 `QA_BIN=<그 파일>` |
+| 띄우기 명령 | `bash e2e/scripts/start-app.sh`. 스크립트가 주는 값: `ADMIN_PORT=8778`·`MAINTAIN_ENABLED=false`·`ISSUE_PROJECTS=qa-group/qa-sample`(가짜 대상 프로젝트 — 루틴 저장에 프로젝트가 필요하다)·`GITHUB_API_URL=http://127.0.0.1:9`(닿지 않는 로컬 주소 — 실제 GitHub 호출 금지), `HOME`·`USERPROFILE` 을 `<작업 디렉터리>/home` 으로(시험용 앱과 그 앱이 홈 아래에서 읽고 쓰는 Claude Code 상태를 사용자 홈과 분리). 셸에 있는 앱 설정 키(토큰·메신저·감시자·로그인 파일 등)는 모두 지우고 띄운다 |
+| 작업 디렉터리 | 기본 `e2e/.qa-home/`(git 제외). **`e2e/test-results/` 안에 두지 않는다** — Playwright 가 시작할 때 그 폴더를 비우며 실행 중인 앱의 DB 까지 지운다. 앱은 **현재 디렉터리**를 홈으로 써서 `.env`(틀 자동 생성)·`dev-agent.db`·`work/` 를 그 안에 만든다 |
 | 준비 확인 URL | `http://127.0.0.1:8778/api/system/status` |
-| 내리기 명령 | `bash e2e/scripts/stop-app.sh` = `POST http://127.0.0.1:8778/api/system/shutdown`(Origin 없는 요청 허용). 앱과 내장 DB가 함께 내려간다(확인됨). 응답이 없으면 프로세스 종료 |
+| 내리기 명령 | `bash e2e/scripts/stop-app.sh` = `POST http://127.0.0.1:8778/api/system/shutdown`(Origin 없는 요청 허용). 응답이 없으면 프로세스 종료 |
+| 한 번에 돌리기 | `bash e2e/scripts/run-group.sh <작업 디렉터리> <시드 0\|1> <출력 폴더> <시험…>` — 띄우기 → 기다리기 → 시험 → 끄기. 어떻게 끝나든(시간 초과·실패·Ctrl+C) 띄운 앱을 내린다. 보고서는 `e2e/<출력 폴더>/report.json`. GitHub Actions `e2e.yml` 이 이것으로 두 묶음을 돈다 |
 | 화면 주소 | 준비 확인 URL과 같은 origin |
-| DB 초기화 | 기동 전에 `<작업 디렉터리>/pgdata-embedded/`를 지운다(`start-app.sh`가 한다). `pg-bin/`은 남겨 재사용. initdb 포함 기동 약 30초 |
-| 중복 기동 거부 | 8778에 TCP 연결이 되면(응답 없는 인스턴스 포함) `start-app.sh`는 DB를 지우기 전에 `port 8778 in use — run stop-app.sh first`를 내고 종료 코드 3으로 끝난다(T-016). 먼저 `stop-app.sh` |
-| DB 접속 | 내장 DB(포트 54329 고정, 127.0.0.1). 사용자의 인스턴스가 내장 DB로 떠 있으면 **포트가 겹친다**. `DB_EMBEDDED_PORT`로 바꿀 수 있으나 QA 실행에서 검증하지 않았다(OI-19) |
+| DB 초기화 | 기동 전에 `<작업 디렉터리>/dev-agent.db`(+`-wal`·`-shm`)와 행 번호로 이름 붙는 폴더(`work/`·`research-attach/`·`workspace-ckpt/`)를 지운다(`start-app.sh`가 한다). 기동 약 1초 |
+| 중복 기동 거부 | 8778에 TCP 연결이 되면(응답 없는 인스턴스 포함) `start-app.sh`는 DB를 지우기 전에 `port 8778 in use — run stop-app.sh first`를 내고 종료 코드 3으로 끝난다(T-016). `run-group.sh` 도 띄우기 전에 같은 것을 본다. 먼저 `stop-app.sh` |
+| DB | 작업 디렉터리의 SQLite 파일 하나(따로 띄우는 DB 없음 — 포트가 겹칠 일이 없다) |
 | 인증 방식 | 없음 |
 | e2e 경로 | `e2e/` (핵심 묶음 `e2e/core/`, 데이터 생성 `e2e/seed/`) |
 | 기본 포트 | 8778 (QA용. 사용자의 인스턴스는 8777) |
 
-주의: 앱은 2.0.0(T-009)부터 `<user.home>/bin`에 심을 쓰지 않는다. 그래도 QA는 `-Duser.home`으로 사용자 홈과 분리한다 — 이 인자를 빼고 띄우지 않는다. QA 실행은 짧게, 에이전트 실행(Claude CLI 호출)을 일으키지 않는 흐름만 다룬다.
+주의: QA 는 `HOME` 을 바꿔 사용자 홈과 분리한다 — 이 설정을 빼고 띄우지 않는다. QA 실행은 짧게, 에이전트 실행(Claude Code 호출)을 일으키지 않는 흐름만 다룬다.
 
-이슈 연동을 켠 화면 확인(설치 점검의 GitHub 항목 등)은 그 실행에서만 `qa-run.sh --up` 앞에 `ISSUE_ENABLED=true`를 붙인다. `start-app.sh` 기본값에는 넣지 않는다 — 핵심 묶음은 이슈 연동을 쓰지 않는다(T-010 qa 제안, 2026-11-26 PM 결정). 토큰은 주지 않고 GitHub API 주소는 닿지 않는 로컬 주소로 둔다(실제 GitHub 호출 금지).
+이슈 연동을 켠 화면 확인(설치 점검의 GitHub 항목, 토큰 안내 등)은 `QA_SEED=1` 실행에서만 한다 — 그 실행은 `ISSUE_ENABLED=true` 로 띄운다. 기본 실행(핵심 묶음)은 이슈 연동을 쓰지 않는다(T-010 qa 제안, 2026-11-26 PM 결정). 어느 쪽이든 토큰은 주지 않고 GitHub API 주소는 닿지 않는 로컬 주소다(실제 GitHub 호출 금지).
 
-**이슈 세션 시드 확인**(T-012 qa 제안, 2026-11-26 PM 결정): 세션이 있어야 보이는 화면(세션 목록·PR 링크·이벤트 렌더)은 `ISSUE_ENABLED=true` + 닿지 않는 로컬 GitHub 주소(토큰 없음)로 띄우고, 세션·이벤트는 API가 없어 `e2e/seed/IssueSessions.java`로 내장 DB(54329)에 SQL로 넣는다(JDBC 드라이버는 jar에서 꺼내 `-cp`로, 작업자가 집지 않는 상태만). **핵심 묶음(`@core`)과 같은 실행에서 돌리지 않는다** — TC-006·010·013이 "세션 없음"을 단언하므로 시드가 있으면 앱 결함 없이 실패한다. 순서: 핵심 묶음(시드 없음) → 별도 실행으로 시드 확인. 세션을 쓰는 TC는 `@core`에 넣지 않는다(07 §8 변경 없음). 실행 예(2026-12-01 T-041 qa 제안): jar의 `BOOT-INF/lib/postgresql-*.jar`를 임시 폴더로 꺼낸 뒤 `qa-run.sh … --seed "java -cp <꺼낸 postgresql jar> e2e/seed/IssueSessions.java"`.
+**이슈 세션 시드 확인**(T-012 qa 제안, 2026-11-26 PM 결정): 세션이 있어야 보이는 화면(세션 목록·PR 링크·이벤트 렌더)은 `QA_SEED=1` 로 띄운다 — 세션·이벤트는 API가 없어 `e2e/seed/issue-sessions.ts` 가 기동 전에 SQLite 에 넣는다(이미 세션이 있는 DB 에는 넣지 않는다). **핵심 묶음(`@core`)과 같은 실행에서 돌리지 않는다** — TC-006·010·013이 "세션 없음"을 단언하므로 시드가 있으면 앱 결함 없이 실패한다. 순서: `run-group.sh <폴더> 0 test-results-empty core tasks/T-034` → `run-group.sh <폴더> 1 test-results-seeded tasks/T-033 tasks/T-041`. 세션을 쓰는 TC는 `@core`에 넣지 않는다(07 §8 변경 없음).
 
 **스크린샷·보고서의 로컬 경로 가림**(T-029 qa 제안, 2026-11-27 PM 결정): 저장소가 공개라 스크린샷을 찍기 전에 브라우저 요청 가로채기로 `/api/system/**` 응답의 홈 경로를 `<repo>`로 바꾼다. `report.json`의 로컬 경로도 `<repo>`로 치환한다. 앱이 경로를 싣는 응답이 새로 보이면 이 목록에 더한다. (`/api/usage`는 2.3.1부터 조회 실패 문구에 경로가 없어 대상에서 뺐다 — OI-43 해결, T-031)
 
@@ -209,3 +210,4 @@ qa가 개발 PC(Windows)에서 앱을 띄울 때 쓴다. T-004에서 실제로 �
 | 2026-11-27 | 0.22 | T-031 완료(모드 D): §8 가림 대상에서 `/api/usage` 제외(OI-43 해결), §9 남은 확인 ④에 「종료」 중 닫기 예외 시 종료 코드 1 한계 기록 |
 | 2026-11-27 | 0.23 | 서버 2.3.1 반영 결과(모드 C): §9 「2.3.1 반영」 행(「재시작」 종료 코드 10 → systemd 재기동 통과, Fine-grained 토큰 교체·저장소 목록 22개, 만료 없는 토큰 — OI-44), 남은 확인 ④ 통과·⑦ 갱신 |
 | 2026-12-01 | 0.24 | T-041 qa 제안(모드 C): §8 「이슈 세션 시드 확인」에 실행 명령 예(jar에서 JDBC 드라이버 꺼내 `--seed`) |
+| 2026-12-05 | 0.25 | 백엔드 전환(TypeScript·Bun·SQLite): §8 을 새 QA 실행 방법으로 — 소스에서 Bun 으로 띄우기(`QA_BIN` 선택), `HOME` 격리, 셸 설정 키 지우기, 작업 디렉터리 `e2e/.qa-home`, SQLite 파일 초기화, `run-group.sh`·`e2e.yml`, 이슈 연동·세션 시드는 `QA_SEED=1`(`issue-sessions.ts`) |
