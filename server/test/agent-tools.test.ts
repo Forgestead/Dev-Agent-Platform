@@ -189,6 +189,8 @@ describe('금지 목록', () => {
       expect(d).toContain(`Bash(curl *${api}*)`);
     }
     expect(d.filter((p) => p.includes('api/skills') || p.includes('api/system/status'))).toEqual([]);
+    // 구성 묶음 가져오기는 위의 것들을 한꺼번에 바꾼다(MCP 서버 등록·서브/팀 에이전트·모델·대상 프로젝트)
+    expect('curl -s -X POST http://127.0.0.1:8777/api/bundle/import --data @b.json').toContain(needle(d.find((p) => p.includes('api/bundle'))!));
   });
 
   test('금지 패턴은 부분 문자열이라 하위 경로도 덮는다', () => {
