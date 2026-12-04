@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import type { UsageConfig } from '../config/usage.ts';
 import { log } from '../log.ts';
+import { withDeadline } from '../platform/deadline.ts';
 import type { Settings } from '../setting/settings.ts';
 import { type LimitInfo, tokensOf, type UsageLog } from './usage-log.ts';
 
@@ -496,17 +497,19 @@ export function parseUsageBody(body: string): unknown {
  * 보내지 않게(Java `HttpClient` 의 기본값도 따라가지 않는다).
  */
 async function requestPlan(fetchFn: PlanFetch, token: string, timeoutMs: number): Promise<unknown> {
-  const signal = AbortSignal.timeout(timeoutMs);
-  const res = await fetchFn(PLAN_USAGE_URL, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${token}`, 'anthropic-beta': 'oauth-2025-04-20', Accept: 'application/json' },
-    redirect: 'manual',
-    signal,
+  // AbortSignal.timeout 을 쓰지 않는다 — Windows 의 Bun 이 그 타이머만 남은 기다림을 풀지 않았다(platform/deadline.ts)
+  return withDeadline(timeoutMs, async (signal) => {
+    const res = await fetchFn(PLAN_USAGE_URL, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}`, 'anthropic-beta': 'oauth-2025-04-20', Accept: 'application/json' },
+      redirect: 'manual',
+      signal,
+    });
+    if (res.status !== 200) {
+      throw new PlanFetchError(`HTTP ${res.status}`, res.status);
+    }
+    return parseUsageBody(await res.text());
   });
-  if (res.status !== 200) {
-    throw new PlanFetchError(`HTTP ${res.status}`, res.status);
-  }
-  return parseUsageBody(await res.text());
 }
 
 /** 구독 API 응답 → 화면 모양. 빠진 값은 0·null(Java 와 같다). */
