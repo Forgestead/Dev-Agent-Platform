@@ -47,6 +47,8 @@ export interface RepoState {
   readonly upstream: string | null;
   readonly ahead: number;
   readonly behind: number;
+  /** upstream 이 원격에서 지워졌다(`[gone]` — 병합 뒤 브랜치 삭제). 올릴 커밋이 있어도 ahead 는 0 으로 나온다. */
+  readonly gone: boolean;
   readonly files: string[];
 }
 
@@ -58,6 +60,7 @@ export function parseStatus(porcelain: string | null | undefined): RepoState {
   let upstream: string | null = null;
   let ahead = 0;
   let behind = 0;
+  let gone = false;
   const files: string[] = [];
   for (const line of (porcelain ?? '').split('\n')) {
     const l = line.trimEnd();
@@ -72,12 +75,13 @@ export function parseStatus(porcelain: string | null | undefined): RepoState {
         const ab = m[3] ?? '';
         ahead = Number(/ahead (\d+)/.exec(ab)?.[1] ?? 0);
         behind = Number(/behind (\d+)/.exec(ab)?.[1] ?? 0);
+        gone = /\bgone\b/.test(ab);
       }
       continue;
     }
     files.push(l.length > 3 ? l.slice(3) : l);
   }
-  return { branch, upstream, ahead, behind, files };
+  return { branch, upstream, ahead, behind, gone, files };
 }
 
 /** 앞뒤 공백을 지우고 `max` 자를 넘으면 자른다. */

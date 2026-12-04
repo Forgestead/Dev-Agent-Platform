@@ -16,6 +16,7 @@ import { WorkQueue } from '../issue/work-queue.ts';
 import { log } from '../log.ts';
 import type { Notifications } from '../notify/notifications.ts';
 import { cleanEnv } from '../platform/child-env.ts';
+import { killTree } from '../platform/process-tree.ts';
 import { InputError } from '../platform/input-error.ts';
 import type { AgentModels } from '../setting/agent-settings.ts';
 import {
@@ -89,37 +90,56 @@ export function locateRepo(config: Pick<MaintainConfig, 'enabled' | 'repoDir'>, 
   return { repo: null, reason: '실행 위치에 플랫폼 소스 저장소가 없습니다. 소스를 받아 둔 경로를 .env 의 MAINTAIN_REPO_DIR 에 지정하면 켜집니다.' };
 }
 
-/** 자식 환경을 정리하고 git 을 돌린다. 자격 증명을 묻지 않고 실패하게 하고, 상한을 넘기면 죽인다. */
-export const runGit: GitFn = async (repo, timeoutMs, args) => {
-  const env: Record<string, string> = {
-    ...cleanEnv(),
-    GIT_TERMINAL_PROMPT: '0', // 자격 증명이 없으면 묻지 말고 실패
-    GCM_INTERACTIVE: 'never',
-    LC_ALL: 'C.UTF-8',
-    GIT_OPTIONAL_LOCKS: '0', // 상태 조회가 세션의 git 작업과 인덱스 잠금을 다투지 않게
-  };
-  const child = Bun.spawn(['git', '-c', 'core.quotepath=false', '-c', 'core.longpaths=true', ...args], {
-    cwd: repo,
-    env,
-    stdin: 'ignore',
-    stdout: 'pipe',
-    stderr: 'pipe',
-  });
+/** 상한을 넘긴 명령을 죽인 뒤 출력이 닫히기를 기다리는 시간. 지나면 기다리지 않고 실패로 끝낸다. */
+const GIVE_UP_MS = 2000;
+
+/**
+ * 명령을 돌려 종료 코드와 출력을 받는다. 상한을 넘기면 **프로세스 트리째** 죽이고, 출력이 닫히기를 잠깐만 기다린 뒤 실패로 끝낸다 —
+ * git 이 띄운 자손(ssh·git-remote-https·자격 증명 도우미)이 출력 파이프를 붙잡고 있으면 git 만 죽여서는 기다림이 끝나지 않는다
+ * (그러면 「푸시」가 영영 돌아오지 않는다 — PR #10 리뷰).
+ */
+export async function runCommand(cmd: readonly string[], cwd: string, env: Record<string, string>, timeoutMs: number, label: string): Promise<GitOut> {
+  const child = Bun.spawn([...cmd], { cwd, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
   let timedOut = false;
+  let giveUp: (() => void) | null = null;
+  const gaveUp = new Promise<'gave-up'>((resolve) => (giveUp = () => resolve('gave-up')));
+  let graceTimer: ReturnType<typeof setTimeout> | null = null;
   const timer = setTimeout(() => {
     timedOut = true;
     child.kill('SIGKILL');
+    void killTree(child.pid);
+    graceTimer = setTimeout(() => giveUp?.(), GIVE_UP_MS);
   }, timeoutMs);
   try {
-    const [out, err, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-    if (timedOut) {
-      throw new Error(`git ${args[0]} 타임아웃(${Math.floor(timeoutMs / 1000)}초)`);
+    const done = await Promise.race([Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]), gaveUp]);
+    if (timedOut || done === 'gave-up') {
+      throw new Error(`${label} 타임아웃(${Math.floor(timeoutMs / 1000)}초)`);
     }
+    const [out, err, exit] = done;
     return { exit, out, err };
   } finally {
     clearTimeout(timer);
+    if (graceTimer !== null) {
+      clearTimeout(graceTimer);
+    }
   }
-};
+}
+
+/** 자식 환경을 정리하고 git 을 돌린다. 자격 증명을 묻지 않고 실패하게 하고, 상한을 넘기면 죽인다. */
+export const runGit: GitFn = (repo, timeoutMs, args) =>
+  runCommand(
+    ['git', '-c', 'core.quotepath=false', '-c', 'core.longpaths=true', ...args],
+    repo,
+    {
+      ...cleanEnv(),
+      GIT_TERMINAL_PROMPT: '0', // 자격 증명이 없으면 묻지 말고 실패
+      GCM_INTERACTIVE: 'never',
+      LC_ALL: 'C.UTF-8',
+      GIT_OPTIONAL_LOCKS: '0', // 상태 조회가 세션의 git 작업과 인덱스 잠금을 다투지 않게
+    },
+    timeoutMs,
+    `git ${args[0]}`,
+  );
 
 function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -217,6 +237,10 @@ export class MaintainService {
     if (store.findActive().length > 0) {
       throw new InputError('앞선 요청을 처리하는 중입니다. 끝난 뒤(또는 중단한 뒤) 보내 주세요.');
     }
+    if (this.#pushing) {
+      // 푸시가 도는 동안 세션이 같은 저장소에서 커밋·브랜치를 바꾸면 올린 상태와 안내가 어긋난다
+      throw new InputError('저장소를 올리는 중입니다. 끝난 뒤 보내 주세요.');
+    }
     if (usage.isLimited()) {
       throw new InputError(`Claude 사용량 한도에 걸려 있습니다. 리셋(${usage.limitUntilText() ?? '시각 모름'}) 뒤에 보내 주세요.`);
     }
@@ -236,11 +260,13 @@ export class MaintainService {
     return t;
   }
 
-  /** 빈 값이면 설정의 기본 모델(없으면 null = 에이전트 설정의 「개발」 모델). */
+  /** 빈 값이면 설정의 기본 모델(없거나 고를 수 없는 값이면 null = 에이전트 설정의 「개발」 모델). */
   normalizeModel(model: string | null | undefined): string | null {
     const m = (model ?? '').trim().toLowerCase();
     if (m === '') {
-      return this.#d.config.model;
+      // 설정 값도 고를 수 있는 모델로만(대문자·오타가 화면의 선택지와 어긋나거나 엔진에서 대체 실행되지 않게)
+      const configured = (this.#d.config.model ?? '').trim().toLowerCase();
+      return MODELS.includes(configured) ? configured : null;
     }
     if (!MODELS.includes(m)) {
       throw new InputError(`모델은 [${MODELS.join(', ')}] 중 하나여야 합니다: ${model}`);
@@ -424,7 +450,7 @@ export class MaintainService {
     if (this.#repo === null) {
       return { enabled: false, reason: this.#reason };
     }
-    const { store, config, models, usage } = this.#d;
+    const { store, models, usage } = this.#d;
     const rid = this.#runningId;
     const rt = rid === null ? null : store.find(rid);
     const limited = usage.isLimited();
@@ -434,7 +460,7 @@ export class MaintainService {
       runningThread: rt === null ? null : rt.threadId,
       threads: store.threads(Math.max(1, Math.min(limit, 100))).map((r) => ({ ...r, updatedAt: r.updatedAt.toISOString() })),
       models: MODELS,
-      defaultModel: config.model ?? models().devModel,
+      defaultModel: this.normalizeModel(null) ?? models().devModel,
       repo: this.#repo,
       limited,
       limitUntil: limited ? usage.limitUntilText() : null,
@@ -523,7 +549,8 @@ export class MaintainService {
       if (s.branch.trim() === '' || s.branch.startsWith('HEAD')) {
         return { ok: false, result: '브랜치에 있지 않습니다(detached HEAD). 터미널에서 확인하세요.' };
       }
-      if (s.upstream !== null && s.ahead === 0) {
+      // upstream 이 원격에서 지워졌으면(`[gone]`) ahead 가 0 이어도 올릴 것이 있다 — -u 로 다시 만든다
+      if (s.upstream !== null && !s.gone && s.ahead === 0) {
         return { ok: false, result: '올릴 커밋이 없습니다.' };
       }
       const p = await this.#git(this.#repo, PUSH_TIMEOUT_MS, ['push', '-u', 'origin', s.branch]);

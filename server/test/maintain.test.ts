@@ -12,7 +12,7 @@ import { maintainRoutes } from '../src/http/maintain-routes.ts';
 import { IssueEventBus } from '../src/issue/event-bus.ts';
 import { ABORTED, DONE, FAILED, NEW, RUNNING, eventId, isSourceRepo, parseStatus } from '../src/maintain/maintain.ts';
 import { systemPrompt } from '../src/maintain/prompts.ts';
-import { MaintainService, locateRepo, runGit } from '../src/maintain/service.ts';
+import { type GitFn, MaintainService, locateRepo, runCommand, runGit } from '../src/maintain/service.ts';
 import { MaintainStore } from '../src/maintain/store.ts';
 import { Notifications } from '../src/notify/notifications.ts';
 import { cleanEnv } from '../src/platform/child-env.ts';
@@ -85,7 +85,7 @@ interface Harness {
   log(turnId: number): string[];
 }
 
-function harness(env: Record<string, string> = {}, repoDir?: string): Harness {
+function harness(env: Record<string, string> = {}, repoDir?: string, gitFn?: GitFn): Harness {
   const base = tmp();
   const repo = repoDir ?? sourceRepo(base);
   database = openMemoryDatabase();
@@ -110,6 +110,7 @@ function harness(env: Record<string, string> = {}, repoDir?: string): Harness {
     usage: { isLimited: () => usage.limited, limitUntilText: () => '14:20' },
     newId: () => `sid-${++ids}`,
     now,
+    ...(gitFn === undefined ? {} : { git: gitFn }),
   });
   return {
     service,
@@ -130,12 +131,15 @@ describe('플랫폼 관리: 순수 함수', () => {
       upstream: 'origin/main',
       ahead: 2,
       behind: 1,
+      gone: false,
       files: ['src/A.java', 'docs/new file.md', 'b.txt'],
     });
   });
 
   test('깨끗한 브랜치, upstream 없는 브랜치, 앞선 것만', () => {
-    expect(parseStatus('## main...origin/main\n')).toEqual({ branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0, files: [] });
+    expect(parseStatus('## main...origin/main\n')).toEqual({ branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0, gone: false, files: [] });
+    // 병합 뒤 원격 브랜치를 지웠다: upstream 은 남고 ahead 는 0 으로 나온다
+    expect(parseStatus('## feat/1...origin/feat/1 [gone]\n')).toMatchObject({ branch: 'feat/1', upstream: 'origin/feat/1', ahead: 0, gone: true });
     expect(parseStatus('## feature/1234\n')).toMatchObject({ branch: 'feature/1234', upstream: null });
     expect(parseStatus('## fix/7...origin/fix/7 [ahead 3]')).toMatchObject({ branch: 'fix/7', upstream: 'origin/fix/7', ahead: 3, behind: 0 });
     expect(parseStatus('## No commits yet on main\n')).toMatchObject({ branch: 'main' });
@@ -231,6 +235,14 @@ describe('플랫폼 관리: 접수·실행', () => {
     await run.started;
     run.finish(result('끝'));
     await h.service.idle();
+  });
+
+  test('설정의 기본 모델도 고를 수 있는 모델로만(대문자는 소문자로, 모르는 값은 개발 모델)', () => {
+    expect(harness({ MAINTAIN_MODEL: 'Opus' }).service.normalizeModel(null)).toBe('opus');
+    database?.close();
+    const h = harness({ MAINTAIN_MODEL: 'gpt-4' });
+    expect(h.service.normalizeModel(' ')).toBeNull();
+    expect(h.service.overview(5).defaultModel).toBe('sonnet');
   });
 
   test('꺼져 있거나 저장소가 아니면 받지 않고 이유를 알린다', () => {
@@ -364,6 +376,49 @@ describe('플랫폼 관리: 현황·저장소 상태·푸시', () => {
     git(h.repo, 'checkout', '-q', '--detach');
     expect(await h.service.push()).toEqual({ ok: false, result: '브랜치에 있지 않습니다(detached HEAD). 터미널에서 확인하세요.' });
   });
+
+  test('원격 브랜치를 지웠으면([gone]) 올릴 커밋이 있으니 다시 올린다', async () => {
+    const h = harness();
+    git(h.repo, 'checkout', '-q', '-b', 'feat/1');
+    writeFileSync(join(h.repo, 'f.txt'), '1');
+    git(h.repo, 'add', '.');
+    git(h.repo, 'commit', '-q', '-m', 'f1');
+    expect((await h.service.push()).ok).toBe(true);
+    // PR 을 병합하고 원격 브랜치를 지웠다(delete_branch_on_merge) → fetch --prune
+    git(h.repo, 'push', '-q', 'origin', '--delete', 'feat/1');
+    git(h.repo, 'fetch', '-q', '--prune');
+    writeFileSync(join(h.repo, 'f.txt'), '2');
+    git(h.repo, 'commit', '-q', '-am', 'f2');
+    expect(await h.service.status()).toMatchObject({ branch: 'feat/1', upstream: 'origin/feat/1', ahead: 0 });
+    expect(await h.service.push()).toEqual({ ok: true, result: 'feat/1 브랜치를 origin 에 올렸습니다.' });
+    expect(git(join(root, 'origin.git'), 'log', '-1', '--format=%s', 'feat/1').trim()).toBe('f2');
+  });
+
+  test('올리는 동안에는 새 요청을 받지 않는다', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const slowGit: GitFn = async (repo, timeoutMs, args) => {
+      if (args[0] === 'push') {
+        await gate;
+      }
+      return runGit(repo, timeoutMs, args);
+    };
+    const h = harness({}, undefined, slowGit);
+    const pushing = h.service.push();
+    await Bun.sleep(200); // 상태 조회를 지나 push 에서 기다린다
+    expect(() => h.service.submit('작업', null, null)).toThrow('저장소를 올리는 중입니다. 끝난 뒤 보내 주세요.');
+    expect(await h.service.push()).toEqual({ ok: false, result: '올리는 중입니다.' });
+    release();
+    expect((await pushing).ok).toBe(true);
+  });
+
+  test('명령이 상한을 넘기면 자손까지 죽이고, 자손이 출력을 붙잡고 있어도 기다리지 않고 끝낸다', async () => {
+    // 자손(손자)이 부모의 출력 파이프를 물려받아 붙잡는다 — git 이 띄운 ssh 가 그런다
+    const script = "Bun.spawn([process.execPath, '-e', 'setTimeout(() => {}, 20000)'], { stdout: 'inherit', stderr: 'inherit' }); setTimeout(() => {}, 20000);";
+    const started = Date.now();
+    await expect(runCommand([process.execPath, '--no-env-file', '-e', script], tmp(), cleanEnv(), 500, '시험 명령')).rejects.toThrow('시험 명령 타임아웃(0초)');
+    expect(Date.now() - started).toBeLessThan(10_000);
+  }, 20_000);
 
   test('git 의 실패는 종료 코드와 오류 글로 돌려준다', async () => {
     const r = await runGit(tmp(), 20_000, ['status']);
