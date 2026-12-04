@@ -556,10 +556,14 @@ describe('결과와 사용량 기록', () => {
     expect(e.agent.health()).toMatchObject({ status: 'down', summary: '최근 호출 실패: AgentError: (오류) error_max_turns Reached maximum number of turns (80)' });
   });
 
-  test('끝난 뒤 남은 자손을 정리한다', async () => {
-    const e = engine(ok());
+  test('끝난 뒤 남은 자손을 정리한다(세션을 띄운 시각을 함께 넘긴다)', async () => {
+    const startedAt: number[] = [];
+    const before = Date.now();
+    const e = engine(ok(), { killOrphansOf: async (_pid, at) => void startedAt.push(at) });
     await e.agent.run(request());
-    expect(e.orphansOf).toEqual([e.children[0]!.pid!]);
+    expect(startedAt).toHaveLength(1);
+    expect(startedAt[0]).toBeGreaterThanOrEqual(before);
+    expect(startedAt[0]).toBeLessThanOrEqual(Date.now());
     expect(e.killed).toEqual([]);
   });
 });

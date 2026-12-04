@@ -102,7 +102,7 @@ export interface ClaudeAgentDeps {
   readonly executable?: () => string;
   readonly timing?: Partial<Timing>;
   readonly killTree?: (pid: number) => Promise<void>;
-  readonly killOrphansOf?: (pid: number) => Promise<void>;
+  readonly killOrphansOf?: (pid: number, startedAt: number) => Promise<unknown>;
 }
 
 /** 실행 한 건(대체 실행까지 포함)의 상태. */
@@ -116,6 +116,8 @@ interface ActiveRun {
 interface ChildState {
   pid: number | undefined;
   spawned: boolean;
+  /** 띄운 시각(실제 시계 — OS 가 적는 프로세스 생성 시각과 견준다). */
+  spawnedAt: number;
   stderr: string;
   exited: boolean;
   exitCode: number | null;
@@ -270,7 +272,7 @@ export class ClaudeSdkAgent implements CodingAgent {
     const started = this.#now();
     const stream = new RunStream(request.cwd, request.listener ?? null, this.#now, (info) => this.#deps.usage.notePlan(info));
     const controller = new AbortController();
-    const child: ChildState = { pid: undefined, spawned: false, stderr: '', exited: false, exitCode: null, signal: null, onExit: null };
+    const child: ChildState = { pid: undefined, spawned: false, spawnedAt: 0, stderr: '', exited: false, exitCode: null, signal: null, onExit: null };
 
     const options: Options = {
       cwd: request.cwd,
@@ -278,7 +280,7 @@ export class ClaudeSdkAgent implements CodingAgent {
       // 비밀 변수를 지운 환경에 앱이 일부러 주는 값만 얹는다. `env` 를 주지 않으면 SDK 가 process.env 를 통째로 넘긴다
       env: sessionEnv(cleanEnv(this.#deps.osEnv ?? process.env), { mcpEnv: mcp?.env, port: this.#deps.port, teams, timeoutMs }),
       abortController: controller,
-      spawnClaudeCodeProcess: (spawnOptions) => this.#track(child, this.#spawn(spawnOptions)),
+      spawnClaudeCodeProcess: (spawnOptions) => this.#track(child, Date.now(), this.#spawn(spawnOptions)),
       // 사용자·프로젝트의 MCP 설정과 claude.ai 커넥터를 싣지 않는다(주는 서버만)
       strictMcpConfig: true,
       // 네이티브 스킬·슬래시 명령을 끈다(스킬은 플랫폼 스킬로 싣는다)
@@ -324,6 +326,9 @@ export class ClaudeSdkAgent implements CodingAgent {
       if (child.pid !== undefined && !child.exited) {
         // 세션이 띄운 명령까지 죽인다(목록은 세션을 죽이기 전에 뜬다)
         await (this.#deps.killTree ?? killTree)(child.pid);
+      }
+      if (finished) {
+        return; // 목록을 뜨는 사이에 실행이 끝났다 — 정리는 끝낸 쪽이 했다
       }
       controller.abort();
       timers.push(setTimeout(() => abandoned.resolve(), this.#timing.stopGraceMs));
@@ -382,7 +387,7 @@ export class ClaudeSdkAgent implements CodingAgent {
       }
       if (child.pid !== undefined) {
         // 끝난 뒤에도 남은 자손(빌드·node)이 작업 폴더의 파일을 잡지 않게
-        await (child.exited ? (this.#deps.killOrphansOf ?? killOrphansOf)(child.pid) : (this.#deps.killTree ?? killTree)(child.pid));
+        await (child.exited ? (this.#deps.killOrphansOf ?? killOrphansOf)(child.pid, child.spawnedAt) : (this.#deps.killTree ?? killTree)(child.pid));
       }
     }
 
@@ -475,8 +480,9 @@ export class ClaudeSdkAgent implements CodingAgent {
     };
   }
 
-  #track(state: ChildState, child: ReturnType<SpawnFn>): SpawnedProcess {
+  #track(state: ChildState, spawnedAt: number, child: ReturnType<SpawnFn>): SpawnedProcess {
     state.spawned = true;
+    state.spawnedAt = spawnedAt;
     state.pid = child.pid;
     child.stderr?.on('data', (chunk: unknown) => {
       const text = `${state.stderr}${String(chunk)}`;
