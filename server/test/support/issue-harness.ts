@@ -161,6 +161,23 @@ export class FakeGitHub {
     this.comments.push({ repo, number, body });
   }
 
+  /** `owner/repo` → 브랜치 이름들(최근 갱신 순). 넣지 않은 저장소는 기본 브랜치 하나. */
+  readonly branchNames = new Map<string, string[]>();
+
+  async branches(repo: string, search: string | null | undefined): Promise<string[]> {
+    this.#enter('branches', `${repo} ${search ?? ''}`.trim());
+    const p = await this.project(repo);
+    const names = this.branchNames.get(p.path) ?? [p.defaultBranch];
+    const q = (search ?? '').trim().toLowerCase();
+    return q === '' ? [...names] : names.filter((n) => n.toLowerCase().includes(q));
+  }
+
+  async branchExists(repo: string, branch: string | null | undefined): Promise<boolean> {
+    this.#enter('branchExists', `${repo}@${branch}`);
+    const p = await this.project(repo);
+    return (this.branchNames.get(p.path) ?? [p.defaultBranch]).includes(branch ?? '');
+  }
+
   async createPullRequest(repo: string, head: string, base: string, title: string, description: string): Promise<string> {
     this.#enter('createPullRequest', `${repo} ${head}→${base}`);
     this.pulls.push({ repo, head, base, title, description });
@@ -214,11 +231,18 @@ export class FakeGit {
     return join(this.root, `${projectPath.replaceAll('/', '__')}__ref`, branch);
   }
 
-  async referenceChanges(_dir: string): Promise<string> {
-    return '';
+  /** 참고 작업트리 → 그 안에 생긴 변경(`git status` 글). 되돌리면 지워진다. */
+  readonly refChanges = new Map<string, string>();
+  readonly refResets: string[] = [];
+
+  async referenceChanges(dir: string): Promise<string> {
+    return this.refChanges.get(dir) ?? '';
   }
 
-  async resetReference(_dir: string): Promise<void> {}
+  async resetReference(dir: string): Promise<void> {
+    this.refResets.push(dir);
+    this.refChanges.delete(dir);
+  }
 
   async cleanup(projectPath: string, iid: number): Promise<void> {
     await this.#enter('cleanup', `${projectPath}#${iid}`);
