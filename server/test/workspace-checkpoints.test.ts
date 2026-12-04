@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -101,6 +102,25 @@ describe('되돌리기 지점', () => {
     // 되돌려 놓은 파일은 지금 시각을 단다(옛 시각이면 make 같은 도구가 다시 빌드하지 않는다)
     expect(Date.now() - statSync(join(root, 'a.md')).mtimeMs).toBeLessThan(60_000);
     expect(Date.now() - statSync(join(root, 'sub', 'b.txt')).mtimeMs).toBeLessThan(60_000);
+  });
+
+  // 권한으로 읽기를 막는다(관리자는 막히지 않고, Windows 는 이 방법이 듣지 않는다)
+  test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('읽지 못하는 파일은 사본에서 빼고, 나머지 사본은 버리지 않는다', async () => {
+    write(join(root, 'a.md'), '처음', 1_000_000);
+    write(join(root, 'locked.db'), '잠김', 1_000_000);
+    chmodSync(join(root, 'locked.db'), 0o000);
+    try {
+      const mirror = join(tmp, 'ckpt', '1', 'mirror');
+      expect(await ck.sync(1, root, await snapshot(root))).toBe(true);
+      expect(text(join(mirror, 'a.md'))).toBe('처음');
+      expect(existsSync(join(mirror, 'locked.db'))).toBe(false);
+      // 다음 맞춤도 지점을 만들고, 이미 맞춘 파일은 다시 복사하지 않는다(사본을 버리지 않았다)
+      const ino = statSync(join(mirror, 'a.md')).ino;
+      expect(await ck.sync(1, root, await snapshot(root))).toBe(true);
+      expect(statSync(join(mirror, 'a.md')).ino).toBe(ino);
+    } finally {
+      chmodSync(join(root, 'locked.db'), 0o644);
+    }
   });
 
   test('이후에 다시 바뀐 파일은 덮어쓰지 않고 건너뛴다', async () => {

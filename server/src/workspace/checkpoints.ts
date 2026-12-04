@@ -132,8 +132,19 @@ export class WorkspaceCheckpoints {
       for (const rel of removals) {
         await rm(join(mir, rel), { force: true });
       }
+      let unreadable = 0;
       for (const rel of copies) {
-        await copyKeepingTime(join(src, rel), join(mir, rel));
+        try {
+          await copyKeepingTime(join(src, rel), join(mir, rel));
+        } catch {
+          // 읽지 못하는 파일(다른 프로그램이 잠근 문서·쓰는 중인 DB 등)은 사본에서 빼고 넘어간다 — 큰 파일처럼 그 파일만
+          // 되돌리기 대상에서 빠진다. 사본 전체를 버리면 다음 요청마다 폴더 전체를 다시 복사하고 지점은 끝내 생기지 않는다
+          await rm(join(mir, rel), { recursive: true, force: true, maxRetries: 3 });
+          unreadable++;
+        }
+      }
+      if (unreadable > 0) {
+        log.warn(`작업 공간 #${workspaceId} 되돌리기 사본에 넣지 못한 파일 ${unreadable}개(읽을 수 없음) — 그 파일은 되돌리지 않는다`);
       }
       return true;
     } catch (e) {
