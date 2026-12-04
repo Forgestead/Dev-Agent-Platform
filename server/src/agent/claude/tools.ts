@@ -38,6 +38,33 @@ const ENV_READ_COMMANDS: readonly string[] = ['cat', 'head', 'tail', 'less', 'mo
 export const EDIT_TOOLS: readonly string[] = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 
 /**
+ * 「확인 후 실행」에서도 사용자에게 묻지 않는 도구: 세션 안에서만 돌고 파일·명령·네트워크에 닿지 않는 것
+ * (할 일 목록, 도구 찾기, 서브 에이전트 띄우기와 그 상태 — 서브 에이전트가 쓰는 도구는 따로 확인을 거친다).
+ * 여기 없는 도구는 모르는 도구까지 전부 묻는다. Claude Code 에 내부 도구가 새로 생겨 확인 창이 뜨면 여기에 더한다.
+ */
+export const ASK_INTERNAL_TOOLS: ReadonlySet<string> = new Set([
+  'Agent',
+  'Task',
+  'TaskCreate',
+  'TaskGet',
+  'TaskList',
+  'TaskOutput',
+  'TaskStop',
+  'TaskUpdate',
+  'TodoWrite',
+  'ToolSearch',
+  'ListAgents',
+  'McpTaskCheck',
+  'ReportFindings',
+  'SendMessage',
+  'Skill',
+  'EnterPlanMode',
+  'ExitPlanMode',
+  'BashOutput',
+  'KillShell',
+]);
+
+/**
  * 플랫폼 세션에서 쓸 일이 없는 도구(Claude Code 2.1.336 의 도구 목록 기준).
  * 세션이 끝난 뒤에도 남는 것(예약·원격 실행), 밖으로 내보내는 것(알림·게시·공유), 작업 디렉터리를 옮기는 것(worktree —
  * 변경분 비교가 그 폴더를 기준으로 한다), 답할 사람이 없는 질문 창이다. 「바로 실행」에서도 금지한다.

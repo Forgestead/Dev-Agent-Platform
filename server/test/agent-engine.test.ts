@@ -99,7 +99,7 @@ function engine(scripts: Script | Script[], extra: Partial<ClaudeAgentDeps> & { 
     port: 8777,
     executable: () => '/fake/claude',
     osEnv: { PATH: '/bin', GITHUB_TOKEN: 'secret', GRADLE_OPTS: '-Xmx1g' },
-    timing: { tickMs: 5, killGraceMs: 40, stopGraceMs: 60 },
+    timing: { tickMs: 5, killGraceMs: 40, stopGraceMs: 60, resultGraceMs: 40 },
     spawn: () => {
       const child = new FakeChild(nextPid === 0 ? undefined : ++nextPid);
       children.push(child);
@@ -405,14 +405,47 @@ describe('작업 공간 「확인 후 실행」', () => {
     expect(g.options.disallowedTools).toEqual(expect.arrayContaining(['Bash(curl:*)', 'Read(**/.env)']));
   });
 
-  test('훅: 읽기 도구 밖의 모든 호출을 확인으로 보낸다(읽기 전용 셸 명령 포함)', async () => {
+  test('훅: 읽기 도구 밖의 호출을 확인으로 보낸다(읽기 전용 셸 명령·모르는 도구 포함)', async () => {
     const g = await gate(async () => ({ allow: true }));
     for (const tool of ['Read', 'Grep', 'Glob', 'LS']) {
       expect(await g.hook(tool)).toEqual({});
     }
-    for (const tool of ['Bash', 'Write', 'Edit', 'WebFetch', 'mcp__db__query', 'Agent']) {
+    for (const tool of ['Bash', 'Monitor', 'Write', 'Edit', 'WebFetch', 'WebSearch', 'Workflow', 'mcp__db__query', 'NewToolNobodyKnows']) {
       expect(await g.hook(tool)).toMatchObject({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask' } });
     }
+  });
+
+  test('훅: 세션 안에서만 도는 도구(할 일 목록·도구 찾기·서브 에이전트)는 묻게 만들지 않는다', async () => {
+    const g = await gate(async () => ({ allow: true }));
+    for (const tool of ['TodoWrite', 'TaskUpdate', 'ToolSearch', 'Agent', 'Task', 'TaskStop']) {
+      expect(await g.hook(tool)).toEqual({});
+    }
+    // 그래도 Claude Code 가 권한을 물어 오면 사용자에게 묻는다(바로 허용하지 않는다)
+    expect(await g.can('TodoWrite', { todos: [] })).toEqual({ behavior: 'allow', updatedInput: { todos: [] } });
+    expect(asked.map((a) => a.tool)).toEqual(['TodoWrite']);
+  });
+
+  test('답을 기다리는 동안은 무응답 상한을 세지 않는다', async () => {
+    const answer = Promise.withResolvers<{ allow: boolean }>();
+    const e = engine(
+      async function* (call) {
+        const child = call.spawn();
+        yield init();
+        // 무응답 상한(30ms)보다 오래 걸리는 확인
+        const context = { signal: new AbortController().signal, toolUseID: 'toolu_1' };
+        const decision = await call.options.canUseTool!('Bash', { command: 'make' }, context as never);
+        yield text((decision as { behavior: string }).behavior);
+        yield result();
+        child.exit(0);
+      },
+      { config: { ...CONFIG, idleTimeoutMs: 30 } },
+    );
+    setTimeout(() => answer.resolve({ allow: true }), 120);
+    const r = await e.agent.run(
+      request({ stage: 'FIX', overrides: { source: 'workspace', access: { permission: { mode: 'ask', decide: () => answer.promise } } } }),
+    );
+    expect(r.error).toBe(false);
+    expect(e.killed).toEqual([]);
   });
 
   test('콜백: 읽기 도구는 바로 허용, 나머지는 사용자에게 묻고 입력을 그대로 돌려준다', async () => {
@@ -700,6 +733,34 @@ describe('실행 시간·무응답 상한', () => {
       { config: { ...CONFIG, idleTimeoutMs: 0 } },
     );
     expect((await e.agent.run(request())).error).toBe(false);
+  });
+
+  test('결과를 받은 뒤에는 상한을 세지 않는다: 늦게 끝나는 프로세스 때문에 끝난 작업을 버리지 않는다', async () => {
+    const e = engine(async function* (call) {
+      const child = call.spawn();
+      yield init();
+      yield result();
+      // 종료 훅이나 남은 백그라운드 작업으로 프로세스가 상한을 넘겨 끝난다
+      await wait(60);
+      child.exit(0);
+    }, { timing: { tickMs: 5, killGraceMs: 40, stopGraceMs: 60, resultGraceMs: 5_000 } });
+    const r = await e.agent.run(request({ overrides: { timeoutMs: 15 } }));
+    expect(r).toMatchObject({ error: false, text: '끝났습니다.' });
+    expect(e.rows()).toHaveLength(1);
+    expect(e.killed).toEqual([]);
+  });
+
+  test('결과를 받았는데 프로세스가 끝나지 않으면 정리하고 결과를 돌려준다', async () => {
+    const e = engine(async function* (call) {
+      call.spawn();
+      yield init();
+      yield result();
+      await call.untilAborted();
+    });
+    const r = await e.agent.run(request());
+    expect(r).toMatchObject({ error: false, text: '끝났습니다.' });
+    expect(e.killed).toEqual([e.children[0]!.pid!]);
+    expect(e.agent.health().status).toBe('ok');
   });
 
   test('죽여도 스트림이 끝나지 않으면 기다리지 않고 끝낸다', async () => {

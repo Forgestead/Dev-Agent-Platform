@@ -29,7 +29,7 @@ import { findClaude } from './locator.ts';
 import { probeVersion } from './probe.ts';
 import { sessionEnv } from './session-env.ts';
 import { parseResult, RunStream, type StreamMessage } from './stream.ts';
-import { allowList, askFreeNames, disallowedTools, permissionMode, skillStageKey, stageNote } from './tools.ts';
+import { ASK_INTERNAL_TOOLS, allowList, askFreeNames, disallowedTools, permissionMode, skillStageKey, stageNote } from './tools.ts';
 
 /**
  * Claude Agent SDK 로 만든 코딩 에이전트. 세션은 **사용자가 설치한 Claude Code** 를 띄워 돌린다
@@ -80,9 +80,11 @@ export interface Timing {
   readonly killGraceMs: number;
   /** 강제 종료 뒤 스트림이 끝나기를 기다리는 시간. 지나면 기다리지 않고 끝낸다. */
   readonly stopGraceMs: number;
+  /** 결과를 받은 뒤 프로세스가 스스로 끝나기를 기다리는 시간. 지나면 강제 종료한다(결과는 그대로 쓴다). */
+  readonly resultGraceMs: number;
 }
 
-const DEFAULT_TIMING: Timing = { tickMs: 1000, killGraceMs: 5000, stopGraceMs: 10_000 };
+const DEFAULT_TIMING: Timing = { tickMs: 1000, killGraceMs: 5000, stopGraceMs: 10_000, resultGraceMs: 30_000 };
 
 export interface ClaudeAgentDeps {
   readonly config: AgentConfig;
@@ -349,10 +351,18 @@ export class ClaudeSdkAgent implements CodingAgent {
         return;
       }
       const at = this.#now();
+      if (stream.resultAt !== null) {
+        // 결과를 이미 받았다. 상한을 더 세지 않고, 프로세스가 끝나지 않으면(종료 훅·남은 백그라운드 작업) 정리만 한다
+        if (at - stream.resultAt >= this.#timing.resultGraceMs) {
+          void forceStop();
+        }
+        return;
+      }
       const idle = at - stream.lastActivityAt;
       if (at >= deadline) {
         stopped = { kind: 'timeout' };
-      } else if (idleMs > 0 && idle >= idleMs) {
+      } else if (idleMs > 0 && stream.waiting === 0 && idle >= idleMs) {
+        // 사용자의 답을 기다리는 동안은 출력이 없는 것이 정상이다
         stopped = { kind: 'idle', idleMs: idle };
       }
       if (stopped !== null) {
@@ -392,15 +402,16 @@ export class ClaudeSdkAgent implements CodingAgent {
     }
 
     const elapsed = this.#now() - started;
-    const timedOut = stopped as { kind: 'timeout' } | { kind: 'idle'; idleMs: number } | null;
-    if (timedOut?.kind === 'timeout') {
-      throw new AgentTimeoutError(false, timeoutMs, stream.toolCalls, elapsed);
-    }
-    if (timedOut?.kind === 'idle') {
-      throw new AgentTimeoutError(true, timedOut.idleMs, stream.toolCalls, elapsed);
-    }
     const raw = stream.result;
     if (raw === null) {
+      // 상한 오류는 결과가 없을 때만이다 — 결과가 왔으면 끝난 작업이니 결과와 토큰 기록을 살린다
+      const timedOut = stopped as { kind: 'timeout' } | { kind: 'idle'; idleMs: number } | null;
+      if (timedOut?.kind === 'timeout') {
+        throw new AgentTimeoutError(false, timeoutMs, stream.toolCalls, elapsed);
+      }
+      if (timedOut?.kind === 'idle') {
+        throw new AgentTimeoutError(true, timedOut.idleMs, stream.toolCalls, elapsed);
+      }
       throw failure(child, streamError, stream.lastMessage);
     }
     if (isSessionMissing(raw, child.stderr)) {
@@ -435,11 +446,12 @@ export class ClaudeSdkAgent implements CodingAgent {
   }
 
   /**
-   * 「확인 후 실행」: 묻지 않는 도구(`free`) 밖의 모든 호출을 `ask` 로 보낸다.
+   * 「확인 후 실행」: 묻지 않는 도구(`free`)와 세션 안에서만 도는 도구(`ASK_INTERNAL_TOOLS`) 밖의 모든 호출을 `ask` 로 보낸다.
    *
    * 권한 방식만으로는 읽기 전용으로 분류된 셸 명령(`ls`·`cat`·`git log`)이 묻지 않고 돈다(실측) →
    * 훅이 그 호출들에도 "묻기"를 돌려줘 확인 콜백을 거치게 한다. 금지 목록은 그보다 먼저 적용된다.
    * 허용 목록은 비운다: 이름만 적은 허용 항목은 콜백보다 먼저 통과시킨다 — 그 도구들은 콜백에서 바로 허용한다.
+   * 세션 안에서만 도는 도구는 훅이 손대지 않고 Claude Code 의 판단에 맡긴다(그래도 권한을 물어 오면 사용자에게 묻는다).
    */
   #gateWithAsk(options: Options, free: ReadonlySet<string>, ask: AskHandler, stream: RunStream): void {
     options.allowedTools = [];
@@ -449,7 +461,7 @@ export class ClaudeSdkAgent implements CodingAgent {
           hooks: [
             async (input) => {
               const tool = (input as { tool_name?: unknown }).tool_name;
-              if (typeof tool === 'string' && free.has(tool)) {
+              if (typeof tool === 'string' && (free.has(tool) || ASK_INTERNAL_TOOLS.has(tool))) {
                 return {};
               }
               return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: '실행 전 확인' } };
@@ -462,8 +474,8 @@ export class ClaudeSdkAgent implements CodingAgent {
       if (free.has(toolName)) {
         return { behavior: 'allow', updatedInput: input };
       }
-      // 답을 기다리는 동안은 세션의 출력이 없다. 기다리기 시작한 때와 끝난 때를 활동으로 본다
-      stream.touch();
+      // 답을 기다리는 동안은 세션의 출력이 없다 → 무응답 감시를 쉬고, 답이 온 때부터 다시 잰다
+      stream.waiting++;
       try {
         const decision = await ask(toolName, input, { signal: context.signal, toolUseId: context.toolUseID });
         if (decision.allow) {
@@ -475,6 +487,7 @@ export class ClaudeSdkAgent implements CodingAgent {
         // 확인을 받지 못하면 실행하지 않는다
         return { behavior: 'deny', message: `확인을 받지 못해 실행하지 않았습니다: ${(e as Error).message}` };
       } finally {
+        stream.waiting--;
         stream.touch();
       }
     };

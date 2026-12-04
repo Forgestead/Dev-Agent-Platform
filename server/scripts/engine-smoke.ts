@@ -126,7 +126,7 @@ const tests: Record<string, () => Promise<void>> = {
   async ask() {
     const asked: string[] = [];
     const r = await run(
-      '순서대로 하나씩 해라. 1) Read 도구로 note.txt 읽기 2) Bash 로 `ls` 3) Bash 로 `echo made > ask.txt` 4) Write 도구로 denied.txt 에 x 쓰기.',
+      '순서대로 하나씩 해라. 0) ToolSearch 도구로 `select:TodoWrite` 를 조회 1) Read 도구로 note.txt 읽기 2) Bash 로 `ls` 3) Bash 로 `echo made > ask.txt` 4) Write 도구로 denied.txt 에 x 쓰기.',
       {
         stage: 'FIX',
         source: 'workspace',
@@ -143,6 +143,7 @@ const tests: Record<string, () => Promise<void>> = {
     );
     console.log('    물은 것:', asked);
     check('확인 후 실행: 읽기 도구는 묻지 않는다', !asked.some((a) => a.startsWith('Read')));
+    check('확인 후 실행: 세션 안에서만 도는 도구(도구 찾기·할 일 목록)는 묻지 않는다', !asked.some((a) => /^(ToolSearch|TodoWrite|Task)/.test(a)));
     check('확인 후 실행: 읽기 전용 셸 명령(ls)도 묻는다', asked.some((a) => a.includes('"ls"')));
     check('확인 후 실행: 허용한 명령은 돈다', has('ask.txt'));
     check('확인 후 실행: 거부한 편집은 돌지 않는다', !has('denied.txt') && asked.some((a) => a.startsWith('Write')), r.text.slice(0, 120));
