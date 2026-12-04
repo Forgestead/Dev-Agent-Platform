@@ -53,7 +53,7 @@ export function legacyHints(keys: LegacyKeys): string[] {
   }
   if (keys.db.length > 0) {
     out.push(
-      `.env 의 옛 키(${keys.db.join(', ')})는 더 읽히지 않습니다. 데이터는 홈 폴더의 dev-agent.db 파일에 있습니다.`,
+      `.env 의 옛 키(${keys.db.join(', ')})는 더 읽히지 않습니다. 데이터는 홈 폴더의 dev-agent.db 파일에 있습니다 — 옛 판의 DB 를 옮기려면 앱을 끄고 dev-agent --import <옛 홈 폴더> 를 실행하세요.`,
     );
   }
   return out;

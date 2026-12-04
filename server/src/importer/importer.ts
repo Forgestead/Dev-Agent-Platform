@@ -28,7 +28,12 @@ export interface ImportOptions {
   readonly batchSize?: number;
   /** 테이블 하나를 마칠 때마다(진행 표시) */
   readonly onTable?: (table: string, rows: number) => void;
+  /** 옮긴 뒤 `bot_setting.imported_from` 에 남길 글(어디서·언제). 설치 점검이 옛 데이터를 옮겼는지 이것으로 본다. */
+  readonly marker?: string;
 }
+
+/** 옛 판에서 데이터를 옮겼다는 표시(`bot_setting` 키). 값은 원본 설명과 시각. */
+export const IMPORTED_KEY = 'imported_from';
 
 export interface TableResult {
   readonly table: string;
@@ -111,6 +116,12 @@ export async function importInto(database: Pick<AppDatabase, 'sqlite'>, source: 
       const rows = await copyTable(database, source, plan, batch, (label) => changes.set(label, (changes.get(label) ?? 0) + 1));
       results.push({ table: plan.table.name, present: plan.present, rows });
       options.onTable?.(plan.table.name, rows);
+    }
+    if (options.marker !== undefined) {
+      sqlite.run(
+        'INSERT INTO bot_setting (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+        [IMPORTED_KEY, options.marker, Date.now()],
+      );
     }
     sqlite.run('COMMIT');
   } catch (e) {

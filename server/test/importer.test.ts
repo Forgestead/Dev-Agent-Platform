@@ -217,6 +217,14 @@ describe('데이터 이전 — 옮기기', () => {
     expect(() => d.sqlite.close(true)).not.toThrow();
   });
 
+  test('옮긴 표시(imported_from)를 남긴다 — 설치 점검이 본다', async () => {
+    const d = memory();
+    await importInto(d, new FakeSource(javaSource()), { marker: '옛 내장 PostgreSQL(/old) · 2026-12-05T00:00:00.000Z' });
+    const rows = d.db.select().from(schema.botSetting).all();
+    expect(rows.find((r) => r.key === 'imported_from')?.value).toBe('옛 내장 PostgreSQL(/old) · 2026-12-05T00:00:00.000Z');
+    expect(rows.find((r) => r.key === 'projects')?.value).toBe('acme/shop,acme/api');
+  });
+
   test('옛 값: 활동 로그 GITLAB → REMOTE, 작업 공간 권한 read/edit/full → ask/bypass', async () => {
     const d = memory();
     const report = await importInto(d, new FakeSource(javaSource()));

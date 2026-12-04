@@ -77,6 +77,7 @@ export async function runImport(argv: readonly string[], home: string, out: (lin
           return await importInto(database, src, {
             replace: options.replace,
             backupFile: join(home, IMPORT_BACKUP_FILE),
+            marker: `${source.label} · ${new Date().toISOString()}`,
             onTable: (table, rows) => out(`  ${table.padEnd(16)} ${rows}건`),
           });
         },
