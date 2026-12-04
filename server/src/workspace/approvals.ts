@@ -86,8 +86,9 @@ export class WorkspaceApprovals {
         resolve(d);
       };
       this.#waiting.set(id, { pending: { id, turnId, tool, summary, detail, createdAt: this.#now() }, answer });
+      // unref 하지 않는다: 답·차례 종료·중단 때 지우므로 프로세스를 오래 붙잡지 않고, Windows 의 Bun 은 unref 한 타이머만 남은
+      // 기다림을 풀지 않았다(CI 실측: 시간 초과 시험이 30분 넘게 멈춤)
       timer = setTimeout(() => answer({ allow: false, message: '사용자가 답하지 않아 실행하지 않았습니다.' }), timeoutMs);
-      timer.unref?.();
       signal?.addEventListener('abort', onAbort, { once: true });
     });
   }
