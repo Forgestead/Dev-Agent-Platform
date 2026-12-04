@@ -1,4 +1,4 @@
-import { Database } from 'bun:sqlite';
+import { Database, type Statement } from 'bun:sqlite';
 import { drizzle, type BunSQLiteDatabase } from 'drizzle-orm/bun-sqlite';
 import { join } from 'node:path';
 
@@ -48,12 +48,16 @@ export function open(file: string, migrations: readonly Migration[], backupFile?
     if (migrated.backup !== null) {
       log.info(`DB 를 올리기 전 사본: ${migrated.backup}`);
     }
+    const statements = new StatementCache(sqlite);
     return {
-      db: drizzle({ client: cachingClient(sqlite), schema }),
+      db: drizzle({ client: cachingClient(sqlite, statements), schema }),
       sqlite,
       file,
       migrated,
-      close: () => closeCleanly(sqlite),
+      close: () => {
+        statements.finalizeAll();
+        closeCleanly(sqlite);
+      },
     };
   } catch (e) {
     sqlite.close();
@@ -61,16 +65,61 @@ export function open(file: string, migrations: readonly Migration[], backupFile?
   }
 }
 
+/** 기억해 둘 문장 수. 질의 모양(SQL 글)이 이보다 많아지면 가장 오래 쓰지 않은 문장을 정리한다. */
+export const STATEMENT_CACHE_SIZE = 500;
+
 /**
- * Drizzle 에 넘길 연결. Drizzle 은 질의마다 `prepare` 로 문장을 새로 만들고 정리하지 않는다 → 그 문장이 남아 있는 동안
+ * Drizzle 이 쓰는 문장 캐시. Drizzle 은 질의마다 `prepare` 로 문장을 새로 만들고 정리하지 않는다 → 그 문장이 남아 있는 동안
  * `close()` 를 해도 연결이 실제로는 닫히지 않고, Windows 에서는 DB 파일이 잠긴 채 남는다(실측: 닫은 뒤 폴더를 못 지움).
- * `prepare` 를 Bun 의 `query`(같은 SQL 이면 문장을 다시 쓰고, 닫을 때 모두 정리한다)로 돌려 준다.
+ * 같은 SQL 이면 문장을 다시 쓰고, 닫을 때 모두 정리한다.
+ *
+ * Bun 의 `query()` 도 같은 일을 하지만 **20개까지만 기억하고, 그 뒤로는 기억하지도 정리하지도 않는 문장을 돌려준다**
+ * (`Database.MAX_QUERY_CACHE_SIZE`, 실측: 서로 다른 질의 30개 뒤 `close(true)` 가 "database is locked"). 앱의 질의 모양은
+ * 그보다 훨씬 많으니(`inArray` 는 값 개수마다 SQL 이 다르다) 여기서 따로 기억한다.
+ *
+ * 밀려난 문장은 바로 정리한다 — Drizzle 은 문장을 받은 자리에서 실행하고 들고 있지 않으므로 안전하다.
+ * 그래서 Drizzle 의 `.prepare()`(문장을 들고 있다가 나중에 실행)는 쓰지 않는다.
  */
-function cachingClient(sqlite: Database): Database {
+class StatementCache {
+  readonly #sqlite: Database;
+  /** 넣은 순서 = 쓴 순서(쓸 때마다 뒤로 옮긴다). 맨 앞이 가장 오래 쓰지 않은 것. */
+  readonly #statements = new Map<string, Statement>();
+
+  constructor(sqlite: Database) {
+    this.#sqlite = sqlite;
+  }
+
+  get(sql: string): Statement {
+    const found = this.#statements.get(sql);
+    if (found !== undefined) {
+      this.#statements.delete(sql);
+      this.#statements.set(sql, found);
+      return found;
+    }
+    const stmt = this.#sqlite.prepare(sql);
+    this.#statements.set(sql, stmt);
+    if (this.#statements.size > STATEMENT_CACHE_SIZE) {
+      const [oldest, old] = this.#statements.entries().next().value!;
+      this.#statements.delete(oldest);
+      old.finalize();
+    }
+    return stmt;
+  }
+
+  finalizeAll(): void {
+    for (const stmt of this.#statements.values()) {
+      stmt.finalize();
+    }
+    this.#statements.clear();
+  }
+}
+
+/** Drizzle 에 넘길 연결: `prepare` 만 {@link StatementCache} 로 돌린다. */
+function cachingClient(sqlite: Database, statements: StatementCache): Database {
   return new Proxy(sqlite, {
     get(target, prop) {
       if (prop === 'prepare') {
-        return (sql: string) => target.query(sql);
+        return (sql: string) => statements.get(sql);
       }
       const value: unknown = Reflect.get(target, prop, target);
       return typeof value === 'function' ? value.bind(target) : value;

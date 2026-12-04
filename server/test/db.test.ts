@@ -1,21 +1,35 @@
 import { Database } from 'bun:sqlite';
-import { afterAll, describe, expect, test } from 'bun:test';
-import { eq, is } from 'drizzle-orm';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
+import { eq, inArray, is } from 'drizzle-orm';
 import { getTableConfig, SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { type DrizzleSQLiteSnapshotJSON, generateSQLiteDrizzleJson, generateSQLiteMigration } from 'drizzle-kit/api';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-import { DB_BACKUP_FILE, DB_FILE, open, openDatabase, openMemoryDatabase } from '../src/db/database.ts';
+import { DB_BACKUP_FILE, DB_FILE, open, openDatabase, openMemoryDatabase, STATEMENT_CACHE_SIZE } from '../src/db/database.ts';
 import { migrate, type Migration } from '../src/db/migrate.ts';
 import { MIGRATIONS } from '../src/db/migrations/index.ts';
 import * as schema from '../src/db/schema.ts';
+import { log } from '../src/log.ts';
 
 const { issueEvent, issueSession, notification, researchJob, routine, workspace } = schema;
 
 const root = mkdtempSync(join(tmpdir(), 'dev-agent-db-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+/**
+ * 원본 연결로 한 번만 돌릴 질의. Bun 의 `query()` 는 문장을 20개까지만 기억해 그 뒤 문장은 정리되지 않는다 —
+ * 표마다 PRAGMA 를 돌리면 그 수를 넘으니 문장을 바로 정리한다.
+ */
+function pragma<T>(sqlite: Database, sql: string): T[] {
+  const stmt = sqlite.prepare<T, []>(sql);
+  try {
+    return stmt.all();
+  } finally {
+    stmt.finalize();
+  }
+}
 
 function home(name: string): string {
   return mkdtempSync(join(root, `${name}-`));
@@ -148,8 +162,37 @@ describe('닫기', () => {
       tx.insert(notification).values({ kind: 'system', level: 'info', title: 'c' }).run();
     });
     expect(d.db.select().from(notification).all().map((n) => n.title)).toEqual(['b', 'c']);
-    // 엄격하게 닫기: 정리되지 않은 문장이 있으면 여기서 예외가 난다
-    expect(() => d.sqlite.close(true)).not.toThrow();
+    // 닫기는 엄격하게 닫아 보고(close(true)), 정리되지 않은 문장이 있으면 경고를 찍는다
+    const warn = spyOn(log, 'warn');
+    try {
+      d.close();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+    rmSync(h, { recursive: true, force: true });
+    expect(existsSync(h)).toBe(false);
+  });
+
+  /** Bun 의 `query()` 캐시는 20개뿐이라 그 뒤 문장은 정리되지 않았다(실측) — 질의 모양이 많아도 남는 문장이 없어야 한다. */
+  test('질의 모양이 많아도(캐시 상한을 넘겨도) 남는 문장 없이 닫힌다', () => {
+    const h = home('close-many');
+    const d = openDatabase(h);
+    d.db.insert(notification).values({ kind: 'system', level: 'info', title: 'a' }).run();
+    // inArray 는 값 개수마다 SQL 이 다르다 → 서로 다른 질의 STATEMENT_CACHE_SIZE + 10 개
+    for (let n = 1; n <= STATEMENT_CACHE_SIZE + 10; n++) {
+      const ids = Array.from({ length: n }, (_, i) => i + 1);
+      expect(d.db.select().from(notification).where(inArray(notification.id, ids)).all()).toHaveLength(1);
+    }
+    // 밀려나 정리된 모양을 다시 써도 된다
+    expect(d.db.select().from(notification).where(inArray(notification.id, [1])).all()).toHaveLength(1);
+    const warn = spyOn(log, 'warn');
+    try {
+      d.close();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
     rmSync(h, { recursive: true, force: true });
     expect(existsSync(h)).toBe(false);
   });
@@ -345,16 +388,12 @@ describe('마이그레이션 목록', () => {
       const expected = config.columns
         .map((c) => ({ name: c.name, type: c.getSQLType().toUpperCase(), notnull: c.notNull ? 1 : 0, pk: c.primary ? 1 : 0 }))
         .sort((a, b) => a.name.localeCompare(b.name));
-      const actual = d.sqlite
-        .query<{ name: string; type: string; notnull: number; pk: number }, []>(`PRAGMA table_info(${config.name})`)
-        .all()
+      const actual = pragma<{ name: string; type: string; notnull: number; pk: number }>(d.sqlite, `PRAGMA table_info(${config.name})`)
         .map((c) => ({ name: c.name, type: c.type.toUpperCase(), notnull: c.notnull, pk: c.pk }))
         .sort((a, b) => a.name.localeCompare(b.name));
       expect(actual, config.name).toEqual(expected);
 
-      const indexes = d.sqlite
-        .query<{ name: string; unique: number }, []>(`PRAGMA index_list(${config.name})`)
-        .all()
+      const indexes = pragma<{ name: string; unique: number }>(d.sqlite, `PRAGMA index_list(${config.name})`)
         .filter((i) => !i.name.startsWith('sqlite_autoindex_'))
         .map((i) => `${i.name}${i.unique === 1 ? ' (unique)' : ''}`)
         .sort();
