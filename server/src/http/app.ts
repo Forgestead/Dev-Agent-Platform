@@ -1,0 +1,62 @@
+import { Hono } from 'hono';
+
+import type { AppConfig } from '../config/config.ts';
+import { log } from '../log.ts';
+import { NO_SOURCES, type StatusSources, systemStatus } from '../system/status.ts';
+import { checkAccess } from './access-control.ts';
+import { serveStatic } from './static.ts';
+
+export interface AppDeps {
+  status?: StatusSources;
+}
+
+export type Handler = (req: Request) => Promise<Response>;
+
+/**
+ * 요청 처리기. 접근 보호를 라우터 **앞**에 둔다 — 경로 표기와 무관하게 모든 요청이 지나간다.
+ * 새 라우트에 Origin 확인을 따로 넣을 필요는 없다. Origin 없는 호출까지 막아야 하는 라우트만 `fromPage` 를 쓴다.
+ */
+export function createHandler(config: AppConfig, deps: AppDeps = {}): Handler {
+  const app = createApp(config, deps);
+  const rules = { ...config.access, port: config.port };
+  return async (req) => {
+    const rejected = checkAccess(req, rules);
+    if (rejected !== null) {
+      return rejected;
+    }
+    return app.fetch(req);
+  };
+}
+
+function createApp(config: AppConfig, deps: AppDeps): Hono {
+  const app = new Hono();
+  const status = deps.status ?? NO_SOURCES;
+
+  // 첫 화면은 홈. 예전 관리 화면 주소는 메신저 화면으로 보낸다.
+  app.get('/', (c) => c.redirect('/home.html'));
+  app.get('/index.html', (c) => c.redirect('/messenger.html'));
+  app.get('/admin.html', (c) => c.redirect('/messenger.html'));
+
+  app.get('/api/system/status', (c) => c.json(systemStatus(config, status)));
+
+  app.notFound(async (c) => {
+    const method = c.req.method;
+    const path = c.req.path;
+    const isPage = (method === 'GET' || method === 'HEAD') && !path.startsWith('/api/');
+    if (isPage && config.staticDir !== null) {
+      const res = await serveStatic(config.staticDir, path, c.req.raw);
+      if (res !== null) {
+        return res;
+      }
+    }
+    return c.json({ ok: false, result: '찾을 수 없습니다.' }, 404);
+  });
+
+  app.onError((err, c) => {
+    // 응답에는 내부 오류 내용을 싣지 않는다
+    log.error(`요청 처리 중 오류: ${c.req.method} ${c.req.path} — ${err.message}`);
+    return c.json({ ok: false, result: '요청을 처리하지 못했습니다.' }, 500);
+  });
+
+  return app;
+}
