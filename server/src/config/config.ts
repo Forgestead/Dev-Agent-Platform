@@ -8,6 +8,7 @@ import { type EnvMap, envValue, isBlank, splitCsv } from './env.ts';
 import { type GitHubConfig, githubConfig } from './github.ts';
 import { type IssueConfig, issueConfig, parseBool, parseCount } from './issue.ts';
 import { type ResearchConfig, researchConfig } from './research.ts';
+import { type WorkspaceConfig, workspaceConfig } from './workspace.ts';
 
 export const DEFAULT_PORT = 8777;
 
@@ -33,6 +34,7 @@ export interface AppConfig {
   readonly github: GitHubConfig;
   readonly issue: IssueConfig;
   readonly research: ResearchConfig;
+  readonly workspace: WorkspaceConfig;
 }
 
 /** 코딩 에이전트의 실행 파일과 단계별 기본값. 모델·노력은 화면에서 바꾼 값(`bot_setting`)이 먼저다 — 여기는 초기값. */
@@ -81,6 +83,7 @@ export function loadConfig(osEnv: EnvMap, fileEnv: ReadonlyMap<string, string>, 
     github: githubConfig(get('GITHUB_TOKEN'), get('GITHUB_API_URL'), parseBool('GITHUB_TRUSTED_AUTHORS_ONLY', get('GITHUB_TRUSTED_AUTHORS_ONLY'), true)),
     issue: issueConfig(get),
     research: researchConfig(get),
+    workspace: workspaceConfig(get),
   };
 }
 
