@@ -1,0 +1,12 @@
+/* 메신저 화면(옛 messenger.html 의 <style> — 다른 화면과 겹치지 않게 .scr-messenger 아래로) */
+.scr-messenger .grid.two { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
+@media (max-width: 1100px) { .scr-messenger .grid.two { grid-template-columns: 1fr; } }
+.scr-messenger .nrow { display: flex; align-items: center; gap: 14px; padding: 10px 2px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.scr-messenger .nrow:last-child { border-bottom: none; }
+.scr-messenger .nrow .nl { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.scr-messenger .nrow .nl b { font-size: 13.5px; font-weight: 600; }
+.scr-messenger .crow { display: flex; flex-direction: column; gap: 4px; padding: 10px 2px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--text2); }
+.scr-messenger .crow .ci { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.scr-messenger .crow code { font-size: 12.5px; background: var(--surface2); border: 1px solid var(--line); padding: 1px 6px; border-radius: 6px; color: var(--text); }
+.scr-messenger .msgr .r1 { display: flex; align-items: center; gap: 8px; }
+.scr-messenger .msgr .sum { font-size: 12.5px; color: var(--text2); margin-top: 6px; word-break: break-word; }
