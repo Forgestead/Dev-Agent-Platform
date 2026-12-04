@@ -329,10 +329,10 @@ describe('설치 점검 — 도구 실행', () => {
 
   test('없는 명령·오류 종료·빈 출력·시간 초과는 null', async () => {
     expect(await firstLine(['dev-agent-no-such-command-xyz', '--version'])).toBeNull();
-    expect(await firstLine([process.execPath, '-e', 'console.log("x"); process.exit(3)'])).toBeNull();
-    expect(await firstLine([process.execPath, '-e', '0'])).toBeNull();
+    expect(await firstLine([process.execPath, '--no-env-file', '-e', 'console.log("x"); process.exit(3)'])).toBeNull();
+    expect(await firstLine([process.execPath, '--no-env-file', '-e', '0'])).toBeNull();
     const t0 = Date.now();
-    expect(await firstLine([process.execPath, '-e', 'await Bun.sleep(10000)'], 300)).toBeNull();
+    expect(await firstLine([process.execPath, '--no-env-file', '-e', 'await Bun.sleep(10000)'], 300)).toBeNull();
     expect(Date.now() - t0).toBeLessThan(5_000);
   });
 
@@ -340,7 +340,7 @@ describe('설치 점검 — 도구 실행', () => {
     const before = process.env.GITHUB_TOKEN;
     process.env.GITHUB_TOKEN = 'leak-check';
     try {
-      expect(await firstLine([process.execPath, '-e', 'console.log(process.env.GITHUB_TOKEN ?? "none")'])).toBe('none');
+      expect(await firstLine([process.execPath, '--no-env-file', '-e', 'console.log(process.env.GITHUB_TOKEN ?? "none")'])).toBe('none');
     } finally {
       if (before === undefined) {
         delete process.env.GITHUB_TOKEN;
