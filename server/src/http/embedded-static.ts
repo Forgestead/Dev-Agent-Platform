@@ -6,7 +6,7 @@ import { posix } from 'node:path';
  * 소스에서 실행할 때(`bun run dev`)는 넣지 않으므로 화면 폴더를 그대로 읽는다.
  */
 let embedded: ReadonlyMap<string, string> | null = null;
-/** 파일마다 내용으로 만든 ETag(처음 요청 때 한 번 잰다 — 실행 중에는 바뀌지 않는다) */
+/** 파일마다 내용으로 만든 ETag(처음 요청 때 한 번 잰다 — 실행 중에는 바뀌지 않는다). 실행 파일 안의 경로로 기억한다(이름은 목록마다 다른 파일일 수 있다) */
 const etags = new Map<string, string>();
 
 export function registerEmbeddedStatic(files: Readonly<Record<string, string>> | null): void {
@@ -39,11 +39,11 @@ export async function serveEmbedded(files: ReadonlyMap<string, string>, pathname
     return null;
   }
   const body = Bun.file(path);
-  let etag = etags.get(name);
+  let etag = etags.get(path);
   if (etag === undefined) {
     const bytes = await body.bytes();
     etag = `W/"${bytes.length.toString(16)}-${Bun.hash(bytes).toString(16)}"`;
-    etags.set(name, etag);
+    etags.set(path, etag);
   }
   const headers = new Headers({ 'Cache-Control': 'no-cache', ETag: etag });
   if (req.headers.get('if-none-match') === etag) {

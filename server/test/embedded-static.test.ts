@@ -42,6 +42,17 @@ describe('실행 파일에 넣은 화면', () => {
     expect(await head.text()).toBe('');
   });
 
+  test('ETag 는 이름이 아니라 실제 파일로 기억한다 — 같은 이름이 다른 내용이면 304 를 주지 않는다', async () => {
+    const a = new Map([['home.html', join(root, 'a-home.html')]]);
+    const b = new Map([['home.html', join(root, 'b-home.html')]]);
+    writeFileSync(join(root, 'a-home.html'), '<html>A</html>');
+    writeFileSync(join(root, 'b-home.html'), '<html>BB</html>');
+    const etagA = (await serveEmbedded(a, '/home.html', new Request('http://x/')))!.headers.get('etag')!;
+    const fromB = (await serveEmbedded(b, '/home.html', new Request('http://x/', { headers: { 'If-None-Match': etagA } })))!;
+    expect(fromB.status).toBe(200);
+    expect(await fromB.text()).toBe('<html>BB</html>');
+  });
+
   test('목록에 없는 이름·바깥을 가리키는 표기는 없는 것으로 답한다', async () => {
     const map = files({ 'home.html': 'h' });
     for (const path of ['/nope.html', '/', '/../home.html'.replace('home', 'etc/passwd'), '/%2e%2e/secret', '/home.html%00', '/%E0%A4%A']) {
@@ -117,15 +128,19 @@ describe.skipIf(process.env.SLOW_TESTS !== '1')('빌드한 실행 파일', () =>
     const port = probe.port;
     await probe.server.stop(true);
     writeFileSync(join(home, '.env'), `ADMIN_PORT=${port}\n`);
-    const app = Bun.spawn([exe], { cwd: home, env: cleanEnv(), stdout: 'ignore', stderr: 'ignore' });
+    // 셸의 설정(ADMIN_PORT·화면 폴더·작업 디렉터리)이 섞이지 않게 앱 설정 키는 빼고, 포트는 환경으로도 준다(환경이 .env 보다 앞선다)
+    const env = Object.fromEntries(Object.entries(cleanEnv()).filter(([k]) => !/^(ADMIN_|DEV_AGENT_|ISSUE_|PLATFORM_|TELEGRAM_|MAINTAIN_)/i.test(k)));
+    const app = Bun.spawn([exe], { cwd: home, env: { ...env, ADMIN_PORT: String(port) }, stdout: 'ignore', stderr: 'ignore' });
     try {
       const base = `http://127.0.0.1:${port}`;
-      for (let i = 0; i < 100; i++) {
-        if ((await fetch(`${base}/api/system/status`).catch(() => null))?.ok) {
-          break;
+      let up = false;
+      for (let i = 0; i < 300 && !up; i++) {
+        up = (await fetch(`${base}/api/system/status`).catch(() => null))?.ok === true;
+        if (!up) {
+          await Bun.sleep(100);
         }
-        await Bun.sleep(100);
       }
+      expect(up, '빌드한 실행 파일이 30초 안에 뜨지 않았습니다').toBe(true);
       const names = listFiles(STATIC_SOURCE);
       expect(names.length).toBeGreaterThan(5);
       for (const name of names) {

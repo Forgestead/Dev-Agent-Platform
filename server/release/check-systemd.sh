@@ -42,9 +42,9 @@ sudo chown -R "$(id -un)" "$APP_HOME"
 printf 'ADMIN_PORT=%s\n' "$PORT" > "$APP_HOME/.env"
 sed -e "s#<SERVICE_USER>#$(id -un)#" -e "s#<APP_HOME>#$APP_HOME#g" -e "s#<TOOLS_PATH>#/usr/local/bin#" "$UNIT_SRC" \
   | sudo tee "/etc/systemd/system/$NAME.service" > /dev/null
-if grep -v '^#' "/etc/systemd/system/$NAME.service" | grep -q '<'; then
-  fail "채우지 않은 자리가 남았습니다"
-fi
+# (출력을 변수로 받는다 — `… | grep -q` 는 pipefail 에서 앞 명령이 SIGPIPE 로 끝나 조용히 지나갈 수 있다)
+left=$(grep -v '^#' "/etc/systemd/system/$NAME.service" | grep '<' || true)
+[ -z "$left" ] || fail "채우지 않은 자리가 남았습니다: $left"
 sudo systemctl daemon-reload
 sudo systemctl start "$NAME"
 

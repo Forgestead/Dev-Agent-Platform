@@ -113,12 +113,14 @@ async function selfCheck(port: number): Promise<boolean> {
   for (const key of ['NO_PROXY', 'no_proxy']) {
     process.env[key] = [process.env[key], '127.0.0.1'].filter(Boolean).join(',');
   }
+  let step = '상태 API';
   try {
     const res = await fetch(`http://127.0.0.1:${port}/api/system/status`);
     console.log(await res.text());
     if (!res.ok) {
       return false;
     }
+    step = '첫 화면';
     const home = await fetch(`http://127.0.0.1:${port}/`);
     const type = home.headers.get('content-type') ?? '';
     const page = await home.text();
@@ -129,7 +131,7 @@ async function selfCheck(port: number): Promise<boolean> {
     console.log(`화면: ${new URL(home.url).pathname} (${page.length}자)`);
     return true;
   } catch (e) {
-    log.error(`상태 API 를 부르지 못했습니다: ${(e as Error).message}`);
+    log.error(`${step}을 부르지 못했습니다: ${(e as Error).message}`);
     return false;
   }
 }
