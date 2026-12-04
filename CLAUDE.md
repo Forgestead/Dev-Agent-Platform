@@ -106,11 +106,13 @@ LLM 호출은 전부 **Claude Code CLI(headless)** 다. 코딩은 저장소 work
 - `gradlew test bootJar` 통과. 환경 탓에 실패하는 테스트가 있으면 무엇인지, `main` 에서도 실패하는지 PR 본문에 적는다.
 - `server/` 를 바꿨으면 `server/` 에서 `bun test`·`bun run typecheck`·`bun run build` 통과, `dist/dev-agent --check` 가 상태를 찍고 끝나는지 본다. PR 을 올리면 GitHub Actions(`server.yml`)가 같은 것을 Linux·macOS·Windows 에서 돌린다.
 - 바꾼 화면 스크립트는 `node --check` 통과.
-- 화면·API 를 바꿨으면 e2e core 를 돌린다.
-  - `QA_HOME=<e2e/test-results 밖의 폴더> e2e/scripts/start-app.sh` 로 QA 인스턴스(포트 8778)를 띄운다.
-  - `QA_BASE_URL=http://127.0.0.1:8778 npx playwright test core`(`e2e/` 에서) 를 돌린다.
-  - 끝나면 `e2e/scripts/stop-app.sh`.
-  - **`QA_HOME` 을 `e2e/test-results` 밖에 두는 이유**: Playwright 가 시작할 때 그 폴더를 비우면서 QA 의 내장 DB 까지 지운다(그러면 DB 오류로 대부분 실패한다).
+- 화면·API 를 바꿨으면 e2e 를 돌린다(PR 을 올리면 GitHub Actions `e2e.yml` 이 Linux 에서 같은 것을 돈다).
+  - QA 인스턴스(포트 8778)는 새 백엔드(`server/` 를 Bun 으로, `QA_BIN=<빌드한 실행 파일>` 이면 그것)다. 띄울 때마다 DB(`dev-agent.db`)를 지운다. 이슈 에이전트는 켜고(토큰 없음), 셸의 토큰·메신저·감시자 설정은 넘기지 않는다.
+  - 두 묶음을 따로 돌린다 — core·T-034 는 빈 DB(빈 상태 안내·「대상 0개」), T-033·T-041 은 이슈 세션을 시드한 DB(`QA_SEED=1` → `e2e/seed/issue-sessions.ts`).
+    - `bash e2e/scripts/run-group.sh <QA 홈> 0 test-results-empty core tasks/T-034`
+    - `bash e2e/scripts/run-group.sh <QA 홈> 1 test-results-seeded tasks/T-033 tasks/T-041`
+    - `run-group.sh` 는 띄우기(`start-app.sh`) → 기다리기 → `npx playwright test` → 끄기(`stop-app.sh`)를 한 번에 한다. 앱 로그는 `<QA 홈>/app.log`.
+  - **QA 홈을 `e2e/test-results` 밖에 두는 이유**: Playwright 가 시작할 때 그 폴더를 비우면서 QA 의 DB 까지 지운다.
 - 위 「문서는 코드와 같은 PR 에서」를 지켰는지 본다.
 
 ### 병합 전 코드 리뷰
