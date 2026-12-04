@@ -42,7 +42,10 @@ function createApp(config: AppConfig, deps: AppDeps): Hono {
   app.notFound(async (c) => {
     const method = c.req.method;
     const path = c.req.path;
-    const isPage = (method === 'GET' || method === 'HEAD') && !path.startsWith('/api/');
+    // 대소문자를 가리지 않는 파일 시스템(macOS·Windows)에서 `/API/…` 로 돌아가지 못하게 소문자로 본다
+    const lower = path.toLowerCase();
+    const isApi = lower === '/api' || lower.startsWith('/api/');
+    const isPage = (method === 'GET' || method === 'HEAD') && !isApi;
     if (isPage && config.staticDir !== null) {
       const res = await serveStatic(config.staticDir, path, c.req.raw);
       if (res !== null) {

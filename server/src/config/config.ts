@@ -28,8 +28,14 @@ export interface AppConfig {
   readonly staticDir: string | null;
 }
 
-/** 전환 동안 화면은 Java 쪽 정적 파일을 그대로 쓴다(소스에서 실행할 때의 기본 위치). */
-const SOURCE_STATIC_DIR = resolve(import.meta.dir, '../../../src/main/resources/static');
+/**
+ * 전환 동안 화면은 Java 쪽 정적 파일을 그대로 쓴다(소스에서 실행할 때의 기본 위치).
+ * 빌드한 실행 파일에서는 소스 경로가 가상 폴더(`/$bunfs/root`, Windows `B:\~BUN\root`)라 기본 위치가 없다 —
+ * 그대로 풀면 `/src/main/resources/static` 같은 엉뚱한 절대 경로가 된다(실측).
+ */
+const SOURCE_STATIC_DIR = /\$bunfs|~BUN/.test(import.meta.dir)
+  ? null
+  : resolve(import.meta.dir, '../../../src/main/resources/static');
 
 export function loadConfig(osEnv: EnvMap, fileEnv: ReadonlyMap<string, string>, home: string): AppConfig {
   const get = (key: string) => envValue(osEnv, fileEnv, key);
@@ -65,12 +71,14 @@ function hostOf(origin: string): string | null {
   }
 }
 
+/** 포트는 십진 숫자 1~65535 만 받는다. 0(빈 포트)은 화면 주소가 기동마다 달라지므로 받지 않는다. */
 function parsePort(value: string | undefined): number {
   if (isBlank(value)) {
     return DEFAULT_PORT;
   }
-  const port = Number(value.trim());
-  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+  const text = value.trim();
+  const port = /^\d{1,5}$/.test(text) ? Number(text) : Number.NaN;
+  if (!(port >= 1 && port <= 65535)) {
     log.warn(`ADMIN_PORT 값을 읽을 수 없어 기본 포트 ${DEFAULT_PORT} 을 씁니다.`);
     return DEFAULT_PORT;
   }
@@ -79,5 +87,5 @@ function parsePort(value: string | undefined): number {
 
 function staticDir(configured: string | undefined): string | null {
   const dir = isBlank(configured) ? SOURCE_STATIC_DIR : resolve(configured.trim());
-  return existsSync(dir) ? dir : null;
+  return dir !== null && existsSync(dir) ? dir : null;
 }

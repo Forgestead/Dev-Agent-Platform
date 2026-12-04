@@ -33,18 +33,49 @@ test('원래 환경 객체는 바꾸지 않고, 값이 없는 항목은 뺀다',
   expect(env.GITHUB_TOKEN).toBe('t');
 });
 
-/** 자식 프로세스를 띄우는 파일은 환경을 cleanEnv 로 만들어야 한다 — 빠뜨리면 앱의 토큰이 세션으로 샌다. */
+/**
+ * 자식 프로세스를 띄울 수 있는 글: Bun 의 spawn·셸(`Bun.$`, `from 'bun'` 의 spawn·$), `child_process`(따옴표·`node:`
+ * 접두어·require·동적 import 무관), Claude Agent SDK(세션을 띄울 때 환경을 따로 주지 않으면 `process.env` 를 통째로 넘긴다).
+ */
+const SPAWNS =
+  /\bBun\.(spawn(Sync)?|\$)|\bimport\s*\{[^}]*(\bspawn(Sync)?\b|\$)[^}]*\}\s*from\s*['"]bun['"]|['"](node:)?child_process['"]|claude-agent-sdk|\bspawnClaudeCodeProcess\b/;
+
+/**
+ * 자식 프로세스를 띄우는 파일은 환경을 cleanEnv 로 만들어야 한다 — 빠뜨리면 앱의 토큰이 세션으로 샌다.
+ * 파일에 `cleanEnv` 가 있는지만 본다(호출마다 썼는지는 리뷰에서 본다).
+ */
 test('자식 프로세스를 띄우는 소스는 child-env 를 쓴다', () => {
   const root = resolve(import.meta.dir, '../src');
-  const spawns = /\bBun\.spawn(Sync)?\b|from 'node:child_process'|\bspawnClaudeCodeProcess\b/;
   const offenders: string[] = [];
   for (const file of sourceFiles(root)) {
     const text = readFileSync(file, 'utf8');
-    if (spawns.test(text) && !text.includes('cleanEnv')) {
+    if (SPAWNS.test(text) && !text.includes('cleanEnv')) {
       offenders.push(relative(root, file));
     }
   }
   expect(offenders).toEqual([]);
+});
+
+test('자식 프로세스를 띄우는 여러 표기를 알아본다', () => {
+  const spawning = [
+    'Bun.spawn(["git"])',
+    'Bun.spawnSync(["git"])',
+    'await Bun.$`ls`',
+    "import { spawn } from 'bun';",
+    'import { $, file } from "bun";',
+    "import { execFile } from 'node:child_process';",
+    'import { exec } from "child_process";',
+    "const cp = require('child_process');",
+    "await import('node:child_process')",
+    "import { query } from '@anthropic-ai/claude-agent-sdk';",
+    'spawnClaudeCodeProcess: (o) => run(o)',
+  ];
+  for (const text of spawning) {
+    expect(SPAWNS.test(text), text).toBe(true);
+  }
+  for (const text of ["import { file } from 'bun';", 'Bun.serve({ port })', 'const spawned = 1;']) {
+    expect(SPAWNS.test(text), text).toBe(false);
+  }
 });
 
 function sourceFiles(dir: string): string[] {

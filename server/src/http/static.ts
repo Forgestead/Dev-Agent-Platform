@@ -1,4 +1,4 @@
-import { stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 
 /**
@@ -13,6 +13,10 @@ export async function serveStatic(root: string, pathname: string, req: Request):
   }
   let info;
   try {
+    // 폴더 안에 있어도 바깥을 가리키는 링크면 내주지 않는다(링크를 푼 실제 경로로 다시 확인)
+    if (!inside(await realpath(root), await realpath(file))) {
+      return null;
+    }
     info = await stat(file);
   } catch {
     return null;
@@ -35,7 +39,10 @@ export async function serveStatic(root: string, pathname: string, req: Request):
   return new Response(req.method === 'HEAD' ? null : body, { status: 200, headers });
 }
 
-/** 주소의 경로를 폴더 안의 파일 경로로 바꾼다. 폴더 밖이면 null. */
+/**
+ * 주소의 경로를 폴더 안의 파일 경로로 바꾼다. 폴더 밖이면 null.
+ * 경로 글자만 본다 — 바깥을 가리키는 링크는 걸러 내지 못하니, 파일을 열기 전에 실제 경로를 따로 확인한다(`serveStatic`).
+ */
 export function resolveInside(root: string, pathname: string): string | null {
   let decoded: string;
   try {
@@ -48,5 +55,9 @@ export function resolveInside(root: string, pathname: string): string | null {
   }
   const base = resolve(root);
   const target = resolve(base, `.${decoded.startsWith('/') ? '' : '/'}${decoded}`);
-  return target.startsWith(base + sep) ? target : null;
+  return inside(base, target) ? target : null;
+}
+
+function inside(base: string, target: string): boolean {
+  return target.startsWith(base + sep);
 }

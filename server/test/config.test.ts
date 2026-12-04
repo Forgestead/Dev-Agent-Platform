@@ -32,6 +32,29 @@ describe('.env 읽기', () => {
     expect(m.get('B')).toBe('pa$$word$HOME');
   });
 
+  test('따옴표 안의 # 은 값이고, 닫는 따옴표 뒤의 # 은 주석이다', () => {
+    const file = join(dir, 'quoted.env');
+    const lines = [
+      'PW="a #b"',
+      "SINGLE='x # y'",
+      'AFTER="a" # 주석 "d"',
+      'INNER="a"b"',
+      'OPEN="a #b',
+      'EMPTY_Q=""',
+      'HASH=a#b',
+    ];
+    writeFileSync(file, lines.join('\n'), 'utf8');
+    const m = readEnvFile(file);
+    expect(m.get('PW')).toBe('a #b');
+    expect(m.get('SINGLE')).toBe('x # y');
+    expect(m.get('AFTER')).toBe('a');
+    expect(m.get('INNER')).toBe('a"b');
+    // 닫지 않은 따옴표는 감싼 값이 아니다: 주석을 자르고 따옴표는 그대로 둔다
+    expect(m.get('OPEN')).toBe('"a');
+    expect(m.get('EMPTY_Q')).toBe('');
+    expect(m.get('HASH')).toBe('a#b');
+  });
+
   test('OS 환경변수가 .env 보다 앞서고, 비어 있으면 .env 를 쓴다', () => {
     const fileEnv = new Map([['K', 'file'], ['ONLY_FILE', 'f']]);
     expect(envValue({ K: 'os' }, fileEnv, 'K')).toBe('os');
@@ -61,6 +84,15 @@ describe('설정', () => {
     expect(loadConfig({ ADMIN_PORT: '8778' }, new Map(), dir).port).toBe(8778);
     expect(loadConfig({ ADMIN_PORT: 'abc' }, new Map(), dir).port).toBe(DEFAULT_PORT);
     expect(loadConfig({ ADMIN_PORT: '70000' }, new Map(), dir).port).toBe(DEFAULT_PORT);
+  });
+
+  test('포트는 십진 숫자 1~65535 만 받는다', () => {
+    // 0 은 빈 포트를 뜻해 화면 주소가 기동마다 달라진다. 16진·지수 표기는 잘못 적은 값이다
+    for (const bad of ['0', '-1', '0x1F91', '1e3', '8777.0', '65536', ' ']) {
+      expect(loadConfig({ ADMIN_PORT: bad }, new Map(), dir).port, bad).toBe(DEFAULT_PORT);
+    }
+    expect(loadConfig({ ADMIN_PORT: ' 65535 ' }, new Map(), dir).port).toBe(65535);
+    expect(loadConfig({ ADMIN_PORT: '1' }, new Map(), dir).port).toBe(1);
   });
 
   test('화면 폴더가 없으면 null', () => {

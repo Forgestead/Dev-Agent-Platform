@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -103,6 +103,24 @@ describe('화면', () => {
     mkdirSync(join(staticDir, 'api'), { recursive: true });
     writeFileSync(join(staticDir, 'api', 'x'), 'file', 'utf8');
     expect((await call('GET', '/api/x')).status).toBe(404);
+    // 대소문자를 가리지 않는 파일 시스템(macOS·Windows)에서는 `/API/x` 가 같은 파일을 가리킨다
+    for (const path of ['/API/x', '/Api/x', '/api', '/API']) {
+      expect((await call('GET', path)).status, path).toBe(404);
+    }
+  });
+
+  test('폴더 안의 링크가 바깥을 가리키면 내주지 않는다', async () => {
+    try {
+      symlinkSync(join(root, 'secret.txt'), join(staticDir, 'link.txt'));
+      symlinkSync(join(staticDir, 'home.html'), join(staticDir, 'alias.html'));
+    } catch {
+      return; // 링크를 만들 권한이 없는 환경(Windows 기본 설정)에서는 확인할 수 없다
+    }
+    const out = await call('GET', '/link.txt');
+    expect(out.status).toBe(404);
+    expect(await out.text()).not.toContain('outside');
+    // 폴더 안을 가리키는 링크는 그대로 내준다
+    expect((await call('GET', '/alias.html')).status).toBe(200);
   });
 });
 

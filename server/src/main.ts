@@ -13,17 +13,15 @@ async function main(): Promise<void> {
   const checkOnly = process.argv.includes('--check');
   const home = process.cwd();
   const config = loadConfig(process.env, readEnvFile(join(home, '.env')), home);
-  const port = checkOnly ? 0 : config.port;
 
   // 127.0.0.1 고정(환경변수로 바꾸지 않는다). 밖에서 붙는 길은 접근 보호 설정과 함께 따로 연다.
-  const server = listen(port, createHandler({ ...config, port }));
+  // 접근 보호가 믿는 Origin 은 실제로 연 포트로 정한다(`--check` 는 빈 포트를 받는다).
+  const server = listen(checkOnly ? 0 : config.port, (port) => createHandler({ ...config, port }));
 
   if (checkOnly) {
-    const res = await fetch(`http://127.0.0.1:${server.port}/api/system/status`);
-    const body = await res.text();
+    const ok = await selfCheck(server.port);
     await server.stop(true);
-    console.log(body);
-    process.exit(res.ok ? 0 : 1);
+    process.exit(ok ? 0 : 1);
   }
 
   log.info(`Dev Agent ${config.version} — http://127.0.0.1:${server.port}/ (홈: ${home})`);
@@ -32,15 +30,38 @@ async function main(): Promise<void> {
   }
 }
 
-function listen(port: number, fetch: Handler) {
+function listen(port: number, makeHandler: (port: number) => Handler) {
+  let handler: Handler | null = null;
   try {
-    return Bun.serve({ hostname: '127.0.0.1', port, fetch });
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port,
+      fetch: (req) => (handler === null ? new Response(null, { status: 503 }) : handler(req)),
+    });
+    handler = makeHandler(server.port ?? port);
+    return server;
   } catch (e) {
     if ((e as { code?: string }).code === 'EADDRINUSE') {
       log.error(`포트 ${port} 을 이미 쓰고 있습니다. 실행 중인 Dev Agent 를 끄거나 ADMIN_PORT 를 바꾸세요.`);
       process.exit(1);
     }
     throw e;
+  }
+}
+
+/** 띄운 서버의 상태 API 를 불러 응답을 찍는다. 받지 못하면 이유를 찍고 false. */
+async function selfCheck(port: number | undefined): Promise<boolean> {
+  // 프록시 환경변수가 있으면 Bun 의 fetch 는 루프백 요청도 프록시로 보낸다(실측) → 이 주소는 건너뛰게 한다
+  for (const key of ['NO_PROXY', 'no_proxy']) {
+    process.env[key] = [process.env[key], '127.0.0.1'].filter(Boolean).join(',');
+  }
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/system/status`);
+    console.log(await res.text());
+    return res.ok;
+  } catch (e) {
+    log.error(`상태 API 를 부르지 못했습니다: ${(e as Error).message}`);
+    return false;
   }
 }
 
