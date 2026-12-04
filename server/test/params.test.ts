@@ -55,5 +55,8 @@ describe('요청 파라미터', () => {
     expect(pathId('12')).toBe(12);
     expect(() => pathId('1e3')).toThrow('정수가 아닙니다: id');
     expect(() => pathId(undefined)).toThrow(ParamError);
+    expect(pathId(String(2 ** 52 - 1))).toBe(2 ** 52 - 1);
+    expect(() => pathId('9007199254740993')).toThrow('정수가 아닙니다: id');
+    expect(() => pathId('12345678901234567')).toThrow(ParamError);
   });
 });
