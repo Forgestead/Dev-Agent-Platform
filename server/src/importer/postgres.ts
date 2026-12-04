@@ -17,9 +17,11 @@ function ident(name: string): string {
 class PostgresSource implements ImportSource {
   readonly #sql: TransactionSQL;
   readonly #types = new Map<string, Map<string, string>>();
+  readonly where: string;
 
-  constructor(sql: TransactionSQL) {
+  constructor(sql: TransactionSQL, where: string) {
     this.#sql = sql;
+    this.where = where;
   }
 
   async tables(): Promise<ReadonlySet<string>> {
@@ -83,14 +85,16 @@ export async function withPostgres<T>(
   try {
     return await sql.begin('isolation level repeatable read read only', async (tx) => {
       connected = true;
-      const [info]: { version: string }[] = await tx`select current_setting('server_version') as version`;
+      const [info]: { version: string; db: string; schema: string | null }[] =
+        await tx`select current_setting('server_version') as version, current_database() as db, current_schema() as schema`;
       if (check !== undefined) {
         const [dir]: { dir: string }[] = await tx`select current_setting('data_directory') as dir`;
         if (dir === undefined || !check.sameDir(dir.dir, check.dataDir)) {
           throw new Error(`이 포트의 PostgreSQL 은 다른 데이터 폴더의 서버입니다(${dir?.dir ?? '알 수 없음'})`);
         }
       }
-      return await work(new PostgresSource(tx), { version: info?.version ?? '?' });
+      const where = `${info?.db ?? '?'} DB 의 ${info?.schema ?? '(스키마 없음)'} 스키마`;
+      return await work(new PostgresSource(tx, where), { version: info?.version ?? '?' });
     });
   } catch (e) {
     if (!connected) {
@@ -110,16 +114,27 @@ export async function withPostgres<T>(
  * 주소의 각 부분을 옵션으로도 준다. Bun.SQL 은 환경변수 `PGDATABASE` 를 주소의 DB 이름보다 앞세우고, 주소에 없는 부분은
  * `PGHOST`·`PGUSER` 같은 환경변수에서 채운다 — 다른 프로젝트가 셸에 내보내 둔 값이 엉뚱한 DB 로 이끌지 않게 옵션(가장 앞선다)으로 못 박는다.
  * 비밀번호만은 주소에 없으면 비워 두어 `PGPASSWORD` 로 줄 수 있게 한다(명령줄에 비밀번호를 적지 않아도 되게).
+ * DB 이름이 없으면 사용자 이름이다(libpq·pgjdbc·서버의 기본값과 같다). 둘 다 없으면 Bun 의 기본값에 맡긴다.
  */
-export function explicitOptions(url: string): { hostname: string; port: number; database: string; username?: string; password?: string } {
+export function explicitOptions(url: string): { hostname: string; port: number; database?: string; username?: string; password?: string } {
   const u = new URL(url);
-  const username = decodeURIComponent(u.username);
-  const password = decodeURIComponent(u.password);
+  const username = decodePart(u.username, '사용자');
+  const password = decodePart(u.password, '비밀번호');
+  const database = decodePart(u.pathname.replace(/^\//, ''), 'DB 이름') || username;
   return {
     hostname: u.hostname.replace(/^\[(.*)\]$/, '$1') || '127.0.0.1',
     port: u.port === '' ? 5432 : Number(u.port),
-    database: decodeURIComponent(u.pathname.replace(/^\//, '')) || 'postgres',
+    ...(database === '' ? {} : { database }),
     ...(username === '' ? {} : { username }),
     ...(password === '' ? {} : { password }),
   };
+}
+
+/** 주소의 퍼센트 인코딩을 푼다. 잘못된 인코딩(`50%off`)이면 어디가 틀렸는지 알린다(비밀번호는 싣지 않는다). */
+export function decodePart(text: string, what: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    throw new Error(`DB 주소의 ${what}에 퍼센트 인코딩이 잘못된 글자가 있습니다(% 는 %25 로 적거나, 비밀번호는 PGPASSWORD 로 주세요).`);
+  }
 }

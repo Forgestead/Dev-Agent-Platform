@@ -10,6 +10,7 @@ import { capture } from '../platform/capture.ts';
 import { cleanEnv } from '../platform/child-env.ts';
 import { isWindows } from '../platform/os.ts';
 import { ImportError } from './importer.ts';
+import { decodePart } from './postgres.ts';
 
 /** Java 판 내장 DB 의 기본 포트(`Bootstrap.EMBEDDED_PORT`, `.env` 의 `DB_EMBEDDED_PORT` 로 바꿀 수 있었다). */
 export const EMBEDDED_PORT = 54329;
@@ -88,12 +89,13 @@ export function resolveSource(arg: string, cwd: string): LegacySource {
 
 function urlSource(url: string, adminPort: number | null): LegacySource {
   let u: URL;
+  let password: string;
   try {
     u = new URL(url);
-  } catch {
-    throw new ImportError('DB 주소를 읽지 못했습니다(형식: postgres://사용자@호스트:포트/DB).');
+    password = decodePart(u.password, '비밀번호');
+  } catch (e) {
+    throw new ImportError(e instanceof TypeError ? 'DB 주소를 읽지 못했습니다(형식: postgres://사용자@호스트:포트/DB).' : (e as Error).message);
   }
-  const password = decodeURIComponent(u.password);
   const shown = new URL(url);
   if (shown.password !== '') {
     shown.password = '***';
@@ -107,6 +109,7 @@ const KEPT_PARAMS = new Set(['sslmode']);
 /**
  * Java 의 `jdbc:postgresql://호스트:포트/DB?…` 를 `postgres://` 주소로. 사용자·비밀번호는 따로 받은 값(`DB_USERNAME`·`DB_PASSWORD`)을
  * 앞세우고, 없으면 jdbc 질의의 `user`·`password`. `currentSchema` 는 `search_path` 로 옮긴다. 여러 호스트는 받지 않는다.
+ * DB 이름이 없으면 비워 둔다 — 붙을 때 사용자 이름을 쓴다(pgjdbc 와 같다, `explicitOptions`).
  */
 export function jdbcToUrl(jdbc: string, user?: string, password?: string): string {
   const m = /^jdbc:postgresql:(?:\/\/([^/?]*))?\/?([^?]*)(?:\?(.*))?$/i.exec(jdbc.trim());
@@ -117,7 +120,7 @@ export function jdbcToUrl(jdbc: string, user?: string, password?: string): strin
   if (host.includes(',')) {
     throw new ImportError('DB_URL 에 호스트가 여럿입니다. 하나를 골라 postgres://사용자@호스트:포트/DB 로 주세요.');
   }
-  const database = m[2] === '' ? 'postgres' : m[2]!;
+  const database = m[2] ?? '';
   const query = new URLSearchParams(m[3] ?? '');
   const name = blankToUndefined(user) ?? blankToUndefined(query.get('user'));
   const secret = blankToUndefined(password) ?? blankToUndefined(query.get('password'));
@@ -154,21 +157,64 @@ export async function withEmbeddedServer<T>(
   const logFile = join(scratch, 'postgres.log');
   const port = freePort();
   const options = [`-p ${port}`, '-c listen_addresses=127.0.0.1', ...(isWindows() ? [] : [`-k "${scratch}"`])].join(' ');
-  say(`옛 내장 DB 를 잠깐 띄웁니다(포트 ${port})…`);
-  const started = await runQuiet([pgCtl, '-D', source.dataDir, '-l', logFile, '-w', '-t', '90', '-o', options, 'start'], 120_000);
-  if (started !== 0) {
-    const reason = lastLines(logFile) || (typeof started === 'number' ? `pg_ctl 종료 코드 ${started}` : started);
-    rmSync(scratch, { recursive: true, force: true });
-    throw new ImportError(`옛 내장 DB 를 띄우지 못했습니다: ${reason}`);
-  }
-  try {
-    return await work(embeddedUrl(port), true);
-  } finally {
-    const stopped = await runQuiet([pgCtl, '-D', source.dataDir, '-m', 'fast', '-w', '-t', '60', 'stop'], 90_000);
-    if (stopped !== 0) {
-      say(`옛 내장 DB 를 내리지 못했습니다 — 직접 내려 주세요: "${pgCtl}" -D "${source.dataDir}" stop`);
+  const stop = async (): Promise<boolean> => (await runQuiet([pgCtl, '-D', source.dataDir, '-m', 'fast', '-w', '-t', '60', 'stop'], 90_000)) === 0;
+  const cleanup = () => {
+    try {
+      rmSync(scratch, { recursive: true, force: true });
+    } catch {
+      // Windows 에서 서버가 아직 로그를 잡고 있으면 못 지운다 — 임시 폴더라 그대로 두고, 진짜 결과를 가리지 않는다
     }
-    rmSync(scratch, { recursive: true, force: true });
+  };
+  // 띄운 서버는 pg_ctl 이 터미널에서 떼어 내(setsid) Ctrl+C 가 닿지 않는다 → 중단 신호를 받으면 내리고 끝낸다.
+  // 띄우는 중이면 그것이 끝나기를 기다린 뒤 내린다(먼저 내리면 아직 뜨지 않은 서버를 놓치고, 그 서버는 곧 뜬 채로 남는다).
+  let interrupted = false;
+  let starting: Promise<number | string> | null = null;
+  const onSignal = (signal: NodeJS.Signals) => {
+    if (interrupted) {
+      return;
+    }
+    interrupted = true;
+    say('중단합니다 — 옛 내장 DB 를 내립니다…');
+    void (async () => {
+      await starting;
+      await stop();
+      cleanup();
+      process.exit(signal === 'SIGINT' ? 130 : 143);
+    })();
+  };
+  // 중단된 뒤에는 이 흐름이 끝내지 않는다 — 신호 처리가 서버를 내리고 프로세스를 끝낸다(먼저 끝내면 서버가 남는다)
+  const parked = () => new Promise<never>(() => {});
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
+  try {
+    say(`옛 내장 DB 를 잠깐 띄웁니다(포트 ${port})…`);
+    starting = runQuiet([pgCtl, '-D', source.dataDir, '-l', logFile, '-w', '-t', '90', '-o', options, 'start'], 120_000);
+    const started = await starting;
+    if (interrupted) {
+      return await parked();
+    }
+    if (started !== 0) {
+      const reason = lastLines(logFile) || (typeof started === 'number' ? `pg_ctl 종료 코드 ${started}` : started);
+      // pg_ctl 이 기다리다 포기해도 서버는 계속 뜨는 중일 수 있다(강제 종료 뒤의 긴 복구) → 내려 둔다. 남으면 다음 기동이 잠금 파일로 실패한다
+      await stop();
+      throw new ImportError(`옛 내장 DB 를 띄우지 못했습니다: ${reason}`);
+    }
+    try {
+      return await work(embeddedUrl(port), true);
+    } catch (e) {
+      if (interrupted) {
+        return await parked();
+      }
+      throw e;
+    } finally {
+      if (!interrupted && !(await stop())) {
+        say(`옛 내장 DB 를 내리지 못했습니다 — 직접 내려 주세요: "${pgCtl}" -D "${source.dataDir}" stop`);
+      }
+    }
+  } finally {
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+    cleanup();
   }
 }
 

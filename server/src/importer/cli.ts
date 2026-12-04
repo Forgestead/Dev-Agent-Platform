@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { ENV_FILE } from '../boot/env-template.ts';
@@ -10,8 +11,22 @@ import { type ImportReport, ImportError, importInto } from './importer.ts';
 import { type LegacySource, portOpen, resolveSource, withEmbeddedServer } from './legacy-home.ts';
 import { withPostgres } from './postgres.ts';
 
-/** `replace` 로 지우기 전 데이터의 사본(홈 폴더) */
-export const IMPORT_BACKUP_FILE = 'dev-agent.db.before-import';
+/** `replace` 로 지우기 전 데이터의 사본 이름 앞부분(홈 폴더, 뒤에 시각이 붙는다) */
+export const IMPORT_BACKUP_PREFIX = 'dev-agent.db.before-import';
+
+/**
+ * 이번 사본의 이름. 시각을 붙여 앞 사본을 덮지 않는다 — `--replace` 를 두 번 하면(엉뚱한 원본을 옮긴 뒤 바로잡기) 첫 사본에만
+ * 원래 데이터가 있다.
+ */
+export function backupFileFor(home: string, at: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${at.getFullYear()}${p(at.getMonth() + 1)}${p(at.getDate())}-${p(at.getHours())}${p(at.getMinutes())}${p(at.getSeconds())}`;
+  let file = join(home, `${IMPORT_BACKUP_PREFIX}-${stamp}`);
+  for (let i = 2; existsSync(file); i++) {
+    file = join(home, `${IMPORT_BACKUP_PREFIX}-${stamp}-${i}`);
+  }
+  return file;
+}
 
 export const IMPORT_USAGE = '사용법: dev-agent --import <옛 홈 폴더 | postgres://사용자@호스트:포트/DB> [--replace]';
 
@@ -46,11 +61,14 @@ export async function runImport(argv: readonly string[], home: string, out: (lin
   }
   let secrets: readonly string[] = [];
   let listener: Listener | null = null;
-  // 원본에 붙은 뒤 콜백 안에서 연다(형식 검사가 콜백 안의 대입을 보지 못하므로 상자에 담는다)
-  const target: { database: AppDatabase | null } = { database: null };
+  // 원본에 붙은 뒤 콜백 안에서 연다. 옮긴 결과도 콜백 안에서 받는다 — 그 뒤(원본 연결 닫기·임시 서버 내리기)의 오류는 실패가 아니다
+  // (형식 검사가 콜백 안의 대입을 보지 못하므로 상자에 담는다)
+  const target: { database: AppDatabase | null; report: ImportReport | null } = { database: null, report: null };
+  let source: LegacySource | null = null;
   try {
-    const source = resolveSource(options.source, home);
-    secrets = source.kind === 'url' ? source.secrets : [];
+    const resolved = resolveSource(options.source, home);
+    source = resolved;
+    secrets = resolved.kind === 'url' ? resolved.secrets : [];
     const config = loadConfig(process.env, readEnvFile(join(home, ENV_FILE)), home);
     try {
       listener = listen(config.port);
@@ -60,11 +78,11 @@ export async function runImport(argv: readonly string[], home: string, out: (lin
       }
       throw e;
     }
-    if (source.adminPort !== null && source.adminPort !== config.port && (await portOpen(source.adminPort))) {
-      throw new ImportError(`옛 Dev Agent 가 아직 실행 중입니다(포트 ${source.adminPort}). 끄고 다시 하세요 — 실행 중인 DB 를 옮기면 그 뒤의 기록이 빠집니다.`);
+    if (resolved.adminPort !== null && resolved.adminPort !== config.port && (await portOpen(resolved.adminPort))) {
+      throw new ImportError(`옛 Dev Agent 가 아직 실행 중입니다(포트 ${resolved.adminPort}). 끄고 다시 하세요 — 실행 중인 DB 를 옮기면 그 뒤의 기록이 빠집니다.`);
     }
 
-    out(`원본: ${source.label}`);
+    out(`원본: ${resolved.label}`);
     out(`대상: ${join(home, DB_FILE)}`);
     const run = (url: string, check?: { dataDir: string }) =>
       withPostgres(
@@ -74,20 +92,28 @@ export async function runImport(argv: readonly string[], home: string, out: (lin
           // 원본에 붙은 뒤에 연다 — 붙지 못하면 이 홈에 빈 DB 파일도 남기지 않는다
           const database = openDatabase(home);
           target.database = database;
-          return await importInto(database, src, {
+          target.report = await importInto(database, src, {
             replace: options.replace,
-            backupFile: join(home, IMPORT_BACKUP_FILE),
-            marker: `${source.label} · ${new Date().toISOString()}`,
+            backupFile: backupFileFor(home, new Date()),
+            marker: `${resolved.label} · ${new Date().toISOString()}`,
             onTable: (table, rows) => out(`  ${table.padEnd(16)} ${rows}건`),
           });
+          return target.report;
         },
         check === undefined ? undefined : { dataDir: check.dataDir, sameDir: sameFile },
       );
-    const report = source.kind === 'url' ? await run(source.url) : await withEmbeddedServer(source, (url) => run(url, { dataDir: source.dataDir }), out);
-    printReport(report, source, home, out);
+    const report = resolved.kind === 'url' ? await run(resolved.url) : await withEmbeddedServer(resolved, (url) => run(url, { dataDir: resolved.dataDir }), out);
+    printReport(report, resolved, home, out);
     return 0;
   } catch (e) {
-    const message = e instanceof ImportError ? e.message : `옮기지 못했습니다(이 홈의 DB 는 바뀌지 않았습니다): ${e instanceof Error ? e.message : String(e)}`;
+    const reason = e instanceof Error ? e.message : String(e);
+    if (target.report !== null && source !== null) {
+      // 옮기기(트랜잭션)는 끝났다 — 「바뀌지 않았다」고 알리면 다시 하다가 「이미 데이터가 있습니다」를 만난다
+      printReport(target.report, source, home, out);
+      out(redact(`옮기기는 끝났지만 마무리(원본 연결 닫기·임시 DB 내리기)에서 오류가 났습니다: ${reason}`, secrets));
+      return 0;
+    }
+    const message = e instanceof ImportError ? e.message : `옮기지 못했습니다(이 홈의 DB 는 바뀌지 않았습니다): ${reason}`;
     out(redact(message, secrets));
     return 1;
   } finally {
