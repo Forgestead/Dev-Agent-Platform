@@ -172,6 +172,17 @@ describe('작업 공간 문서 미리보기(mdDoc) — 스크립트를 끼워 �
     expect(doc('---')).toBe('<hr>');
   });
 
+  test('닫히지 않는 괄호·긴 표 줄도 금방 끝난다(문서가 탭을 멈추지 못한다)', () => {
+    const t0 = performance.now();
+    doc('['.repeat(200_000));
+    doc('!['.repeat(100_000));
+    doc(`| a |\n${'|'.repeat(200_000)}x`);
+    doc(`${'*a '.repeat(50_000)}`);
+    doc(`${'`'.repeat(100_001)}`);
+    doc(`x ${'https://a.b/'.repeat(20_000)}`);
+    expect(performance.now() - t0).toBeLessThan(2000);
+  });
+
   test('끝없이 깊은 인용도 스택을 넘기지 않는다', () => {
     const html = doc('>'.repeat(5000) + ' x');
     expect(html.match(/<blockquote>/g)?.length).toBeLessThanOrEqual(9);

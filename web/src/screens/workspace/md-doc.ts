@@ -104,7 +104,8 @@ function inline(raw: string, o: DocOptions): string {
   // 1) 코드: 안은 꾸미지 않는다
   s = s.replace(/`([^`]+)`/g, (m, code: string) => hold(`<code>${esc(code)}</code>`, m));
   // 2) 그림: 작업 공간 안의 그림 파일만 그림으로
-  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (m, alt: string, src: string) => {
+  // 설명·글 칸에 [ 를 받지 않는다 — `[[[[…` 처럼 닫히지 않는 긴 줄에서 시작점마다 끝까지 훑지 않게(문서가 탭을 멈추지 못하게)
+  s = s.replace(/!\[([^[\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (m, alt: string, src: string) => {
     const a = plain(alt);
     const u = plain(src);
     if (EXTERNAL.test(u)) {
@@ -120,7 +121,7 @@ function inline(raw: string, o: DocOptions): string {
     return hold(`<img src="${attr(o.raw(p))}" alt="${attr(a)}">`, m);
   });
   // 3) 링크: http(s) 는 새 창, 스킴이 있거나 #… 면 글만, 나머지는 작업 공간 안의 파일
-  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (m, label: string, url: string) => {
+  s = s.replace(/\[([^[\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (m, label: string, url: string) => {
     const u = plain(url);
     if (EXTERNAL.test(u)) {
       return hold(externalLink(u, rich(label)), m);
@@ -141,7 +142,8 @@ function inline(raw: string, o: DocOptions): string {
 }
 
 const TABLE_ROW = /^\s*\|.*\|\s*$/;
-const TABLE_SEP = /^\s*\|?[\s:|-]+\|[\s:|-]*$/;
+/** 표 머리 아래 구분선(`|---|:-:|`). 정규식 하나로 쓰면 `||||…x` 같은 긴 줄에서 되짚기가 제곱으로 늘어 글자 확인으로 나눴다 */
+const TABLE_SEP = { test: (l: string) => /^[\s:|-]+$/.test(l) && l.includes('|') && l.includes('-') };
 const LIST = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
 /** 문단·목록 항목을 끝내는 줄 */
