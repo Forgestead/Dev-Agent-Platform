@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -10,6 +10,8 @@ import { type EnvMap, readEnvFile } from '../config/env.ts';
 import type { GitHubConfig } from '../config/github.ts';
 import type { IssueConfig } from '../config/issue.ts';
 import type { AppDatabase } from '../db/database.ts';
+import { IMPORTED_KEY } from '../importer/importer.ts';
+import { EMBEDDED_DATA_DIR } from '../importer/legacy-home.ts';
 import { log } from '../log.ts';
 import { capture } from '../platform/capture.ts';
 import { osName } from '../platform/os.ts';
@@ -126,7 +128,7 @@ export class Doctor {
     const windows = this.#os === 'Windows';
     const items: Promise<Check>[] = [
       this.#safe('runtime', '실행 환경', () => runtimeCheck(this.#os, d.home)),
-      this.#safe('db', '데이터베이스', () => databaseCheck(d.database)),
+      this.#safe('db', '데이터베이스', () => databaseCheck(d.database, d.home)),
       this.#safe('agent', '코딩 에이전트', () => agentCheck(d.agent)),
       this.#safe('login', 'Claude 로그인', () => this.#login()),
       this.#safe('git', 'Git', () => toolCheck(this.#run, 'git', 'Git', ['git', '--version'], 'fail', gitHint(this.#os))),
@@ -176,15 +178,33 @@ export function runtimeCheck(os: string, home: string): Check {
   return check('runtime', '실행 환경', 'ok', `${os} · Bun ${Bun.version} · 홈 ${home}`);
 }
 
-/** 홈 폴더의 DB 파일을 실제로 읽어 본다(스키마 목록 — 연결만 있고 파일을 못 읽는 경우도 잡는다). */
-export function databaseCheck(database: Pick<AppDatabase, 'db' | 'file'>): Check {
+/**
+ * 홈 폴더의 DB 파일을 실제로 읽어 본다(스키마 목록 — 연결만 있고 파일을 못 읽는 경우도 잡는다).
+ * 홈에 옛 판(Java)의 내장 DB 폴더가 있는데 옮긴 표시(`imported_from`)가 없으면 warn — 같은 폴더에서 새 판으로 바꾼 사용자가
+ * 옛 데이터가 사라졌다고 오해하지 않게 옮기는 명령을 알려 준다(내장 DB 를 쓰던 설치는 `.env` 에 옛 DB 키가 없어 옛 설정 키 항목이 잡지 못한다).
+ */
+export function databaseCheck(database: Pick<AppDatabase, 'db' | 'file'>, home?: string): Check {
   try {
     // 날 SQL 의 `get` 은 열 이름 없이 값 배열을 주므로 `all` 로 읽는다
     const [row] = database.db.all<{ v: string; n: number }>(sql`select sqlite_version() as v, (select count(*) from sqlite_master) as n`);
     if (row === undefined) {
       throw new Error('응답 없음');
     }
-    return check('db', '데이터베이스', 'ok', `내장 DB(SQLite ${row.v}) · ${database.file}`);
+    const detail = `내장 DB(SQLite ${row.v}) · ${database.file}`;
+    if (home !== undefined && existsSync(join(home, EMBEDDED_DATA_DIR, 'PG_VERSION'))) {
+      const [imported] = database.db.all<{ value: string | null }>(sql`select value from bot_setting where key = ${IMPORTED_KEY}`);
+      if (imported === undefined) {
+        return check(
+          'db',
+          '데이터베이스',
+          'warn',
+          `${detail} — 이 홈에 옛 판(Java)의 데이터(${EMBEDDED_DATA_DIR})가 있지만 옮기지 않았습니다`,
+          '앱을 끄고 이 홈 폴더에서 dev-agent --import . --replace 를 실행하면 옛 데이터를 옮깁니다. 새 판이 한 번 뜨며 만든 데이터(기본 스킬·알림)는 사본(dev-agent.db.before-import-<시각>)을 떠 둔 뒤 바꿉니다.',
+        );
+      }
+      return check('db', '데이터베이스', 'ok', `${detail} · 옛 판에서 옮김(${imported.value ?? '?'})`);
+    }
+    return check('db', '데이터베이스', 'ok', detail);
   } catch (e) {
     return check(
       'db',

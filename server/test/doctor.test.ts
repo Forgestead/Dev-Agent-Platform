@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import { githubConfig } from '../src/config/github.ts';
 import { type AppDatabase, openMemoryDatabase } from '../src/db/database.ts';
+import { botSetting } from '../src/db/schema.ts';
 import type { GitHubProbe } from '../src/ops/github-check.ts';
 import {
   DOCTOR_TTL_MS,
@@ -209,6 +210,28 @@ describe('설치 점검 — 항목', () => {
     const bad = databaseCheck(closed);
     expect(bad.status).toBe('fail');
     expect(bad.hint).toContain('dev-agent.db');
+  });
+
+  test('데이터베이스: 홈에 옛 판의 내장 DB 가 있는데 옮기지 않았으면 warn 과 옮기는 명령, 옮겼으면 ok', () => {
+    const home = mkdtempSync(join(tmpdir(), 'doctor-legacy-db-'));
+    try {
+      const d = openMemoryDatabase();
+      expect(databaseCheck(d, home).status).toBe('ok'); // 옛 데이터가 없는 홈
+      mkdirSync(join(home, 'pgdata-embedded'));
+      writeFileSync(join(home, 'pgdata-embedded', 'PG_VERSION'), '16\n');
+      const pending = databaseCheck(d, home);
+      expect(pending.status).toBe('warn');
+      expect(pending.detail).toContain('옮기지 않았습니다');
+      // 설치 점검이 돈다 = 새 판이 이미 떠서 기본 데이터를 만들었다 → --replace 없이는 「이미 데이터가 있습니다」로 멈춘다
+      expect(pending.hint).toContain('dev-agent --import . --replace');
+      d.db.insert(botSetting).values({ key: 'imported_from', value: '옛 내장 PostgreSQL(/old) · 2026-12-05T00:00:00.000Z' }).run();
+      const done = databaseCheck(d, home);
+      expect(done.status).toBe('ok');
+      expect(done.detail).toContain('옛 판에서 옮김(옛 내장 PostgreSQL(/old)');
+      d.close();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   test('요약: 가장 나쁜 상태와 개수', () => {
