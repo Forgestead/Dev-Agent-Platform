@@ -142,7 +142,7 @@ test('TC-025 390px: 확인 창 가로 넘침 0, 버튼이 보인다', { tag: ['@
   expect(errors).toEqual([]);
 });
 
-test('TC-025 일부가 거부된 묶음도 들어간 것은 화면에 보인다(스킬 구획을 열면 다시 읽는다)', { tag: ['@core'] }, async ({ page }, testInfo) => {
+test('TC-025 일부가 거부된 묶음도 들어간 것은 화면에 보인다(가려 둔 스킬 카드·연동 카드가 다시 읽는다)', { tag: ['@core'] }, async ({ page }, testInfo) => {
   const errors = collectConsoleErrors(page);
   const skill = `qa-partial-${Date.now().toString(36)}`;
   const mcp = `qa-secret-${Date.now().toString(36)}`;
@@ -152,16 +152,31 @@ test('TC-025 일부가 거부된 묶음도 들어간 것은 화면에 보인다(
     // 비밀값을 그대로 담은 헤더는 서버가 거부한다(자리표시자 ${ENV} 만 받는다)
     mcpServers: [{ name: mcp, type: 'http', url: 'http://127.0.0.1:9/mcp', headers: 'Authorization: Bearer literal-secret', enabled: true }],
   };
-  const ui = await openScreen(page, '/settings#s=system');
+  // 스킬 구획을 먼저 열어 스킬 카드를 그려 둔다 — 시스템 구획으로 옮겨도 지우지 않고 가려 둔다
+  const ui = await openScreen(page, '/settings#s=skills');
   const item = ui.locator('#skillList .it', { has: ui.locator('b', { hasText: new RegExp(`^${skill}$`) }) });
+  const isGet = (path: string) => (r: { url(): string; method(): string }) => r.method() === 'GET' && new URL(r.url()).pathname === path;
   try {
+    await expect(ui.locator('#skillList .it').first()).toBeVisible();
+    await expect(item).toHaveCount(0);
+    // 문서를 새로 읽지 않았다는 표식(가져온 뒤에도 남아 있어야 한다)
+    await page.evaluate(() => ((window as unknown as { __qaSameDoc: boolean }).__qaSameDoc = true));
+    await ui.locator('.snav a[data-sec="system"]').click();
+    await expect(ui.locator('.ssec[data-sec="skills"]')).toBeHidden();
     await expect(ui.locator('#bundleFile')).toBeAttached();
+    await expect(ui.locator('#platPorts .plat').first()).toBeVisible();
     await pickBundle(ui, bundle);
+    // 가져오면 그려 둔 카드가 모두 다시 읽는다 — 가려 둔 스킬 카드와 같은 구획의 연동 카드
+    const skillsReread = page.waitForRequest(isGet('/api/skills'), { timeout: 10_000 });
+    const portsReread = page.waitForRequest(isGet('/api/platform'), { timeout: 10_000 });
     await ui.locator('#bundleDlg .bc-btns').getByRole('button', { name: '가져오기' }).click();
     await expect(ui.locator('.toast.err').last()).toBeVisible();
-    // ok=false 여도 스킬은 들어갔다 — 스킬 구획을 열면(그릴 때 서버에서 다시 읽는다) 목록에 보인다
+    await skillsReread;
+    await portsReread;
+    // ok=false 여도 스킬은 들어갔다 — 스킬 구획으로 돌아가면(다시 그리지 않는다) 목록에 보인다
     await ui.locator('.snav a[data-sec="skills"]').click();
     await expect(item).toBeVisible();
+    expect(await page.evaluate(() => (window as unknown as { __qaSameDoc?: boolean }).__qaSameDoc)).toBe(true);
     expect(await mcpNames(page)).not.toContain(mcp);
     await shot(page, testInfo, 'partial-import-reloaded');
   } finally {

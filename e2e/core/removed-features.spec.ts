@@ -125,24 +125,29 @@ test('TC-013 제거 대상 요소·API가 되살아나지 않고 남은 화면�
   await shot(page, testInfo, 'messenger');
 
   // Settings: no RAG card, no built-in ops MCP status/query, no preview item, no knowledge row;
-  // integration card has two rows; custom MCP form opens. The screen draws only the chosen section (#s=…),
-  // so the MCP card is checked in the MCP section and the setup check / integration card in the system section.
+  // integration card has two rows; custom MCP form opens. One section (#s=…) is shown at a time (opened ones stay
+  // hidden in the document), so the removed ids / headings are checked in every section once it has loaded,
+  // the MCP card in the MCP section and the setup check / integration card in the system section.
   ui = await openScreen(page, '/settings#s=mcp');
   await expect(ui.getByRole('heading', { name: 'MCP 서버' })).toBeVisible();
-  const ids = ['#mcpServers', '#mcpSummary', '#mcpQ', '#mcpAskBtn', '#mcpAnswer', '#previewStat'];
-  for (const id of ids) await expect(ui.locator(id)).toHaveCount(0);
-  // Static cards: no RAG card heading and an MCP card without the ops-MCP wording. Rows drawn from the
-  // preview setup check are T-009's concern and are not asserted here.
-  await expect(ui.getByRole('heading', { name: /운영 MCP/ })).toHaveCount(0);
   const mcpCard = await ui.locator('section.card', { has: ui.getByRole('heading', { name: 'MCP 서버' }) }).innerText();
   expect(mcpCard).not.toMatch(/@AI 운영|운영 MCP|운영 질의/);
   await ui.getByRole('button', { name: '+ 서버 추가' }).click();
   await expect(ui.locator('#mfName')).toBeVisible();
   await shot(page, testInfo, 'platform-mcp-form');
-  // Every section: no RAG card heading, no preview / room-collection / knowledge wording.
+  const ids = ['#mcpServers', '#mcpSummary', '#mcpQ', '#mcpAskBtn', '#mcpAnswer', '#previewStat'];
+  // Every section: no removed ids, no ops-MCP / RAG card heading, no preview / room-collection / knowledge wording.
+  // Rows drawn from the preview setup check are T-009's concern (checked below, not here).
   for (const sec of ['agent', 'projects', 'skills', 'mcp', 'system']) {
     await ui.locator(`.snav a[data-sec="${sec}"]`).click();
     await expect(ui.locator('.spane')).toHaveAttribute('data-sec', sec);
+    // Wait until the section has loaded (no skeleton rows / loading text), so the absence checks see its cards.
+    const box = ui.locator(`.ssec[data-sec="${sec}"]`);
+    await expect(box.locator('.card > h2').first()).toBeVisible();
+    await expect(box.locator('.skel')).toHaveCount(0, { timeout: 20_000 }); // the setup check can take a while
+    await expect(box).not.toContainText('불러오는 중');
+    for (const id of ids) await expect(ui.locator(id), `${sec} ${id}`).toHaveCount(0);
+    await expect(ui.getByRole('heading', { name: /운영 MCP/ })).toHaveCount(0);
     await expect(ui.getByRole('heading', { name: /사내 문서|RAG/ })).toHaveCount(0);
     expect(await bodyText(ui), sec).not.toMatch(/프리뷰 스크린샷/);
     await expect(ui.getByText('방 목록 · 메시지 수집')).toHaveCount(0);

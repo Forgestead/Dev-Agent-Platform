@@ -81,6 +81,41 @@ test('TC-024 390px: 여섯 화면 가로 넘침 없음, 탭 아이콘 이동, �
   expect(errors).toEqual([]);
 });
 
+// Settings sections (#s=…): one is shown at a time, so the direct-open check above only covers the system section.
+// Each entry: section id, an element shown once that section has loaded, and an optional add form to open.
+const SETTINGS_SECTIONS = [
+  { sec: 'system', ready: '#doctorList .doc', form: null },
+  { sec: 'agent', ready: '#modelHint', form: null },
+  { sec: 'projects', ready: '#projList > *', form: null },
+  { sec: 'skills', ready: '#skillList > *', form: { button: '+ 스킬 추가', field: '#sfName' } },
+  { sec: 'mcp', ready: '#mcpCustom > *', form: { button: '+ 서버 추가', field: '#mfName' } },
+] as const;
+
+test('TC-024 390px: 설정의 다섯 구획 가로 넘침 없음(추가 폼을 연 상태 포함)', { tag: ['@core'] }, async ({ page }, testInfo) => {
+  const errors = collectConsoleErrors(page);
+  await page.setViewportSize({ width: NARROW, height: 844 });
+  const ui = await openScreen(page, '/settings#s=system');
+  for (const s of SETTINGS_SECTIONS) {
+    await ui.locator(`.snav a[data-sec="${s.sec}"]`).click();
+    const box = ui.locator(`.ssec[data-sec="${s.sec}"]`);
+    await expect(box).toBeVisible();
+    await expect(box.locator(s.ready).first()).toBeAttached();
+    // Loaded: no skeleton rows and no loading text left in the section.
+    await expect(box.locator('.skel')).toHaveCount(0, { timeout: 20_000 }); // the setup check can take a while
+    await expect(box).not.toContainText('불러오는 중');
+    if (s.sec === 'agent') await expect(box.locator('#modelHint')).toContainText('기획');
+    expect(await scrollWidth(page), `/settings#s=${s.sec} scrollWidth`).toBeLessThanOrEqual(NARROW);
+    await shot(page, testInfo, `settings-${s.sec}`);
+    if (s.form) {
+      await box.getByRole('button', { name: s.form.button }).click();
+      await expect(box.locator(s.form.field)).toBeVisible();
+      expect(await scrollWidth(page), `/settings#s=${s.sec} form scrollWidth`).toBeLessThanOrEqual(NARROW);
+      await shot(page, testInfo, `settings-${s.sec}-form`);
+    }
+  }
+  expect(errors).toEqual([]);
+});
+
 // The top bar keeps one row with tab names at tablet and desktop widths (workspace and agent screens).
 for (const width of [768, 1440]) {
   test(`TC-024 ${width}px: 상단바 기존 모양 유지(탭 이름 보임, 한 줄)`, { tag: ['@core'] }, async ({ page }, testInfo) => {
