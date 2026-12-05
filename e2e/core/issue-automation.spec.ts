@@ -67,6 +67,7 @@ test('TC-046 프로젝트 설정: 제안으로 개발 브랜치를 정하고 검
       suggestDev: saved.devBranch === undefined ? 'develop' : null,
       envVerifyCommand: null,
       error: null,
+      mergeMethod: null, // like the server: null is auto
     });
   });
 
@@ -91,7 +92,7 @@ test('TC-046 프로젝트 설정: 제안으로 개발 브랜치를 정하고 검
   await panel.locator('#psSave').click();
   await expect.poll(() => posts.length).toBe(2);
   expect(posts[0]).toEqual({ path: PROJECT, devBranch: 'develop' });
-  expect(posts[1]).toEqual({ path: PROJECT, devBranch: 'develop', deployBranch: '', verifyCommand: './gradlew test' });
+  expect(posts[1]).toEqual({ path: PROJECT, devBranch: 'develop', deployBranch: '', verifyCommand: './gradlew test', mergeMethod: 'auto' });
   await expect(panel.locator('#psVerify')).toHaveValue('./gradlew test');
   expect(await scrollWidth()).toBeLessThanOrEqual(NARROW);
   await shot(page, testInfo, 'saved');
