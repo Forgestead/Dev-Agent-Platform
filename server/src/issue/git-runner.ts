@@ -427,6 +427,18 @@ export class GitRunner {
     });
   }
 
+  /**
+   * 원격의 기준 브랜치를 받아 `origin/<base>` 를 옮긴다(N6). CI 유무 판정(base 의 워크플로)·충돌 확인·로컬 검사의 합치기가
+   * 이 ref 를 읽으므로, 그 앞에 부른다 — 받지 않으면 PR 을 올린 뒤 앞서간 base 를 놓친다. 실패하면 예외.
+   */
+  async fetchBase(dir: string, base: string): Promise<void> {
+    requireNoDotSegments(base, '브랜치 이름');
+    return this.#serial(queueKey(dir), async () => {
+      this.verifyWorktree(dir);
+      await this.#runRemote(dir, 'fetch', '--quiet', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`);
+    });
+  }
+
   /** 작업트리 HEAD 의 전체 SHA. */
   async headSha(dir: string): Promise<string> {
     this.verifyWorktree(dir);

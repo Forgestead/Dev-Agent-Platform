@@ -455,4 +455,32 @@ describe('실제 git 으로', () => {
     expect(existsSync(again.dir)).toBe(false);
     expect(existsSync(dir)).toBe(false);
   }, REAL_GIT_MS);
+
+  test('기준 브랜치 받기: 원격에서 앞서간 base 를 받아야 검사 작업트리·파일 읽기가 새 base 를 본다(N6)', async () => {
+    const bare = origin();
+    const seed = join(tmp, 'seed');
+    const dir = await git.prepare('own/repo', bare, 'main', 12);
+    writeFileSync(join(dir, 'c.txt'), 'c\n');
+    await git.commitAndPush(dir, 'fix/12', 'fix: c');
+
+    // 원격 main 이 앞서 나간다 — 아직 받지 않았다
+    mkdirSync(join(seed, '.github', 'workflows'), { recursive: true });
+    writeFileSync(join(seed, '.github', 'workflows', 'label.yml'), 'on: pull_request_target\n');
+    sh(seed, 'git', 'add', '-A');
+    sh(seed, 'git', '-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-qm', 'main 앞서감');
+    sh(seed, 'git', 'push', '-q', 'origin', 'HEAD:main');
+    const stale = await git.checkTree(dir, 'main');
+    expect(existsSync(join(stale.dir, '.github', 'workflows', 'label.yml'))).toBe(false);
+    await stale.dispose();
+    expect(await git.filesAt(dir, 'origin/main', '.github/workflows')).toEqual([]);
+
+    await git.fetchBase(dir, 'main');
+    expect(await git.filesAt(dir, 'origin/main', '.github/workflows')).toEqual([{ path: '.github/workflows/label.yml', text: 'on: pull_request_target\n' }]);
+    const fresh = await git.checkTree(dir, 'main');
+    expect(existsSync(join(fresh.dir, '.github', 'workflows', 'label.yml'))).toBe(true);
+    await fresh.dispose();
+    // 경로를 바꾸는 조각·없는 브랜치는 실패
+    await expect(git.fetchBase(dir, 'a/../b')).rejects.toThrow();
+    await expect(git.fetchBase(dir, 'nope')).rejects.toThrow();
+  }, REAL_GIT_MS);
 });
