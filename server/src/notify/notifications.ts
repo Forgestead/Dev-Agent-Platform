@@ -121,6 +121,10 @@ export function issueLink(text: string | null | undefined): string {
 }
 
 export function issueLevel(title: string): string {
+  // 자동 진행 알림(설정 → 이슈 자동화)은 기다리지 않으니 info. 이슈 제목에 「실패」가 있어도 실패 알림이 아니라 맨 앞에서 가른다
+  if (title.startsWith('설계안(자동 진행)') || title.startsWith('수정 완료(자동 진행)')) {
+    return 'info';
+  }
   if (title.includes('실패')) {
     return 'err';
   }
