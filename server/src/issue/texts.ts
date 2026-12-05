@@ -481,9 +481,18 @@ export function reasonWorktree(message: string): string {
   return `작업트리를 다시 만들지 못함: ${abbreviate(message, 200)}`;
 }
 
-/** 병합 호출 실패. 405(허용하지 않는 병합 방식)면 설정을 보라고 덧붙인다 — 다른 방식으로 저절로 다시 시도하지 않는다(정한 것 (j)). */
+/**
+ * 병합 API 가 거부했다(405·422·403 …). GitHub 의 문구(토큰을 가린 것)를 함께 싣는다. 다른 방식으로 저절로 다시 시도하지 않는다(정한 것 (j)).
+ * 405 는 병합 방식만이 아니라 브랜치 보호·승인 조건으로도 난다(「Pull Request is not mergeable」) — 셋을 함께 안내한다(N3).
+ */
 export function reasonMergeFailed(status: number, message: string): string {
-  return `병합 실패(${status}): ${abbreviate(message, 200)}${status === 405 ? ' — 병합 방식을 확인하세요(설정 → 대상 프로젝트)' : ''}`;
+  const detail = message.trim() === '' ? '' : `: ${abbreviate(message, 200)}`;
+  return `병합 실패(${status})${detail}${status === 405 ? ' — 병합 방식(설정 → 대상 프로젝트)·브랜치 보호·승인 조건을 확인하세요' : ''}`;
+}
+
+/** 병합 처리 중 예상하지 못한 오류 — 병합 호출이 나갔는지 모르니 다음 확인에 맡긴다. */
+export function reasonMergeError(message: string): string {
+  return `병합 처리 중 오류: ${abbreviate(message, 200)} — 병합됐는지 다음 확인이 봅니다`;
 }
 
 /** 병합 대기 알림에 싣는 것. */

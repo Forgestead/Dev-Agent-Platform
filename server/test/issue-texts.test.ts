@@ -33,6 +33,7 @@ import {
   reasonCheckError,
   reasonForeign,
   reasonHeadBehind,
+  reasonMergeError,
   reasonMergeFailed,
   reasonPushFailed,
   reasonRebuttal,
@@ -350,8 +351,13 @@ describe('PR 뒤 답변·까닭', () => {
     expect(reasonFixFailed('boom')).toBe('수정 세션 실패: boom — 변경은 작업트리에 남김');
     expect(reasonPushFailed('rejected')).toBe('푸시 실패: rejected — 커밋을 풀어 변경을 작업트리에 남김');
     expect(reasonWorktree('no branch')).toBe('작업트리를 다시 만들지 못함: no branch');
-    expect(reasonMergeFailed(405, 'Merge commits are not allowed')).toBe('병합 실패(405): Merge commits are not allowed — 병합 방식을 확인하세요(설정 → 대상 프로젝트)');
+    // 405 는 병합 방식만이 아니라 브랜치 보호·승인 조건으로도 난다 — GitHub 의 문구와 함께(N3)
+    expect(reasonMergeFailed(405, 'GitHub 405 오류: Pull Request is not mergeable')).toBe(
+      '병합 실패(405): GitHub 405 오류: Pull Request is not mergeable — 병합 방식(설정 → 대상 프로젝트)·브랜치 보호·승인 조건을 확인하세요',
+    );
+    expect(reasonMergeFailed(405, '')).toBe('병합 실패(405) — 병합 방식(설정 → 대상 프로젝트)·브랜치 보호·승인 조건을 확인하세요');
     expect(reasonMergeFailed(422, 'Required status check is expected')).toBe('병합 실패(422): Required status check is expected');
+    expect(reasonMergeError('boom')).toBe('병합 처리 중 오류: boom — 병합됐는지 다음 확인이 봅니다');
     expect(reasonSyncFailed(['a.ts', '(올리지 않은 커밋)'])).toBe('원격과 맞추지 못함(안 올린 변경: a.ts, (올리지 않은 커밋)) — 「피드백」으로 다시 시키거나 중단하세요');
     expect(reasonSyncFailed([])).toBe('원격과 맞추지 못함 — 「피드백」으로 다시 시키거나 중단하세요');
     expect(REASON_MERGE_UNKNOWN).toBe('재시작으로 병합 결과를 모름 — 다음 확인이 병합 여부를 봅니다');
