@@ -105,3 +105,22 @@
 @media (max-width: 600px) {
   .scr-settings dialog.repo-pick { width: calc(100vw - 16px); max-width: none; height: 90vh; max-height: 90vh; }
 }
+
+/* 이슈 자동화 구획(#s=automation) */
+.scr-settings .autoRow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 8px 0; cursor: pointer; font-size: 13px; font-weight: 600; }
+.scr-settings .autoRow input { margin: 0; }
+.scr-settings .autoRow small { flex-basis: 100%; margin-left: 22px; font-weight: 400; }
+.scr-settings .autoNote { color: var(--warn); }
+
+/* 대상 프로젝트 칩의 설정 링크(톱니)와 프로젝트 설정 칸(#s=projects&p=…) */
+.scr-settings .chip .gear { display: inline-flex; align-items: center; color: inherit; opacity: .7; }
+.scr-settings .chip .gear:hover { opacity: 1; }
+.scr-settings #projSettings > h2 .pst { min-width: 0; overflow-wrap: anywhere; }
+.scr-settings .pserr { color: var(--err); margin-bottom: 6px; overflow-wrap: anywhere; }
+.scr-settings .psform { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 10px; align-items: center; margin: 6px 0 10px; }
+.scr-settings .psform label { font-size: 12.5px; font-weight: 600; color: var(--text2); }
+.scr-settings .psform input { width: 100%; min-width: 0; }
+.scr-settings .psform input.mono { font-family: var(--mono); font-size: 12.5px; }
+.scr-settings .psform input.mono:placeholder-shown { font-family: inherit; font-size: inherit; } /* 안내 글은 본문 글꼴로 */
+.scr-settings .psform .hint { grid-column: 2; margin-top: -2px; overflow-wrap: anywhere; }
+.scr-settings #psSuggest { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; margin-bottom: 8px; }

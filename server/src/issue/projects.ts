@@ -1,17 +1,30 @@
-import type { ProjectListItem, RejectedPath, RepoListItem, RepoListResult, SetProjectsResult } from '../api/settings.ts';
+import type { ActionResult } from '../api/common.ts';
+import type {
+  ProjectBranchSettings,
+  ProjectListItem,
+  ProjectSettingsValues,
+  ProjectSettingsView,
+  RejectedPath,
+  RepoListItem,
+  RepoListResult,
+  SetProjectsResult,
+} from '../api/settings.ts';
 import type { IssueConfig } from '../config/issue.ts';
 import { log } from '../log.ts';
 import type { Settings } from '../setting/settings.ts';
 import { type GitHubClient, GitHubError, type Project, type RepoList, ownerRepo } from './github-client.ts';
+import { projectSettingsOf, readProjectSettings, validBranchName, validVerifyCommand, writeProjectSettings } from './project-settings.ts';
 import type { IssueSessionStore } from './session-store.ts';
 import { sessionRef } from './session.ts';
 
 /**
  * 이슈 에이전트 대상 프로젝트: 목록(`bot_setting.projects`)·추가·삭제, 경로 해석(마지막 세그먼트 허용),
- * GitHub 저장소 조회 캐시, 화면 「GitHub에서 고르기」의 내 저장소 목록·일괄 저장. Java `IssueProjects` 와 같은 뜻이다.
+ * GitHub 저장소 조회 캐시(10분), 화면 「GitHub에서 고르기」의 내 저장소 목록·일괄 저장. Java `IssueProjects` 와 같은 뜻이다.
+ * 프로젝트 설정(`issue/project-settings.ts`)의 개발·배포 브랜치 해석·새 프로젝트의 개발 브랜치 감지·저장도 여기서 한다.
  *
- * 목록을 고치는 메서드(`addProjectChecked`·`removeProject`·`setProjects`·`mergeProjects`)는 GitHub 확인(`await`)을 사이에 둔
- * 읽기-고치기-쓰기라 한 줄로 세워 차례로 돌린다(Java 의 `synchronized` 자리). 그래서 넷 다 Promise 를 돌려준다.
+ * 목록을 고치는 메서드(`addProjectChecked`·`removeProject`·`setProjects`·`mergeProjects`)와 프로젝트 설정을 고치는 메서드
+ * (`saveSettings`·`mergeBranchSettings`)는 GitHub 확인(`await`)을 사이에 둔 읽기-고치기-쓰기라 한 줄로 세워 차례로 돌린다
+ * (Java 의 `synchronized` 자리). 그래서 모두 Promise 를 돌려준다.
  */
 
 /** 대상 프로젝트 상한. */
@@ -25,6 +38,12 @@ export const REPO_REFRESH_MIN_MS = 10_000;
 /** 목록 조회 실패 결과 유지 시간(밀리초). */
 export const REPO_FAILURE_CACHE_MS = 30_000;
 export const ORG_REJECTED = '조직 저장소는 대상으로 할 수 없습니다.';
+/** 저장소 정보(기본 브랜치 등) 기억 시간. 지나면 다시 읽는다 — 다시 읽기가 실패하면 지난 값을 쓴다. */
+export const PROJECT_CACHE_MS = 600_000;
+/** 새로 추가한 프로젝트에서 개발 브랜치로 찾아볼 이름(차례대로). 기본 브랜치에 닿으면 멈춘다. */
+export const DEV_BRANCH_CANDIDATES: readonly string[] = ['develop', 'dev'];
+/** 배포 브랜치를 정하지 않았을 때 찾아볼 이름(차례대로, 없으면 기본 브랜치). 기본 브랜치가 이 중 하나면 찾지 않고 그것을 쓴다. */
+export const DEPLOY_BRANCH_CANDIDATES: readonly string[] = ['main', 'master'];
 
 // ---------------------------------------------------------------- 설정 저장소(bot_setting)
 
@@ -69,7 +88,14 @@ function distinctTrimmed(items: readonly string[]): string[] {
 // ---------------------------------------------------------------- 결과 모양
 
 /** `IssueProjects` 가 쓰는 GitHub 호출. */
-export type ProjectsGitHub = Pick<GitHubClient, 'hasToken' | 'project' | 'ownRepos'>;
+export type ProjectsGitHub = Pick<GitHubClient, 'hasToken' | 'project' | 'ownRepos' | 'branchExists'>;
+
+/** 프로젝트 설정 저장 요청. null·없음 = 그대로, 빈 글 = 지움(개발 = 기본 브랜치, 배포 = 자동, 검사 = .env·자동 감지). */
+export interface ProjectSettingsInput {
+  readonly devBranch?: string | null;
+  readonly deployBranch?: string | null;
+  readonly verifyCommand?: string | null;
+}
 
 export type { ProjectListItem } from '../api/settings.ts';
 
@@ -113,7 +139,10 @@ export class IssueProjects {
 
   /** 프로젝트가 추가됐을 때 부를 동작(이슈 에이전트가 즉시 스캔을 건다). */
   #onAdded: () => void = () => {};
-  readonly #projectCache = new Map<string, Project>();
+  /** 저장소 정보와 읽은 시각(`PROJECT_CACHE_MS` 뒤 다시 읽는다). */
+  readonly #projectCache = new Map<string, { readonly at: number; readonly project: Project }>();
+  /** 자동으로 찾은 배포 브랜치(경로 소문자 → 이름·찾은 시각). 설정을 저장하면 지운다. */
+  readonly #deployCache = new Map<string, { readonly at: number; readonly branch: string }>();
   /** 진행 중인 저장소 조회. 같은 경로를 동시에 물으면 호출 하나를 함께 기다린다. */
   readonly #projectLookups = new Map<string, Promise<Project>>();
 
@@ -166,24 +195,39 @@ export class IssueProjects {
     return null;
   }
 
-  /** 저장소 정보(성공한 조회만 기억한다 — 삭제하거나 재시작할 때까지). */
+  /**
+   * 저장소 정보. 성공한 조회를 10분 기억하고, 지난 뒤 다시 읽기가 실패하면 지난 값을 쓴다
+   * (GitHub 가 잠깐 안 될 때 진행 중 세션이 멈추지 않게).
+   */
   project(path: string): Promise<Project> {
     const cached = this.#projectCache.get(path);
-    if (cached !== undefined) {
-      return Promise.resolve(cached);
+    if (cached !== undefined && this.#now() - cached.at < PROJECT_CACHE_MS) {
+      return Promise.resolve(cached.project);
     }
     let lookup = this.#projectLookups.get(path);
     if (lookup === undefined) {
       lookup = this.#github
         .project(path)
-        .then((p) => {
-          this.#projectCache.set(path, p);
-          return p;
-        })
+        .then(
+          (p) => {
+            this.#remember(path, p);
+            return p;
+          },
+          (e: unknown) => {
+            if (cached !== undefined) {
+              return cached.project;
+            }
+            throw e;
+          },
+        )
         .finally(() => this.#projectLookups.delete(path));
       this.#projectLookups.set(path, lookup);
     }
     return lookup;
+  }
+
+  #remember(path: string, p: Project): void {
+    this.#projectCache.set(path, { at: this.#now(), project: p });
   }
 
   /** 대상 프로젝트 목록(저장된 값 우선, 없으면 `ISSUE_PROJECTS`). 화면·메신저 명령으로 추가·삭제되며 다음 스캔부터 반영된다. */
@@ -239,15 +283,18 @@ export class IssueProjects {
       }
       cur.push(gp.path);
       writeIssueProjects(this.#settings, cur);
-      this.#projectCache.set(gp.path, gp);
+      this.#remember(gp.path, gp);
       log.info(`이슈 에이전트 대상 프로젝트 추가: ${gp.path} (id=${gp.id})`);
+      // 스캔보다 먼저 — 첫 세션이 감지한 개발 브랜치에서 갈라지게
+      const dev = await this.#detectDevBranch(gp.path);
       if (scan) {
         this.#onAdded();
       }
+      const devNote = dev === null ? '' : ` 개발 브랜치 ${dev}(자동 감지 — 설정에서 바꿀 수 있습니다).`;
       return {
         added: true,
         present: true,
-        message: `${gp.path} 를 대상 프로젝트에 추가했습니다. 라벨 '${this.#config.label}' 이슈를 바로 스캔합니다. (현재 ${cur.length}개)`,
+        message: `${gp.path} 를 대상 프로젝트에 추가했습니다.${devNote} 라벨 '${this.#config.label}' 이슈를 바로 스캔합니다. (현재 ${cur.length}개)`,
       };
     });
   }
@@ -404,6 +451,9 @@ export class IssueProjects {
         log.info(`이슈 에이전트 대상 프로젝트 일괄 저장: 추가 ${added.length}개, 삭제 ${removed.length}개, 거부 ${rejected.length}개 (현재 ${after.length}개)`);
       }
       if (added.length > 0) {
+        for (const a of added) {
+          await this.#detectDevBranch(a);
+        }
         this.#onAdded();
       }
       const result =
@@ -443,10 +493,238 @@ export class IssueProjects {
       if (added.length > 0) {
         writeIssueProjects(this.#settings, after);
         log.info(`구성 묶음 가져오기: 대상 프로젝트 추가 ${added.length}개, 거부 ${rejected.length}개 (현재 ${after.length}개)`);
+        for (const a of added) {
+          await this.#detectDevBranch(a);
+        }
         this.#onAdded();
       }
       const why = rejected.length === 0 ? '' : ` — ${rejected[0]!.reason}`;
       return `대상 프로젝트 추가 ${added.length} · 거부 ${rejected.length}${why}`;
+    });
+  }
+
+  // ---------------------------------------------------------------- 프로젝트 설정(개발·배포 브랜치·검사 명령)
+
+  /** 저장된 프로젝트 설정(대소문자 무시). */
+  settingsOf(path: string): ProjectSettingsValues {
+    return projectSettingsOf(this.#settings, path);
+  }
+
+  /** 프로젝트 설정의 검사 명령(없으면 null — 검증은 `.env` 의 `ISSUE_VERIFY_COMMANDS`·자동 감지로). */
+  verifyCommand(path: string): string | null {
+    return this.settingsOf(path).verifyCommand ?? null;
+  }
+
+  /** 개발 브랜치: 설정, 없으면 저장소 기본 브랜치. 보통 작업이 갈라지고 PR 을 올리는 곳. */
+  async devBranch(path: string): Promise<string> {
+    return this.settingsOf(path).devBranch ?? (await this.project(path)).defaultBranch;
+  }
+
+  /**
+   * 배포 브랜치: 설정, 없으면 기본 브랜치가 main·master 면 그것, 아니면 main → master → 기본 브랜치
+   * (찾은 값은 10분 기억, 다시 찾기가 실패하면 지난 값). hotfix 가 쓴다.
+   * 기본 브랜치가 master 인 저장소에 옛 main 이 남아 있어도 main 으로 가지 않게 기본 브랜치를 먼저 본다.
+   */
+  async deployBranch(path: string): Promise<string> {
+    const saved = this.settingsOf(path).deployBranch;
+    if (saved !== undefined) {
+      return saved;
+    }
+    const p = await this.project(path);
+    const key = p.path.toLowerCase();
+    const hit = this.#deployCache.get(key);
+    if (hit !== undefined && this.#now() - hit.at < PROJECT_CACHE_MS) {
+      return hit.branch;
+    }
+    try {
+      let branch = p.defaultBranch;
+      if (!DEPLOY_BRANCH_CANDIDATES.includes(p.defaultBranch)) {
+        for (const name of DEPLOY_BRANCH_CANDIDATES) {
+          if (await this.#github.branchExists(p.path, name)) {
+            branch = name;
+            break;
+          }
+        }
+      }
+      this.#deployCache.set(key, { at: this.#now(), branch });
+      return branch;
+    } catch (e) {
+      if (hit !== undefined) {
+        return hit.branch;
+      }
+      throw e;
+    }
+  }
+
+  /** 개발 브랜치를 정하지 않은 프로젝트에 develop·dev 가 있으면 그 이름(화면의 「개발 브랜치로 쓰기」 제안). 기본 브랜치에 닿으면 null. */
+  async suggestDevBranch(path: string): Promise<string | null> {
+    if (this.settingsOf(path).devBranch !== undefined) {
+      return null;
+    }
+    const p = await this.project(path);
+    for (const name of DEV_BRANCH_CANDIDATES) {
+      if (name === p.defaultBranch) {
+        return null;
+      }
+      if (await this.#github.branchExists(p.path, name)) {
+        return name;
+      }
+    }
+    return null;
+  }
+
+  /** 화면의 프로젝트 설정 칸(대상 프로젝트만). GitHub 조회가 실패하면 저장값과 `error` 만. */
+  async settingsView(path: string, envCommand: (path: string) => string | null): Promise<ProjectSettingsView> {
+    const wanted = trimSlashes(path);
+    const target = this.projects().find((c) => same(c, wanted));
+    if (target === undefined) {
+      return {
+        path: wanted,
+        saved: {},
+        defaultBranch: null,
+        devBranch: null,
+        deployBranch: null,
+        suggestDev: null,
+        envVerifyCommand: null,
+        error: '대상 프로젝트가 아닙니다.',
+      };
+    }
+    const saved = this.settingsOf(target);
+    const env = envCommand(target);
+    try {
+      const p = await this.project(target);
+      return {
+        path: target,
+        saved,
+        defaultBranch: p.defaultBranch,
+        devBranch: saved.devBranch ?? p.defaultBranch,
+        deployBranch: await this.deployBranch(target),
+        suggestDev: await this.suggestDevBranch(target),
+        envVerifyCommand: env,
+        error: null,
+      };
+    } catch (e) {
+      return {
+        path: target,
+        saved,
+        defaultBranch: null,
+        devBranch: saved.devBranch ?? null,
+        deployBranch: saved.deployBranch ?? null,
+        suggestDev: null,
+        envVerifyCommand: env,
+        error: `GitHub 에서 저장소 정보를 읽지 못했습니다: ${e instanceof GitHubError ? e.message : '알 수 없는 오류'}`,
+      };
+    }
+  }
+
+  /**
+   * 프로젝트 설정 저장(대상 프로젝트만). 브랜치는 저장된 값과 다를 때만 이름 검사 + 원격에 있는지 확인, 검사 명령은 한 줄.
+   * 진행 중인 세션은 시작할 때 정한 기준 브랜치를 그대로 쓴다. 목록 고치기와 같은 줄에 선다(감지·묶음 합치기와 겹치지 않게).
+   */
+  saveSettings(path: string | null | undefined, input: ProjectSettingsInput): Promise<ActionResult> {
+    return this.#changes(async () => {
+      const wanted = trimSlashes(path);
+      const target = this.projects().find((c) => same(c, wanted));
+      if (target === undefined) {
+        return { ok: false, result: `'${wanted}' 는 대상 프로젝트가 아닙니다.` };
+      }
+      const changes: Partial<Record<keyof ProjectSettingsValues, string | null>> = {};
+      const saved = this.settingsOf(target);
+      for (const key of ['devBranch', 'deployBranch'] as const) {
+        const raw = input[key];
+        if (raw == null) {
+          continue;
+        }
+        const name = raw.trim();
+        if (name === '') {
+          changes[key] = null;
+          continue;
+        }
+        if (name === saved[key]) {
+          // 저장된 값 그대로(화면은 칸을 모두 보낸다): 원격에 다시 묻지 않는다 — GitHub 가 안 될 때도 검사 명령만 바꿀 수 있게
+          changes[key] = name;
+          continue;
+        }
+        const problem = await this.#branchProblem(target, name);
+        if (problem !== null) {
+          return { ok: false, result: problem };
+        }
+        changes[key] = name;
+      }
+      if (input.verifyCommand != null) {
+        const cmd = input.verifyCommand.trim();
+        if (cmd !== '' && !validVerifyCommand(cmd)) {
+          return { ok: false, result: '검사 명령은 한 줄, 500자까지입니다.' };
+        }
+        changes.verifyCommand = cmd === '' ? null : cmd;
+      }
+      if (Object.keys(changes).length === 0) {
+        return { ok: false, result: '바꿀 값이 없습니다.' };
+      }
+      // 브랜치 확인(await) 뒤에 다시 읽는다
+      const cur = this.settingsOf(target);
+      const pick = (key: keyof ProjectSettingsValues): string | undefined => (key in changes ? (changes[key] ?? undefined) : cur[key]);
+      writeProjectSettings(this.#settings, target, {
+        devBranch: pick('devBranch'),
+        deployBranch: pick('deployBranch'),
+        verifyCommand: pick('verifyCommand'),
+      });
+      this.#deployCache.delete(target.toLowerCase());
+      log.info(`프로젝트 설정 저장: ${target} (${Object.keys(changes).join(', ')})`);
+      return { ok: true, result: `${target} 설정을 저장했습니다. 다음에 시작하는 세션부터 적용됩니다(진행 중인 세션은 시작할 때의 기준 브랜치를 씁니다).` };
+    });
+  }
+
+  /** 구성 묶음 내보내기: 프로젝트마다 개발·배포 브랜치만(검사 명령은 싣지 않는다 — 가져오기가 곧 셸 명령 실행이 된다). */
+  branchSettings(): Record<string, ProjectBranchSettings> {
+    const out: Record<string, ProjectBranchSettings> = {};
+    for (const [path, v] of Object.entries(readProjectSettings(this.#settings))) {
+      const b: { devBranch?: string; deployBranch?: string } = {};
+      if (v.devBranch !== undefined) {
+        b.devBranch = v.devBranch;
+      }
+      if (v.deployBranch !== undefined) {
+        b.deployBranch = v.deployBranch;
+      }
+      if (Object.keys(b).length > 0) {
+        out[path] = b;
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 구성 묶음 가져오기: 대상 프로젝트 항목의 개발·배포 브랜치만 합친다(이름 검사 + 원격에 있는지 확인, 검사 명령은 무시).
+   * 받을 것이 없으면(빈 객체·모양이 다름) null, 아니면 「프로젝트 설정 N · 거부 M」.
+   */
+  mergeBranchSettings(incoming: unknown): Promise<string | null> {
+    return this.#changes(async () => {
+      if (incoming === null || typeof incoming !== 'object' || Array.isArray(incoming)) {
+        return null;
+      }
+      const entries = Object.entries(incoming as Record<string, unknown>);
+      if (entries.length === 0) {
+        return null;
+      }
+      const targets = this.projects();
+      let applied = 0;
+      let rejected = Math.max(0, entries.length - MAX_REQUEST_PATHS);
+      for (const [raw, value] of entries.slice(0, MAX_REQUEST_PATHS)) {
+        const target = targets.find((c) => same(c, trimSlashes(raw)));
+        const wanted = target === undefined ? null : await this.#checkedBranches(target, value);
+        if (target === undefined || wanted === null) {
+          rejected++;
+          continue;
+        }
+        // 브랜치 확인(await) 뒤에 지금 값을 다시 읽어 합친다
+        writeProjectSettings(this.#settings, target, { ...this.settingsOf(target), ...wanted });
+        this.#deployCache.delete(target.toLowerCase());
+        applied++;
+      }
+      if (applied > 0) {
+        log.info(`구성 묶음 가져오기: 프로젝트 설정 ${applied}개, 거부 ${rejected}개`);
+      }
+      return `프로젝트 설정 ${applied} · 거부 ${rejected}`;
     });
   }
 
@@ -459,13 +737,80 @@ export class IssueProjects {
         return;
       }
       if (addIfAbsent(after, gp.path)) {
-        this.#projectCache.set(gp.path, gp);
+        this.#remember(gp.path, gp);
         added.push(gp.path);
       }
     } catch (e) {
       // GitHub 가 준 실패만 문구를 싣는다(그 글에는 토큰이 없다). 그 밖의 오류는 종류를 알 수 없어 고정 문구
       rejected.push({ path: p, reason: e instanceof GitHubError ? e.message : 'GitHub 에서 찾지 못했습니다.' });
     }
+  }
+
+  /**
+   * 새로 추가한 프로젝트의 개발 브랜치 감지: develop → dev 순으로 원격에 있는지 보고, 있으면 설정에 적는다.
+   * 기본 브랜치에 닿거나 못 찾으면 적지 않는다(없을 때의 값이 기본 브랜치라 같다). 이미 적힌 값(빼 둔 뒤 다시 넣은 프로젝트)은 덮지 않는다.
+   * GitHub 가 실패해도 추가는 그대로 둔다(경고만). 돌려주는 값: 적은 이름 또는 null. `#changes` 줄 안에서만 부른다.
+   */
+  async #detectDevBranch(path: string): Promise<string | null> {
+    if (this.settingsOf(path).devBranch !== undefined) {
+      return null;
+    }
+    let found: string | null = null;
+    try {
+      const p = await this.project(path);
+      for (const name of DEV_BRANCH_CANDIDATES) {
+        if (name === p.defaultBranch) {
+          break;
+        }
+        if (await this.#github.branchExists(p.path, name)) {
+          found = name;
+          break;
+        }
+      }
+    } catch (e) {
+      // GitHub 가 준 실패만 문구를 싣는다(그 밖의 오류 글에는 무엇이 섞였는지 알 수 없다)
+      log.warn(`개발 브랜치 감지 실패 ${path} — 기본 브랜치를 씁니다: ${e instanceof GitHubError ? e.message : '알 수 없는 오류'}`);
+      return null;
+    }
+    // 확인(await) 뒤에 다시 본다
+    if (found === null || this.settingsOf(path).devBranch !== undefined) {
+      return null;
+    }
+    writeProjectSettings(this.#settings, path, { ...this.settingsOf(path), devBranch: found });
+    log.info(`개발 브랜치 자동 감지: ${path} → ${found}`);
+    return found;
+  }
+
+  /** 브랜치 이름을 검사하고 원격에 있는지 본다. 받을 수 있으면 null, 아니면 사람이 읽는 까닭. */
+  async #branchProblem(path: string, name: string): Promise<string | null> {
+    if (!validBranchName(name)) {
+      return `브랜치 이름이 올바르지 않습니다: ${name}`;
+    }
+    try {
+      return (await this.#github.branchExists(path, name)) ? null : `${path} 에 '${name}' 브랜치가 없습니다.`;
+    } catch (e) {
+      return `브랜치를 확인하지 못했습니다: ${e instanceof GitHubError ? e.message : '알 수 없는 오류'}`;
+    }
+  }
+
+  /** 묶음의 한 항목에서 개발·배포 브랜치만 꺼내 검사한다. 하나라도 틀리거나 원격에 없으면(받을 것이 없어도) null. */
+  async #checkedBranches(path: string, value: unknown): Promise<ProjectBranchSettings | null> {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      return null;
+    }
+    const v = value as Record<string, unknown>;
+    const out: { devBranch?: string; deployBranch?: string } = {};
+    for (const key of ['devBranch', 'deployBranch'] as const) {
+      const b = v[key];
+      if (b === undefined || b === null) {
+        continue;
+      }
+      if (typeof b !== 'string' || (await this.#branchProblem(path, b.trim())) !== null) {
+        return null;
+      }
+      out[key] = b.trim();
+    }
+    return Object.keys(out).length === 0 ? null : out;
   }
 }
 

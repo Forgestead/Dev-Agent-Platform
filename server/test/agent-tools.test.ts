@@ -193,6 +193,15 @@ describe('금지 목록', () => {
     expect('curl -s -X POST http://127.0.0.1:8777/api/bundle/import --data @b.json').toContain(needle(d.find((p) => p.includes('api/bundle'))!));
   });
 
+  test('플랫폼 관리는 프로젝트 설정·이슈 자동화도 바꾸지 못한다(3.4.0)', () => {
+    const d = deny('FIX', true);
+    expect(d).toContain('Bash(curl *api/project-settings*)');
+    expect(d).toContain('Bash(curl *api/issue-automation*)');
+    expect('curl -s -X POST "http://127.0.0.1:8777/api/issue-automation?which=review&on=true"').toContain(
+      needle(d.find((p) => p.includes('api/issue-automation'))!),
+    );
+  });
+
   test('금지 패턴은 부분 문자열이라 하위 경로도 덮는다', () => {
     const d = deny('FIX', true);
     const projects = d.find((p) => p.includes('api/issues-projects'))!;

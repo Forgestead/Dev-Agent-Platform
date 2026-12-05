@@ -70,7 +70,7 @@ export const issueSession = sqliteTable(
     verifyResult: text('verify_result'),
     /** 컨벤션 작업 유형 = 브랜치 접두어(feature/fix/refactor/doc/hotfix) */
     workType: text('work_type'),
-    /** 작업트리 기준 브랜치(develop, hotfix 는 main) */
+    /** 세션 기준 브랜치: 시작할 때 정한 개발 브랜치(hotfix 는 수정 전에 배포 브랜치로 바꾼다). 작업트리와 PR 대상이 이것이다 */
     baseBranch: text('base_branch'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

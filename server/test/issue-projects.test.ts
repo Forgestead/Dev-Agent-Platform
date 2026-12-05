@@ -7,12 +7,14 @@ import {
   IssueProjects,
   MAX_PROJECTS,
   MAX_REQUEST_PATHS,
+  PROJECT_CACHE_MS,
   REPO_FAILURE_CACHE_MS,
   type ProjectsGitHub,
   type RepoListResult,
   readIssueProjects,
   writeIssueProjects,
 } from '../src/issue/projects.ts';
+import { projectSettingsOf, readProjectSettings, writeProjectSettings } from '../src/issue/project-settings.ts';
 import { IssueSessionStore } from '../src/issue/session-store.ts';
 import { DONE, FIXING, REVIEW_WAIT } from '../src/issue/session.ts';
 import { Settings } from '../src/setting/settings.ts';
@@ -235,6 +237,7 @@ describe('대상 프로젝트 — 목록 조회 오류(TC-026 ②)', () => {
       hasToken: () => true,
       project: () => Promise.reject(new Error(`내부 오류 ${TOKEN}`)),
       ownRepos: () => Promise.reject(new Error(`내부 오류 ${TOKEN}`)),
+      branchExists: () => Promise.reject(new Error(`내부 오류 ${TOKEN}`)),
     };
     const p = newProjects(TOKEN, CONFIG, broken);
 
@@ -679,5 +682,199 @@ describe('대상 프로젝트 — 겹친 변경', () => {
     expect(await first).toBe('스캔 실패');
     expect(await second).toContain('me/b 를 대상 프로젝트에 추가했습니다');
     expect(stored()).toEqual(['me/a', 'me/b']);
+  });
+});
+
+const branchOk = (name: string) => json(200, JSON.stringify({ name }));
+const repoWithDefault = (path: string, id: number, defaultBranch: string) =>
+  json(200, JSON.stringify({ id, full_name: path, default_branch: defaultBranch, html_url: `https://github.com/${path}`, owner: { type: 'User' } }));
+
+describe('대상 프로젝트 — 개발·배포 브랜치(설계서 4절)', () => {
+  test('추가: develop → dev 순으로 찾아 개발 브랜치로 적어 둔다(스캔을 걸기 전에)', async () => {
+    // 기본 브랜치 main
+    stubProject('me/new', 5);
+    server.on('GET /repos/me/new/branches/develop', branchOk('develop'));
+    let seenAtScan: string | undefined = 'not-called';
+    projects.setOnAdded(() => {
+      seenAtScan = projectSettingsOf(settings, 'me/new').devBranch;
+    });
+
+    const res = await projects.addProjectChecked('me/new', true);
+
+    expect(res.message).toBe(
+      "me/new 를 대상 프로젝트에 추가했습니다. 개발 브랜치 develop(자동 감지 — 설정에서 바꿀 수 있습니다). 라벨 'ai-fix' 이슈를 바로 스캔합니다. (현재 1개)",
+    );
+    expect(projectSettingsOf(settings, 'me/new')).toEqual({ devBranch: 'develop' });
+    expect(seenAtScan).toBe('develop');
+    expect(await projects.devBranch('me/new')).toBe('develop');
+  });
+
+  test('일괄 저장: dev 만 있으면 dev, 둘 다 없으면 적지 않는다(기본 브랜치)', async () => {
+    stubProject('me/a', 1);
+    stubProject('me/b', 2);
+    server.on('GET /repos/me/a/branches/dev', branchOk('dev'));
+
+    await projects.setProjects(['me/a', 'me/b']);
+
+    expect(readProjectSettings(settings)).toEqual({ 'me/a': { devBranch: 'dev' } });
+    expect(await projects.devBranch('me/b')).toBe('main');
+  });
+
+  test('기본 브랜치가 develop 이면 찾지도 적지도 않는다', async () => {
+    server.on('GET /repos/me/d', repoWithDefault('me/d', 9, 'develop'));
+
+    await projects.addProjectChecked('me/d', false);
+
+    expect(readProjectSettings(settings)).toEqual({});
+    expect(server.requests.some((r) => r.pathAndQuery.includes('/branches/'))).toBe(false);
+  });
+
+  test('감지가 실패해도 추가는 되고 기본 브랜치를 쓴다', async () => {
+    stubProject('me/new', 5);
+    server.on('GET /repos/me/new/branches/develop', json(500, '{"message":"boom"}'));
+
+    const res = await projects.addProjectChecked('me/new', true);
+
+    expect(res.added).toBe(true);
+    expect(readProjectSettings(settings)).toEqual({});
+    expect(scans).toBe(1);
+  });
+
+  test('이미 있던 프로젝트는 그대로 두고 제안만 한다', async () => {
+    store('me/old');
+    stubProject('me/old', 3);
+    server.on('GET /repos/me/old/branches/develop', branchOk('develop'));
+
+    expect(await projects.devBranch('me/old')).toBe('main');
+    expect(await projects.suggestDevBranch('me/old')).toBe('develop');
+    writeProjectSettings(settings, 'me/old', { devBranch: 'develop' });
+    expect(await projects.suggestDevBranch('me/old')).toBeNull();
+    expect(await projects.devBranch('me/old')).toBe('develop');
+  });
+
+  test('빼도 설정은 남고, 다시 넣으면 감지가 덮지 않는다', async () => {
+    writeProjectSettings(settings, 'me/new', { devBranch: 'release' });
+    stubProject('me/new', 5);
+    server.on('GET /repos/me/new/branches/develop', branchOk('develop'));
+
+    await projects.addProjectChecked('me/new', false);
+    expect(projectSettingsOf(settings, 'me/new')).toEqual({ devBranch: 'release' });
+    await projects.removeProject('me/new');
+    expect(projectSettingsOf(settings, 'me/new')).toEqual({ devBranch: 'release' });
+  });
+
+  test('배포 브랜치: 설정 → main → master → 기본, 찾은 값은 기억한다', async () => {
+    store('me/app');
+    server.on('GET /repos/me/app', repoWithDefault('me/app', 1, 'develop'));
+    server.on('GET /repos/me/app/branches/master', branchOk('master'));
+
+    expect(await projects.deployBranch('me/app')).toBe('master');
+    const asked = server.requests.length;
+    expect(await projects.deployBranch('me/app')).toBe('master');
+    // 기억한 값
+    expect(server.requests.length).toBe(asked);
+    writeProjectSettings(settings, 'me/app', { deployBranch: 'prod' });
+    expect(await projects.deployBranch('me/app')).toBe('prod');
+
+    // 기본 브랜치가 main 이면 묻지 않는다
+    stubProject('me/m', 2);
+    store('me/app', 'me/m');
+    expect(await projects.deployBranch('me/m')).toBe('main');
+    expect(server.requests.some((r) => r.pathAndQuery.startsWith('/repos/me/m/branches/'))).toBe(false);
+  });
+
+  test('배포 브랜치: 기본 브랜치가 master 면 남아 있는 옛 main 이 있어도 master', async () => {
+    store('me/legacy');
+    server.on('GET /repos/me/legacy', repoWithDefault('me/legacy', 4, 'master'));
+    server.on('GET /repos/me/legacy/branches/main', branchOk('main'));
+
+    expect(await projects.deployBranch('me/legacy')).toBe('master');
+    expect(server.requests.some((r) => r.pathAndQuery.startsWith('/repos/me/legacy/branches/'))).toBe(false);
+
+    // 기본 브랜치가 둘 다 아니면 main → master 순서
+    store('me/legacy', 'me/both');
+    server.on('GET /repos/me/both', repoWithDefault('me/both', 5, 'develop'));
+    server.on('GET /repos/me/both/branches/main', branchOk('main'));
+    server.on('GET /repos/me/both/branches/master', branchOk('master'));
+    expect(await projects.deployBranch('me/both')).toBe('main');
+  });
+
+  test('저장소 정보는 10분 뒤 다시 읽고, 다시 읽기가 실패하면 지난 값을 쓴다', async () => {
+    stubProject('me/ok', 7);
+    await projects.project('me/ok');
+    now += PROJECT_CACHE_MS - 1;
+    await projects.project('me/ok');
+    expect(server.requests).toHaveLength(1);
+
+    now += 2;
+    server.on('GET /repos/me/ok', repoWithDefault('me/ok', 7, 'trunk'));
+    expect((await projects.project('me/ok')).defaultBranch).toBe('trunk');
+    expect(server.requests).toHaveLength(2);
+
+    now += PROJECT_CACHE_MS;
+    server.on('GET /repos/me/ok', json(500, '{"message":"down"}'));
+    expect((await projects.project('me/ok')).defaultBranch).toBe('trunk');
+  });
+
+  test('설정 저장: 대상만, 있는 브랜치만, null 은 그대로·빈 글은 지움, 명령은 한 줄', async () => {
+    store('me/app');
+    stubProject('me/app', 1);
+    server.on('GET /repos/me/app/branches/develop', branchOk('develop'));
+
+    expect(await projects.saveSettings('other/x', { devBranch: 'develop' })).toEqual({ ok: false, result: "'other/x' 는 대상 프로젝트가 아닙니다." });
+    expect(await projects.saveSettings('me/app', { devBranch: 'nope' })).toEqual({ ok: false, result: "me/app 에 'nope' 브랜치가 없습니다." });
+    expect(await projects.saveSettings('me/app', { devBranch: 'a..b' })).toEqual({ ok: false, result: '브랜치 이름이 올바르지 않습니다: a..b' });
+    expect(await projects.saveSettings('me/app', { verifyCommand: 'a\nb' })).toEqual({ ok: false, result: '검사 명령은 한 줄, 500자까지입니다.' });
+    expect(await projects.saveSettings('me/app', {})).toEqual({ ok: false, result: '바꿀 값이 없습니다.' });
+
+    const ok = await projects.saveSettings('ME/APP', { devBranch: ' develop ', verifyCommand: './gradlew test' });
+    expect(ok.ok).toBe(true);
+    expect(readProjectSettings(settings)).toEqual({ 'me/app': { devBranch: 'develop', verifyCommand: './gradlew test' } });
+    expect(projects.verifyCommand('Me/App')).toBe('./gradlew test');
+
+    await projects.saveSettings('me/app', { devBranch: null, verifyCommand: '' });
+    expect(projectSettingsOf(settings, 'me/app')).toEqual({ devBranch: 'develop' });
+    expect(projects.verifyCommand('me/app')).toBeNull();
+  });
+
+  test('설정 저장: 저장된 값과 같은 브랜치는 원격에 묻지 않는다(GitHub 가 안 돼도 검사 명령만 바꿀 수 있다)', async () => {
+    store('me/app');
+    writeProjectSettings(settings, 'me/app', { devBranch: 'develop', deployBranch: 'release' });
+    server.on('GET /repos/me/app', json(500, '{"message":"down"}'));
+    server.on('GET /repos/me/app/branches/develop', json(500, '{"message":"down"}'));
+    server.on('GET /repos/me/app/branches/release', json(500, '{"message":"down"}'));
+    server.on('GET /repos/me/app/branches/hotfix-base', json(500, '{"message":"down"}'));
+
+    // 화면은 칸 셋을 모두 보낸다 — 브랜치 둘은 그대로, 검사 명령만 바뀜
+    const ok = await projects.saveSettings('me/app', { devBranch: ' develop ', deployBranch: 'release', verifyCommand: './gradlew test' });
+    expect(ok.ok).toBe(true);
+    expect(projectSettingsOf(settings, 'me/app')).toEqual({ devBranch: 'develop', deployBranch: 'release', verifyCommand: './gradlew test' });
+    expect(server.requests.some((r) => r.pathAndQuery.includes('/branches/'))).toBe(false);
+
+    // 바뀐 브랜치는 지금처럼 원격에 묻는다
+    const changed = await projects.saveSettings('me/app', { deployBranch: 'hotfix-base' });
+    expect(changed.ok).toBe(false);
+    expect(changed.result).toStartWith('브랜치를 확인하지 못했습니다');
+    expect(projectSettingsOf(settings, 'me/app').deployBranch).toBe('release');
+  });
+
+  test('묶음: 개발·배포 브랜치만 내보내고, 들여올 때는 대상·있는 브랜치만 받는다(검사 명령은 무시)', async () => {
+    store('me/app');
+    stubProject('me/app', 1);
+    writeProjectSettings(settings, 'me/app', { devBranch: 'develop', verifyCommand: './gradlew test' });
+    expect(projects.branchSettings()).toEqual({ 'me/app': { devBranch: 'develop' } });
+
+    server.on('GET /repos/me/app/branches/release', branchOk('release'));
+    const note = await projects.mergeBranchSettings({
+      'me/app': { deployBranch: 'release', verifyCommand: 'echo 가져온 명령' },
+      // 대상이 아니다
+      'me/other': { devBranch: 'develop' },
+      'me/app2': 'x',
+    });
+
+    expect(note).toBe('프로젝트 설정 1 · 거부 2');
+    expect(projectSettingsOf(settings, 'me/app')).toEqual({ devBranch: 'develop', deployBranch: 'release', verifyCommand: './gradlew test' });
+    expect(await projects.mergeBranchSettings({})).toBeNull();
+    expect(await projects.mergeBranchSettings(['me/app'])).toBeNull();
   });
 });

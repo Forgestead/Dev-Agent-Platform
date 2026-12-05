@@ -330,6 +330,18 @@ export function hasRealSummary(summary: string | null | undefined): boolean {
   return body !== null && body !== '' && !body.startsWith('⏱');
 }
 
+/**
+ * 설계안을 사람 확인 없이 넘겨도 되는지(설계 확인 자동): `## 확인 필요` 절이 **있고** 그 본문이 비었거나 「없음」뿐이다
+ * (앞뒤 공백·마침표·`-` 허용). 절이 없으면 false — `section()` 은 절이 없으면 글 전체를 돌려주므로 그것으로 판정하지 않는다.
+ */
+export function designNeedsNoConfirm(design: string | null | undefined): boolean {
+  if (design == null) {
+    return false;
+  }
+  const body = sectionBody(design, '확인 필요');
+  return body !== null && /^[\s.-]*(?:없음)?[\s.-]*$/.test(body);
+}
+
 /** `## 제목` 절의 본문(없으면 글 전체). */
 export function section(text: string | null | undefined, title: string): string {
   if (text == null) {

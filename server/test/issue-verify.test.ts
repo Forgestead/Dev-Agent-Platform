@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { VerifyConfig } from '../src/config/issue.ts';
-import { type Check, VerifyService, type VerifyServiceOptions, allOk, checkStatus, parseVerdict, report } from '../src/issue/verify.ts';
+import { type Check, VerifyService, type VerifyServiceOptions, allOk, anyCheckPassed, checkStatus, parseVerdict, report } from '../src/issue/verify.ts';
 import { isWindows, shellLine } from '../src/platform/os.ts';
 
 /**
@@ -125,6 +125,18 @@ describe('빌드 명령 선택', () => {
     expect(svc('repo=make').configuredCommand(null)).toBeNull();
     expect(svc('repo=make;other/repo=cmake').configuredCommand('grp/repo')).toBe('make'); // 끝부분 일치는 먼저 나온 것
     expect(svc('repo=a=b').configuredCommand('grp/repo')).toBe('a=b'); // 첫 = 에서만 나눈다
+  });
+
+  test('프로젝트 설정의 검사 명령이 .env 보다 먼저다(빈 값이면 .env)', () => {
+    const own = new Map([['grp/repo', 'npm test']]);
+    const v = svc('grp/repo=npm run lint', {}, { projectCommand: (p) => own.get(p) ?? null });
+    expect(v.configuredCommand('grp/repo')).toBe('npm test');
+    expect(v.envCommand('grp/repo')).toBe('npm run lint');
+    expect(v.buildCommand(wt, 'grp/repo')).toEqual(shellLine('npm test'));
+    own.set('grp/repo', '  ');
+    expect(v.configuredCommand('grp/repo')).toBe('npm run lint');
+    expect(v.configuredCommand('grp/other')).toBeNull();
+    expect(v.configuredCommand(null)).toBeNull();
   });
 
   test('설정 접근자', () => {
@@ -269,11 +281,11 @@ describe('바뀐 파일에 따른 검사', () => {
     const checks = await svc('').runChecks(wt, 'grp/repo', changed, () => false);
     expect(checks).toEqual([
       { name: 'JSP 컴파일 2개', ok: true, skipped: true, output: 'JSP 컴파일 검사는 제공하지 않아 건너뜀 — 리뷰어가 코드로 확인', elapsedMs: 0 },
-      { name: '빌드', ok: true, skipped: true, output: '빌드 명령을 정하지 못해 건너뜀(.env 의 ISSUE_VERIFY_COMMANDS 에 지정 가능)', elapsedMs: 0 },
+      { name: '빌드', ok: true, skipped: true, output: '빌드 명령을 정하지 못해 건너뜀(설정 → 대상 프로젝트의 검사 명령 또는 .env 의 ISSUE_VERIFY_COMMANDS 에 지정 가능)', elapsedMs: 0 },
     ]);
     expect(allOk(checks)).toBe(true);
     expect(report(checks)).toBe(
-      '- [SKIP] JSP 컴파일 2개\n    JSP 컴파일 검사는 제공하지 않아 건너뜀 — 리뷰어가 코드로 확인\n- [SKIP] 빌드\n    빌드 명령을 정하지 못해 건너뜀(.env 의 ISSUE_VERIFY_COMMANDS 에 지정 가능)',
+      '- [SKIP] JSP 컴파일 2개\n    JSP 컴파일 검사는 제공하지 않아 건너뜀 — 리뷰어가 코드로 확인\n- [SKIP] 빌드\n    빌드 명령을 정하지 못해 건너뜀(설정 → 대상 프로젝트의 검사 명령 또는 .env 의 ISSUE_VERIFY_COMMANDS 에 지정 가능)',
     );
   });
 
@@ -307,6 +319,29 @@ describe('바뀐 파일에 따른 검사', () => {
     },
     60_000,
   );
+
+  // PATH 를 비워 node 를 못 찾게 한다. Windows 는 환경변수 이름(Path)의 대소문자가 섞여 PATH 를 바꿔도 그대로 찾을 수 있어 뺀다
+  test.skipIf(isWindows())('node 를 실행할 수 없으면 JS 검사를 통과가 아니라 건너뜀으로 적는다', async () => {
+    writeFileSync(join(wt, 'a.js'), 'const a = 1;\n');
+    const saved = process.env.PATH;
+    process.env.PATH = wt;
+    try {
+      const checks = await svc('').runChecks(wt, 'grp/repo', ['a.js'], () => false);
+      expect(checks[0]).toMatchObject({ name: 'JS 문법(node --check) 1개', ok: true, skipped: true });
+      expect(checks[0]!.output).toStartWith('SKIP a.js\n    실행 불가(');
+      expect(anyCheckPassed(checks)).toBe(false);
+    } finally {
+      restoreEnv('PATH', saved);
+    }
+  });
+
+  test('실제로 돌아 통과한 검사가 있는지(건너뜀·실패는 세지 않는다)', () => {
+    const check = (ok: boolean, skipped: boolean): Check => ({ name: 'x', ok, skipped, output: '', elapsedMs: 0 });
+    expect(anyCheckPassed([])).toBe(false);
+    expect(anyCheckPassed([check(true, true), check(true, true)])).toBe(false);
+    expect(anyCheckPassed([check(false, false)])).toBe(false);
+    expect(anyCheckPassed([check(true, true), check(true, false)])).toBe(true);
+  });
 
   test('중단이 요청돼 있으면 아무 검사도 돌리지 않는다', async () => {
     writeFileSync(join(wt, 'pom.xml'), '<project/>');

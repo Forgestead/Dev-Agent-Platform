@@ -228,6 +228,37 @@ describe('용도별 실행 구성', () => {
     expect(env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS).toBeUndefined();
   });
 
+  test('세션 환경: 이슈 에이전트·질의 세션은 git·gh 자격을 끊고, 작업 공간·플랫폼 관리는 그대로', async () => {
+    const e = engine([ok(), ok(), ok(), ok()], {
+      osEnv: { PATH: '/bin', GITHUB_TOKEN: 'secret', GH_TOKEN: 'gho_os', SSH_AUTH_SOCK: '/tmp/agent.sock' },
+      // MCP 의 ${GH_TOKEN} 값이 세션 환경에 얹혀도 이슈·질의 세션에서는 지워진다
+      mcpFor: () => ({ servers: { gh: { command: 'gh-mcp' } }, tools: ['mcp__gh'], env: { GH_TOKEN: 'gho_mcp' }, usageHint: 'MCP: gh.' }),
+    });
+    await e.agent.run(request());
+    await e.agent.run(request({ overrides: { source: 'research' } }));
+    await e.agent.run(request({ overrides: { source: 'workspace', access: { permission: { mode: 'bypass' }, mcpServers: ['gh'] } } }));
+    await e.agent.run(request({ stage: 'FIX', overrides: { source: 'maintain' } }));
+    const envs = e.calls.map((c) => c.options.env!);
+    for (const env of envs) {
+      expect(env.GITHUB_TOKEN).toBeUndefined(); // 앱 비밀은 어느 세션에도
+    }
+    for (const env of envs.slice(0, 2)) {
+      expect(env.GIT_CONFIG_KEY_0).toBe('credential.helper');
+      expect(env.GIT_TERMINAL_PROMPT).toBe('0');
+      expect(env.GIT_SSH_COMMAND).toBe('false');
+      expect(env.GH_CONFIG_DIR).toBeString();
+      expect(env.GH_TOKEN).toBeUndefined();
+      expect(env.SSH_AUTH_SOCK).toBeUndefined();
+    }
+    for (const env of envs.slice(2)) {
+      expect(env.GIT_CONFIG_COUNT).toBeUndefined();
+      expect(env.GH_CONFIG_DIR).toBeUndefined();
+      expect(env.SSH_AUTH_SOCK).toBe('/tmp/agent.sock');
+    }
+    expect(envs[2]!.GH_TOKEN).toBe('gho_mcp'); // 작업 공간: 고른 MCP 의 값
+    expect(envs[3]!.GH_TOKEN).toBe('gho_os'); // 플랫폼 관리: 사용자 MCP 를 싣지 않는다 — 물려받은 값
+  });
+
   test('수정: 편집 허용, 개발 모델, 이어 쓰기, 수정 단계의 턴 상한', async () => {
     const e = engine(ok());
     e.settings.set('agent_dev_model', 'opus');

@@ -6,6 +6,7 @@ import type { CodingAgent, RunInfo, RunRequest, RunResult } from '../../src/agen
 import { issueConfig, type IssueConfig } from '../../src/config/issue.ts';
 import { type AppDatabase, openMemoryDatabase } from '../../src/db/database.ts';
 import { IssueAgentService } from '../../src/issue/agent-service.ts';
+import { type IssueAutomation, issueAutomation } from '../../src/issue/automation.ts';
 import { IssueEventBus, type IssueEventView } from '../../src/issue/event-bus.ts';
 import { GitHubError, type Issue, type Project, type RepoList } from '../../src/issue/github-client.ts';
 import { IssueNotifier, type WaitTarget } from '../../src/issue/notifier.ts';
@@ -383,6 +384,8 @@ export interface Harness {
   notifications: Notifications;
   projects: IssueProjects;
   settings: Settings;
+  /** 설정 → 이슈 자동화(진짜 — bot_setting). */
+  automation: IssueAutomation;
   /** 메신저로 나간 글. */
   sent: Sent[];
   alerts: string[];
@@ -420,6 +423,7 @@ export function harness(options: HarnessOptions = {}): Harness {
   const events = new IssueEventBus(database.db, now);
   const notifications = new Notifications(database.db, now);
   const projects = new IssueProjects(config, github, settings, sessions, now);
+  const automation = issueAutomation(settings);
   const refs = new IssueReferences({ github, git, events, projects });
   const prompts = new IssuePrompts(config, (id) => refs.referenceNote(id));
   const sent: Sent[] = [];
@@ -451,6 +455,7 @@ export function harness(options: HarnessOptions = {}): Harness {
     usage: usagePort,
     models: () => ({ designModel: 'opus', designEffort: 'high', devModel: 'sonnet', devEffort: 'medium', verifyModel: 'haiku', verifyEffort: 'low' }),
     alerts: alertPort,
+    automation,
     now,
     newId: () => `agent-session-${++ids}`,
   });
@@ -467,6 +472,7 @@ export function harness(options: HarnessOptions = {}): Harness {
     notifications,
     projects,
     settings,
+    automation,
     sent,
     alerts,
     usage,

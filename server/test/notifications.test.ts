@@ -38,6 +38,15 @@ describe('이슈 안내문 분류', () => {
     expect(issueLevel('수정 완료 — 검증 1회차 (shop#12): 빌드·정적검사 후 독립 리뷰어가 확인합니다.')).toBe('info');
   });
 
+  test('자동 진행 알림은 info — 「설계안」·「실패」 규칙보다 먼저', () => {
+    expect(issueLevel('설계안(자동 진행) shop#12 — 로그인 오류')).toBe('info');
+    // 이슈 제목의 「실패」를 실패 알림으로 읽지 않는다
+    expect(issueLevel('설계안(자동 진행) shop#12 — 로그인 실패 수정')).toBe('info');
+    expect(issueLevel('수정 완료(자동 진행) shop#12')).toBe('info');
+    // 자동이 아닌 설계안은 그대로
+    expect(issueLevel('설계안 shop#12 — 로그인 오류')).toBe('wait');
+  });
+
   test('실패·경고·완료 수준', () => {
     expect(issueLevel('실패 shop#12 (FIXING)')).toBe('err');
     expect(issueLevel('⚠️ 푸시 실패 shop#12')).toBe('err');

@@ -8,6 +8,7 @@ import {
   closesIssue,
   commitTypeFor,
   conventionalTitle,
+  designNeedsNoConfirm,
   feedbackTypeLine,
   firstLine,
   hasFeedbackPrefix,
@@ -265,5 +266,20 @@ describe('글 도우미', () => {
     expect(abbreviate('abcdef', 3)).toBe('abc…');
     expect(abbreviate('abc', 3)).toBe('abc');
     expect(abbreviate(null, 3)).toBe('');
+  });
+
+  test('설계 확인을 넘겨도 되는지: 「## 확인 필요」가 있고 비었거나 「없음」뿐', () => {
+    const d = (body: string) => `## 작업 유형\nfix\n## 원인\nA.java:10\n## 확인 필요\n${body}`;
+    for (const ok of ['없음', ' 없음. ', '- 없음', '-  없음.', '', '\n\n']) {
+      expect(designNeedsNoConfirm(d(ok)), JSON.stringify(ok)).toBe(true);
+    }
+    for (const ask of ['- 기존 API 를 바꿔도 되는지', '없음 — 다만 배포 시각 확인', '없음\n- 그런데 DB 는?', '"없음"', '**없음**']) {
+      expect(designNeedsNoConfirm(d(ask)), ask).toBe(false);
+    }
+    // 절이 없으면 넘기지 않는다(section() 은 글 전체를 준다)
+    expect(designNeedsNoConfirm('## 작업 유형\nfix\n## 원인\nA')).toBe(false);
+    // 다음 절 앞에서 끝난다
+    expect(designNeedsNoConfirm('## 확인 필요\n없음\n## 답변\n네')).toBe(true);
+    expect(designNeedsNoConfirm(null)).toBe(false);
   });
 });

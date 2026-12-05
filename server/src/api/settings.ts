@@ -162,3 +162,49 @@ export interface BundleImportResult {
   readonly result: string;
   readonly errors: string[];
 }
+
+// ---------------------------------------------------------------- 프로젝트 설정 · 이슈 자동화
+
+/** 프로젝트의 브랜치 설정. 구성 묶음에 싣는 것은 이 둘뿐이다. */
+export interface ProjectBranchSettings {
+  /** 개발 브랜치 — 보통 작업이 갈라지고 Draft PR 을 올리는 곳. 없으면 저장소 기본 브랜치. */
+  readonly devBranch?: string;
+  /** 배포 브랜치 — hotfix 가 갈라지고 PR 을 올리는 곳. 없으면 기본 브랜치가 main·master 면 그것, 아니면 main → master → 기본 브랜치 순으로 찾는다. */
+  readonly deployBranch?: string;
+}
+
+/** 프로젝트 설정(`bot_setting.project_settings` 의 한 항목). */
+export interface ProjectSettingsValues extends ProjectBranchSettings {
+  /** 검증 단계의 빌드 명령. 있으면 `.env` 의 `ISSUE_VERIFY_COMMANDS` 그 저장소 항목보다 먼저다. 구성 묶음에 싣지 않는다. */
+  readonly verifyCommand?: string;
+}
+
+/** `GET /api/project-settings?path=` */
+export interface ProjectSettingsView {
+  readonly path: string;
+  /** 저장된 값(없는 키는 빠진다). */
+  readonly saved: ProjectSettingsValues;
+  /** 저장소 기본 브랜치(조회 실패면 null). */
+  readonly defaultBranch: string | null;
+  /** 지금 쓰는 개발·배포 브랜치(저장값 또는 자동). 조회가 실패하면 저장값만, 없으면 null. */
+  readonly devBranch: string | null;
+  readonly deployBranch: string | null;
+  /** 개발 브랜치를 정하지 않은 프로젝트에 develop·dev 가 있으면 그 이름(「개발 브랜치로 쓰기」 제안). */
+  readonly suggestDev: string | null;
+  /** `.env` 의 `ISSUE_VERIFY_COMMANDS` 에 이 저장소 항목이 있으면 그 명령(저장값이 없을 때 쓴다). */
+  readonly envVerifyCommand: string | null;
+  /** 대상이 아니거나 GitHub 조회가 실패했을 때 사람이 읽는 글. */
+  readonly error: string | null;
+}
+
+/** `GET /api/issue-automation` */
+export interface IssueAutomationView {
+  /** 설계 확인 자동(`issue_auto_design`). */
+  readonly autoDesign: boolean;
+  /** 리뷰 확인 자동(`issue_auto_review`). */
+  readonly autoReview: boolean;
+  /** 검증 단계가 켜져 있는지(`ISSUE_VERIFY_ENABLED`). */
+  readonly verifyEnabled: boolean;
+  /** 독립 리뷰어가 도는지(검증 켜짐 + `ISSUE_VERIFY_REVIEWER`). 아니면 PASS 가 생기지 않아 리뷰 확인 자동은 돌지 않는다. */
+  readonly reviewerEnabled: boolean;
+}

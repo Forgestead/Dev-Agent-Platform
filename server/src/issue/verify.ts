@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 
 import type { VerifyConfig } from '../config/issue.ts';
 import { cleanEnv } from '../platform/child-env.ts';
+import { blockCredentials, emptyGhConfigDir } from '../platform/credential-block.ts';
 import { isWindows, shellLine, viaShell } from '../platform/os.ts';
 import { killTree } from '../platform/process-tree.ts';
 import { type IssueSession, sessionRef } from './session.ts';
@@ -16,6 +17,7 @@ import { section } from './texts.ts';
  * - 프로젝트 빌드 명령 — `ISSUE_VERIFY_COMMANDS` 의 프로젝트별 명령, 없으면 pom.xml → `mvn -o -q compile`, gradle → `gradlew compileJava`
  *
  * 리뷰어 프롬프트 생성과 판정 해석도 여기 둔다. 실행 중 중단이 요청되면 돌던 검사를 죽이고 다음 검사로 넘어가지 않는다.
+ * 검사 명령은 자격 차단 환경(`platform/credential-block.ts`)에서 돈다 — `GH_TOKEN`·ssh-agent 가 있어야 하는 빌드는 여기서 실패한다.
  *
  * 보고서 글(`[OK]/[SKIP]/[FAIL]`, 검사 이름, 건너뜀·타임아웃 문구)과 리뷰어 프롬프트는 화면 계약이다 —
  * 에이전트 화면의 검증 탭이 이 틀로 배지를 그리고, 질의 검증도 `parseVerdict` 를 다시 쓴다.
@@ -40,6 +42,8 @@ export interface VerifyServiceOptions {
   readonly now?: () => number;
   /** 검사 명령이 도는 동안 중단 요청을 확인하는 주기. */
   readonly abortPollMs?: number;
+  /** 프로젝트 설정(설정 → 대상 프로젝트)의 검사 명령. 있으면 `.env` 의 `ISSUE_VERIFY_COMMANDS` 보다 먼저다. */
+  readonly projectCommand?: (projectPath: string) => string | null;
 }
 
 /** 리뷰어 프롬프트에 쓰는 세션 필드. */
@@ -63,11 +67,13 @@ export class VerifyService {
   readonly #verify: VerifyConfig;
   readonly #now: () => number;
   readonly #abortPollMs: number;
+  readonly #projectCommand: ((projectPath: string) => string | null) | null;
 
   constructor(verify: VerifyConfig, options: VerifyServiceOptions = {}) {
     this.#verify = verify;
     this.#now = options.now ?? Date.now;
     this.#abortPollMs = options.abortPollMs ?? ABORT_POLL_MS;
+    this.#projectCommand = options.projectCommand ?? null;
   }
 
   cfg(): VerifyConfig {
@@ -108,19 +114,26 @@ export class VerifyService {
       // node --check 는 파일 1개씩: 하나라도 실패하면 FAIL
       let sb = '';
       let ok = true;
+      let ran = 0;
       const t0 = this.#now();
       for (const f of js) {
         if (aborted()) {
           break; // 중단됐으면 남은 파일은 돌리지 않는다
         }
         const c = await this.#exec(`node --check ${f}`, worktree, ['node', '--check', f], JS_CHECK_TIMEOUT_MS, aborted);
+        if (c.skipped) {
+          // node 가 없다(실행 불가): 통과로 적지 않는다 — 돈 검사가 없으면 리뷰 확인 자동이 올리지 않는다
+          sb += `SKIP ${f}\n${indent(c.output)}\n`;
+          continue;
+        }
+        ran += 1;
         sb += `${c.ok ? 'OK   ' : 'FAIL '}${f}\n`;
         if (!c.ok) {
           ok = false;
           sb += `${indent(c.output)}\n`;
         }
       }
-      out.push({ name: `JS 문법(node --check) ${js.length}개`, ok, skipped: false, output: sb.trim(), elapsedMs: this.#now() - t0 });
+      out.push({ name: `JS 문법(node --check) ${js.length}개`, ok, skipped: ran === 0, output: sb.trim(), elapsedMs: this.#now() - t0 });
     }
     if (jsp.length > 0 && !aborted()) {
       out.push({
@@ -134,7 +147,7 @@ export class VerifyService {
     if (!aborted()) {
       const build = this.buildCommand(worktree, projectPath);
       if (build === null) {
-        out.push({ name: '빌드', ok: true, skipped: true, output: '빌드 명령을 정하지 못해 건너뜀(.env 의 ISSUE_VERIFY_COMMANDS 에 지정 가능)', elapsedMs: 0 });
+        out.push({ name: '빌드', ok: true, skipped: true, output: '빌드 명령을 정하지 못해 건너뜀(설정 → 대상 프로젝트의 검사 명령 또는 .env 의 ISSUE_VERIFY_COMMANDS 에 지정 가능)', elapsedMs: 0 });
       } else {
         out.push(await this.#exec(`빌드: ${displayCmd(build).join(' ')}`, worktree, build, this.#verify.commandTimeoutMs, aborted));
       }
@@ -142,7 +155,7 @@ export class VerifyService {
     return out;
   }
 
-  /** 프로젝트별 설정 명령 → 없으면 빌드 도구 자동 감지. null 이면 생략. */
+  /** 프로젝트 설정 → `.env` → 빌드 도구 자동 감지. null 이면 생략. */
   buildCommand(worktree: string, projectPath: string | null | undefined): string[] | null {
     const configured = this.configuredCommand(projectPath);
     if (configured !== null) {
@@ -163,8 +176,19 @@ export class VerifyService {
     return null;
   }
 
-  /** `group/repo=cmd;group/repo2=cmd` 에서 이 프로젝트의 명령. 대소문자 무시, 끝부분(repo) 일치도 받는다. */
+  /** 이 프로젝트의 검사 명령: 프로젝트 설정 → `.env` 의 `ISSUE_VERIFY_COMMANDS`. 없으면 null(빌드 도구 자동 감지로). */
   configuredCommand(projectPath: string | null | undefined): string | null {
+    if (projectPath != null && this.#projectCommand !== null) {
+      const own = (this.#projectCommand(projectPath) ?? '').trim();
+      if (own !== '') {
+        return own;
+      }
+    }
+    return this.envCommand(projectPath);
+  }
+
+  /** `group/repo=cmd;group/repo2=cmd` 에서 이 프로젝트의 명령. 대소문자 무시, 끝부분(repo) 일치도 받는다. */
+  envCommand(projectPath: string | null | undefined): string | null {
     const all = this.#verify.commands;
     if (all == null || all.trim() === '' || projectPath == null) {
       return null;
@@ -199,7 +223,8 @@ export class VerifyService {
     const t0 = this.#now();
     const done = (ok: boolean, skipped: boolean, output: string): Check => ({ name, ok, skipped, output, elapsedMs: this.#now() - t0 });
 
-    const env = cleanEnv();
+    // 세션이 고친 빌드 스크립트를 봇이 돌린다 — 이슈 세션과 같은 자격 차단(사용자의 git·gh 인증을 실수로 쓰지 않게)
+    const env = blockCredentials(cleanEnv(), emptyGhConfigDir());
     // 데몬 금지(남은 데몬이 작업 폴더의 파일을 잡는다). Windows 는 환경변수 이름의 대소문자를 가리지 않는다
     const gradleOpts = (isWindows() ? Object.keys(env).find((k) => k.toUpperCase() === 'GRADLE_OPTS') : undefined) ?? 'GRADLE_OPTS';
     env[gradleOpts] = `${env[gradleOpts] ?? ''} -Dorg.gradle.daemon=false`.trim();
@@ -286,6 +311,11 @@ export function checkStatus(c: Pick<Check, 'ok' | 'skipped'>): CheckStatus {
 
 export function allOk(checks: readonly Check[]): boolean {
   return checks.every((c) => c.ok || c.skipped);
+}
+
+/** 실제로 돌아 통과한 검사가 하나라도 있는지(건너뜀·「실행 불가」는 돈 것이 아니다). 리뷰 확인 자동의 조건이다. */
+export function anyCheckPassed(checks: readonly Check[]): boolean {
+  return checks.some((c) => c.ok && !c.skipped);
 }
 
 /** 검사 결과를 마크다운(메신저·대시보드 공용)으로. */

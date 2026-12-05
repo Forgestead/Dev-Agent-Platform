@@ -12,6 +12,7 @@ import { bundleRoutes } from '../http/bundle-routes.ts';
 import { doctorRoutes } from '../http/doctor-routes.ts';
 import { agentSettingsRoutes } from '../http/agent-settings-routes.ts';
 import { issueRoutes } from '../http/issue-routes.ts';
+import { issueSettingsRoutes } from '../http/issue-settings-routes.ts';
 import { maintainRoutes } from '../http/maintain-routes.ts';
 import { mcpRoutes } from '../http/mcp-routes.ts';
 import { notificationRoutes } from '../http/notification-routes.ts';
@@ -23,6 +24,7 @@ import { routineRoutes } from '../http/routine-routes.ts';
 import { skillRoutes } from '../http/skill-routes.ts';
 import { workspaceRoutes } from '../http/workspace-routes.ts';
 import { IssueAgentService } from '../issue/agent-service.ts';
+import { issueAutomation } from '../issue/automation.ts';
 import { IssueEventBus } from '../issue/event-bus.ts';
 import { GitRunner } from '../issue/git-runner.ts';
 import { GitHubClient } from '../issue/github-client.ts';
@@ -118,6 +120,10 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
   const refs = new IssueReferences({ github, git, events, projects });
   const prompts = new IssuePrompts(config.issue, (id) => refs.referenceNote(id));
   const notifier = new IssueNotifier({ issue: config.issue, notifications, alerts, usage, channel: issueChannel(messenger, choices) });
+  // 설정 → 이슈 자동화(PR 전 두 확인의 자동 통과)
+  const automation = issueAutomation(settings);
+  // 검사 명령: 설정 → 대상 프로젝트의 「검사 명령」이 `.env` 의 ISSUE_VERIFY_COMMANDS 보다 먼저
+  const verifier = new VerifyService(config.issue.verify, { projectCommand: (p) => projects.verifyCommand(p) });
   const issues = new IssueAgentService({
     config: config.issue,
     port: config.port,
@@ -126,7 +132,7 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     agent,
     sessions,
     events,
-    verifier: new VerifyService(config.issue.verify),
+    verifier,
     refs,
     projects,
     notifier,
@@ -134,6 +140,7 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     usage,
     models: () => agentConfig.models(),
     alerts,
+    automation,
   });
   const issueScheduler = new IssueScheduler(issues, config.issue);
 
@@ -221,6 +228,8 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
   return {
     routes: [
       issueRoutes({ service: issues, events, usage }),
+      // 설정 → 대상 프로젝트의 프로젝트 설정 칸·「이슈 자동화」 구획(이슈 에이전트가 꺼져 있어도 저장은 된다)
+      issueSettingsRoutes({ projects, automation, verify: verifier }),
       researchRoutes(research),
       routineRoutes(routines),
       workspaceRoutes(workspaces),

@@ -7,6 +7,7 @@ import type { IssueConfig } from '../config/issue.ts';
 import { log } from '../log.ts';
 import { type Alerts, errorText } from '../ops/alerts.ts';
 import type { AgentModels } from '../setting/agent-settings.ts';
+import type { IssueAutomation } from './automation.ts';
 import { CLAUDE, ERROR, GIT, INFO, type IssueEventBus, type IssueEventView, REMOTE, REPLY, STATE } from './event-bus.ts';
 import type { GitRunner } from './git-runner.ts';
 import { type GitHubClient, type Issue, isClosed, isTrustedAssociation, ownerRepo, type Project } from './github-client.ts';
@@ -43,6 +44,7 @@ import {
   closesIssue,
   commitTypeFor,
   conventionalTitle,
+  designNeedsNoConfirm,
   DIFF,
   feedbackTypeLine,
   firstLine,
@@ -60,7 +62,7 @@ import {
   STATUS,
   uniqueBranch,
 } from './texts.ts';
-import { allOk, checkStatus, parseVerdict, report as checkReport, type Verdict, type VerifyService } from './verify.ts';
+import { allOk, anyCheckPassed, checkStatus, parseVerdict, report as checkReport, type Verdict, type VerifyService } from './verify.ts';
 import { WorkQueue } from './work-queue.ts';
 
 /**
@@ -164,6 +166,8 @@ export interface IssueAgentDeps {
   readonly usage: { isLimited(): boolean; limitUntilText(): string | null };
   readonly models: () => AgentModels;
   readonly alerts: Alerts;
+  /** 설정 → 이슈 자동화: PR 전 두 확인의 자동 통과(판정할 때마다 읽는다). */
+  readonly automation: Pick<IssueAutomation, 'autoDesign' | 'autoReview'>;
   readonly now?: () => number;
   /** 에이전트 세션 id(UUID)를 만든다. */
   readonly newId?: () => string;
@@ -968,11 +972,20 @@ export class IssueAgentService {
     }
     events.emit(id, STATE, `${NEW} → ${ANALYZING}`, ANALYZING);
     notifier.sendSelf(`${PFX}분석 시작: ${sessionRef(s)} — ${s.issueTitle}\n소스를 받아 원인/설계를 정리합니다. (수 분 소요)`);
+    // 설계 확인 자동일 때 보낼 안내(「바로 수정을 시작합니다」). 중단되지 않은 것을 확인한 뒤에 보낸다
+    let autoText: string | null = null;
     try {
       const r = await this.#analyzeCore(s, '분석');
       s.designText = r.text;
-      this.#toWait(s, DESIGN_WAIT);
-      this.#notifyWait(s, await this.#designMessage(s, r.text));
+      if (this.#autoDesign(s, r.text)) {
+        // 설계 확인 자동: 기다리는 상태(DESIGN_WAIT)를 거치지 않는다 — 설계안은 알리기만 하고(답변 버튼 없음) 바로 수정한다.
+        // 대기 세대도 오르지 않는다(답변을 받는 상태가 아니다)
+        this.#saveIfStateUnchanged(s);
+        autoText = await this.#designMessage(s, r.text, true);
+      } else {
+        this.#toWait(s, DESIGN_WAIT);
+        this.#notifyWait(s, await this.#designMessage(s, r.text));
+      }
     } catch (e) {
       if (e instanceof UsageLimitError) {
         // 한도: 실패가 아니라 큐로 되돌려 리셋 뒤 다시 분석한다
@@ -982,6 +995,20 @@ export class IssueAgentService {
         return;
       }
       await this.#fail(s, '분석 단계', e);
+      return;
+    }
+    if (autoText !== null) {
+      // 분석·안내를 만드는 동안(await) DB 의 상태가 바뀌었거나 중단을 눌렀으면 「바로 수정을 시작합니다」를 보내지 않는다 —
+      // 중단된 세션이 수정을 시작한다는 안내와 중단 안내를 함께 받지 않게
+      if (sessions.find(id)?.state !== ANALYZING) {
+        return;
+      }
+      if (this.#abortRequested.has(id)) {
+        await this.#abort(id, '사용자 요청');
+        return;
+      }
+      notifier.sendSelf(autoText);
+      await this.#proceedDesignAuto(s);
     }
   }
 
@@ -1054,9 +1081,14 @@ export class IssueAgentService {
     return false;
   }
 
-  /** READY 세션을 사용자에게 보여 준다(DESIGN_WAIT). */
+  /** READY 세션을 사용자에게 보여 준다(DESIGN_WAIT). 설계 확인 자동이 맞으면 알리기만 하고 바로 수정한다. */
   async #present(id: number): Promise<void> {
     const { sessions, events } = this.#d;
+    const ready = sessions.find(id);
+    if (ready !== null && ready.state === READY && this.#autoDesign(ready, ready.designText ?? '')) {
+      await this.#presentAuto(id, await this.#designMessage(ready, ready.designText ?? '', true));
+      return;
+    }
     if (this.#activeCount() >= this.#concurrency || !sessions.claimState(id, READY, DESIGN_WAIT)) {
       return;
     }
@@ -1071,6 +1103,45 @@ export class IssueAgentService {
     this.#prefetchIfPossible();
   }
 
+  /**
+   * 선분석 결과를 설계 확인 없이 수정으로 잇는다. 안내문은 먼저 만들어 왔다 — 자리를 잡은(READY → FIXING 조건부 쓰기) 뒤에는
+   * 기다리지 않고 바로 수정으로 간다(그 사이 대기열 즉시 중단이 끼어들 틈이 없게).
+   */
+  async #presentAuto(id: number, text: string): Promise<void> {
+    const { sessions, events, notifier } = this.#d;
+    if (this.#activeCount() >= this.#concurrency || !sessions.claimState(id, READY, FIXING)) {
+      return; // 자리가 없거나 그 사이 중단됐다
+    }
+    const s = sessions.find(id);
+    if (s === null) {
+      return;
+    }
+    s.state = READY; // 전이 기록의 from 상태(#fix 가 READY → FIXING 으로 남긴다)
+    events.emit(id, INFO, '선분석 결과 — 확인할 점이 없어 바로 수정합니다');
+    notifier.sendSelf(text);
+    this.#prefetchIfPossible();
+    await this.#proceedDesignAuto(s);
+  }
+
+  /** 설계 확인 자동인지: 켜져 있고 hotfix 가 아니며 설계안의 「## 확인 필요」가 비었거나 「없음」. 재설계(#reviseDesign)는 부르지 않는다. */
+  #autoDesign(s: IssueSession, design: string): boolean {
+    return this.#d.automation.autoDesign() && s.workType !== 'hotfix' && designNeedsNoConfirm(design);
+  }
+
+  /** 설계 확인을 자동으로 넘긴다. 그 사이 중단을 눌렀으면 중단하고, 아니면 설계 승인과 같은 첫 수정을 한다. */
+  async #proceedDesignAuto(s: IssueSession): Promise<void> {
+    if (this.#abortRequested.has(s.id)) {
+      await this.#abort(s.id, '사용자 요청');
+      return;
+    }
+    this.#d.events.emit(s.id, REPLY, '자동 진행: 설계 확인 — 확인 필요 없음(설정 → 이슈 자동화)');
+    try {
+      await this.#fix(s, null, null, true);
+    } catch (e) {
+      await this.#fail(s, `${s.state} 단계`, e);
+    }
+  }
+
   /** 분석 공통: 세션 worktree 준비 → 이슈·코멘트 수집 → 에이전트 분석. */
   async #analyzeCore(s: IssueSession, label: string): Promise<RunResult> {
     const { projects, github, git, refs, events, prompts } = this.#d;
@@ -1081,8 +1152,9 @@ export class IssueAgentService {
     if (untrusted !== null) {
       throw new Error(`신뢰할 수 없는 작성자의 이슈라 분석하지 않습니다: ${untrusted}`);
     }
-    // 컨벤션: 작업 유형과 관계없이 항상 저장소 기본 브랜치 기준으로 작업트리를 만든다(브랜치 {유형}/{이슈 번호}, PR 대상도 기본 브랜치)
-    const base = p.defaultBranch;
+    // 세션 기준 브랜치: 시작할 때 프로젝트의 개발 브랜치(설정, 없으면 기본 브랜치)로 정해 두고 끝까지 쓴다.
+    // hotfix 는 유형이 정해진 뒤 수정 전에 배포 브랜치로 다시 받는다(#fix). 한도로 되돌아와 다시 분석할 때는 정한 값을 그대로 쓴다
+    const base = s.baseBranch ?? (await projects.devBranch(p.path));
     s.baseBranch = base;
     this.#saveIfStateUnchanged(s);
     events.emit(id, GIT, `소스 준비: fetch → origin/${base} 기준 세션 worktree 생성 (이슈 #${s.issueNumber})`);
@@ -1118,21 +1190,52 @@ export class IssueAgentService {
   async #applyWorkType(s: IssueSession, design: string, forcedType: string | null): Promise<void> {
     const type = forcedType ?? parseWorkType(design, this.#config.prefixes) ?? s.workType ?? 'fix';
     s.workType = type;
-    const base = (await this.#d.projects.project(s.projectPath)).defaultBranch;
+    const base = await this.#baseLabel(s);
     this.#d.events.emit(s.id, INFO, `작업 유형 ${type} → 브랜치 ${this.#d.git.branchName(type, s.issueNumber)} (${base} 기준, PR → 같은 브랜치)`);
   }
 
-  async #designMessage(s: IssueSession, design: string): Promise<string> {
-    return `${PFX}설계안 ${sessionRef(s)} — ${s.issueTitle}\n${s.issueUrl}\n\n${design}\n\n${await this.#branchPlan(s)}\n\n${askDesign()}`;
+  /** 설계안 알림. `auto` 면 확인을 묻지 않고 바로 수정한다는 안내(설계 확인 자동). */
+  async #designMessage(s: IssueSession, design: string, auto = false): Promise<string> {
+    const head = `${PFX}${auto ? '설계안(자동 진행)' : '설계안'} ${sessionRef(s)} — ${s.issueTitle}\n${s.issueUrl}`;
+    const tail = auto ? `확인할 점이 없어 바로 수정을 시작합니다(설정 → 이슈 자동화). 멈추려면 ${this.#dashboardUrl(s)} 에서 「중단」.` : askDesign();
+    return `${head}\n\n${design}\n\n${await this.#branchPlan(s, auto)}\n\n${tail}`;
   }
 
-  /** 승인할 때 확인할 브랜치 계획 한 줄(컨벤션). */
-  async #branchPlan(s: IssueSession): Promise<string> {
-    const p = await this.#d.projects.project(s.projectPath);
+  /** 승인할 때 확인할 브랜치 계획(컨벤션). hotfix 는 배포 브랜치 기준과, 분석과 기준이 다르면 다시 받는다는 것을 적는다. */
+  async #branchPlan(s: IssueSession, auto = false): Promise<string> {
     const branch = this.#d.git.branchName(s.workType ?? 'fix', s.issueNumber);
-    return (
-      `## 브랜치 계획\n${branch} ← ${p.defaultBranch} 기준, PR → ${p.defaultBranch}` + "\n유형을 바꾸려면 피드백으로 '작업 유형: refactor' 처럼 알려 주세요."
-    );
+    const base = await this.#baseLabel(s);
+    let out = `## 브랜치 계획\n${branch} ← ${base} 기준, PR → ${base}`;
+    if (s.workType === 'hotfix') {
+      out += `\nhotfix 는 배포 브랜치(${base}) 기준으로 고칩니다.`;
+      if (s.baseBranch !== null && s.baseBranch !== base) {
+        out += ` 분석은 ${s.baseBranch} 코드로 했으니 수정 전에 작업트리를 origin/${base} 로 다시 받습니다.`;
+      }
+    }
+    if (!auto) {
+      out += "\n유형을 바꾸려면 피드백으로 '작업 유형: refactor' 처럼 알려 주세요.";
+    }
+    return out;
+  }
+
+  /**
+   * 이 세션이 갈라질(그리고 PR 을 올릴) 브랜치: hotfix 는 배포 브랜치,
+   * 그 밖은 세션을 시작할 때 정한 기준(없으면 지금의 개발 브랜치).
+   */
+  async #plannedBase(s: IssueSession): Promise<string> {
+    if (s.workType === 'hotfix') {
+      return this.#d.projects.deployBranch(s.projectPath);
+    }
+    return s.baseBranch ?? this.#d.projects.devBranch(s.projectPath);
+  }
+
+  /** 안내문에 쓸 기준 브랜치 — 저장소 조회가 실패해도 던지지 않는다(안내 때문에 세션이 실패로 닫히지 않게). */
+  async #baseLabel(s: IssueSession): Promise<string> {
+    try {
+      return await this.#plannedBase(s);
+    } catch {
+      return s.workType === 'hotfix' ? '배포 브랜치(확인 실패)' : (s.baseBranch ?? '개발 브랜치(확인 실패)');
+    }
   }
 
   #dashboardUrl(s: IssueSession): string {
@@ -1321,8 +1424,10 @@ export class IssueAgentService {
           await this.#reviseDesign(s, raw);
         }
       } else if (approve && note !== null) {
-        // 코멘트가 붙은 진행: 반영되지 않은 요청을 둔 채 푸시하지 않는다 → 추가 수정 뒤 다시 리뷰 확인
-        events.emit(id, INFO, '진행과 함께 온 코멘트 — 푸시 전에 반영합니다(수정·검증 뒤 다시 리뷰 확인)');
+        // 코멘트가 붙은 진행: 반영되지 않은 요청을 둔 채 푸시하지 않는다 → 추가 수정·검증 뒤 다시 리뷰 확인
+        // (리뷰 확인 자동이 켜져 있으면 그 검증이 통과·PASS 일 때 묻지 않고 올린다 — 모든 검증 회차에 같다)
+        const then = this.#d.automation.autoReview() ? '수정·검증 뒤 통과·리뷰어 PASS 면 리뷰 확인 자동으로 바로 올림' : '수정·검증 뒤 다시 리뷰 확인';
+        events.emit(id, INFO, `진행과 함께 온 코멘트 — 푸시 전에 반영합니다(${then})`);
         await this.#fix(s, note, null);
       } else if (approve) {
         await this.#push(s);
@@ -1366,22 +1471,24 @@ export class IssueAgentService {
   /**
    * 코드 수정. `feedback` 이 null 이면 설계 승인 뒤의 첫 수정이다.
    * `approveNote`: 설계 승인과 함께 온 코멘트 — 설계안에 더해 따를 추가 지시로 프롬프트에 붙인다.
+   * `auto`: 설계 확인 자동으로 시작했다(알림 문구만 다르다).
    */
-  async #fix(s: IssueSession, feedback: string | null, approveNote: string | null): Promise<void> {
+  async #fix(s: IssueSession, feedback: string | null, approveNote: string | null, auto = false): Promise<void> {
     const { notifier, refs, projects, events, git, sessions, prompts, usage } = this.#d;
     const first = feedback === null;
     if (!first) {
       s.feedbackRounds += 1;
     }
     this.#transition(s, FIXING);
-    notifier.sendSelf(PFX + (first ? '설계 승인 — 코드 수정을 시작합니다. (수 분 소요)' : '피드백 반영해 코드를 추가 수정합니다…'));
+    const start = first ? `${auto ? '설계 확인 자동' : '설계 승인'} — 코드 수정을 시작합니다. (수 분 소요)` : '피드백 반영해 코드를 추가 수정합니다…';
+    notifier.sendSelf(PFX + start);
     await refs.ensureReferences(s, null); // 다시 띄운 뒤의 피드백 회차여도 참고 저장소 worktree·안내를 되살린다
 
     let rebased: string | null = null;
     if (first) {
-      // 기준 브랜치(저장소 기본 브랜치)가 분석 때와 달라졌으면 작업트리를 그 기준으로 다시 받는다
+      // 기준 브랜치: 보통 작업은 세션을 시작할 때 정한 것 그대로, hotfix 는 배포 브랜치 — 다르면 작업트리를 그 기준으로 다시 받는다
       const p = await projects.project(s.projectPath);
-      const want = p.defaultBranch;
+      const want = await this.#plannedBase(s);
       if (s.baseBranch === null || want !== s.baseBranch) {
         events.emit(s.id, GIT, `기준 브랜치 변경 ${s.baseBranch} → ${want} (작업 유형 ${s.workType}): 작업트리 재생성`);
         await git.prepare(p.path, p.httpUrl, want, s.issueNumber);
@@ -1416,6 +1523,10 @@ export class IssueAgentService {
         }
         // 아직 아무것도 못 고쳤으면 설계 확인 대기로 되돌려 리셋 뒤 「진행」으로 다시 시작할 수 있게
         events.emit(s.id, ERROR, `${e.message} — 변경 없음, 설계 확인 대기로 되돌립니다`, errorText(e));
+        if (rebased !== null) {
+          // 이번에 다시 받은 기준(hotfix 의 배포 브랜치)을 비운다 — 유형을 바꿔 다시 진행하면 그 유형의 기준에서 다시 받게
+          s.baseBranch = null;
+        }
         this.#toWait(s, DESIGN_WAIT);
         this.#notifyWait(
           s,
@@ -1627,6 +1738,17 @@ export class IssueAgentService {
     events.emit(id, pass ? INFO : ERROR, head + (checksOk ? '' : ' — 봇 검사 실패') + (verdict === 'FAIL' ? ' — 리뷰어 FAIL' : ''), report);
 
     if (pass) {
+      if (checksOk && verdict === 'PASS' && this.#d.automation.autoReview()) {
+        // 리뷰 확인 자동: 봇 검사 OK + 리뷰어 PASS 일 때만(판정 불명·리뷰어 꺼짐·검증 꺼짐은 사람이 본다)
+        if (!anyCheckPassed(checks)) {
+          // 봇 검사가 모두 건너뜀(빌드 명령 없음·실행 불가)이면 리뷰어 판정 하나로 올리지 않는다
+          events.emit(id, INFO, '리뷰 확인 자동 건너뜀 — 봇 검사가 돌지 않음');
+          await this.#toReviewWait(s, `${head} — 봇 검사가 돌지 않아 자동으로 올리지 않았습니다`);
+          return;
+        }
+        await this.#autoPush(s, head);
+        return;
+      }
       await this.#toReviewWait(s, head + (verdict === 'UNKNOWN' && cfg.reviewer ? ' — 리뷰어 판정을 읽지 못해 봇 검사 결과만 반영' : ''));
       return;
     }
@@ -1635,6 +1757,32 @@ export class IssueAgentService {
       return;
     }
     await this.#toReviewWait(s, `${head} — 자동 재수정 상한(${cfg.maxRetries}회) 도달. 실패 내역을 보고 피드백을 주거나 중단해 주세요.`);
+  }
+
+  /**
+   * 리뷰 확인을 자동으로 넘긴다: 리뷰 확인 알림 대신 요약(변경 요약·검증·diff stat)을 보내고 바로 푸시·Draft PR.
+   * 대기 상태를 거치지 않으므로 답변을 받지 않고 대기 세대도 오르지 않는다. 그 사이 온 중단은 여기와 `#push` 가 본다.
+   */
+  async #autoPush(s: IssueSession, verifyLine: string): Promise<void> {
+    const { git, events, notifier } = this.#d;
+    const dir = this.#dirOf(s);
+    const changed = await git.hasChanges(dir);
+    const stat = changed ? (await git.diffStat(dir)).trim() : '';
+    if (this.#abortRequested.has(s.id)) {
+      throw new Error('검증 뒤 중단 요청'); // 부르는 쪽의 #fail 이 중단으로 처리한다
+    }
+    if (!changed) {
+      // 올릴 변경이 없다(「검증」으로 다시 돌렸는데 작업트리가 비었다 등): 「바로 커밋·푸시」를 알리지 않고 사람이 본다
+      events.emit(s.id, INFO, '리뷰 확인 자동 건너뜀 — 올릴 변경이 없음');
+      await this.#toReviewWait(s, `${verifyLine} — 올릴 변경이 없어 자동으로 올리지 않았습니다`);
+      return;
+    }
+    events.emit(s.id, REPLY, '자동 진행: 리뷰 확인 — 봇 검사 통과 · 리뷰어 PASS(설정 → 이슈 자동화)');
+    notifier.sendSelf(
+      `${PFX}수정 완료(자동 진행) ${sessionRef(s)}\n\n${s.changeSummary ?? ''}\n\n## 검증\n${verifyLine}` +
+        `\n\n## git diff --stat\n${stat === '' ? '(변경 없음)' : stat}\n\n리뷰 확인 자동 — 바로 커밋·푸시하고 Draft PR 을 올립니다.`,
+    );
+    await this.#push(s);
   }
 
   /** 리뷰 대기로 전이 + 보고(변경 요약 · 검증 결과 · diff stat). */
@@ -1670,9 +1818,10 @@ export class IssueAgentService {
     this.#transition(s, PUSHING);
     const p = await projects.project(s.projectPath);
     let branch = git.branchName(s.workType ?? 'fix', s.issueNumber); // 컨벤션: {유형}/{이슈 번호}
-    const prBase = p.defaultBranch; // PR 대상 = 기본 브랜치(작업트리 기준과 같다)
+    // PR 대상 = 세션 기준 브랜치(작업트리를 받은 곳)
+    const prBase = s.baseBranch ?? (await this.#plannedBase(s));
     if (s.baseBranch === null) {
-      s.baseBranch = p.defaultBranch;
+      s.baseBranch = prBase;
     }
     await this.#ensureChangeSummary(s); // 중단·한도로 보고가 없으면 diff 로 요약·커밋 메시지를 새로 만든다
     const commitMsg = this.#commitMessage(s);

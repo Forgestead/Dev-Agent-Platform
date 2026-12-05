@@ -87,11 +87,12 @@ const SETTINGS_SECTIONS = [
   { sec: 'system', ready: '#doctorList .doc', form: null },
   { sec: 'agent', ready: '#modelHint', form: null },
   { sec: 'projects', ready: '#projList > *', form: null },
+  { sec: 'automation', ready: '#autoDesignChk', form: null },
   { sec: 'skills', ready: '#skillList > *', form: { button: '+ 스킬 추가', field: '#sfName' } },
   { sec: 'mcp', ready: '#mcpCustom > *', form: { button: '+ 서버 추가', field: '#mfName' } },
 ] as const;
 
-test('TC-024 390px: 설정의 다섯 구획 가로 넘침 없음(추가 폼을 연 상태 포함)', { tag: ['@core'] }, async ({ page }, testInfo) => {
+test('TC-024 390px: 설정의 여섯 구획 가로 넘침 없음(추가 폼을 연 상태 포함)', { tag: ['@core'] }, async ({ page }, testInfo) => {
   const errors = collectConsoleErrors(page);
   await page.setViewportSize({ width: NARROW, height: 844 });
   const ui = await openScreen(page, '/settings#s=system');
