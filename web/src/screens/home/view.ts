@@ -104,7 +104,7 @@ export function kpis(d: HomeData): Kpi[] {
       value: String(ports.length - badPorts.length),
       small: ` / ${ports.length} 정상`,
       sub: badPorts.length ? `${badPorts.map((p) => p.label).join(', ')} 확인 필요` : '메신저 · 코딩 에이전트',
-      href: '/platform',
+      href: '/settings#s=system',
       hot: badPorts.some((p) => p.status === 'down'),
     },
     {
@@ -158,7 +158,7 @@ export function alerts(d: HomeData): Alert[] {
     });
   }
   for (const p of (d.platform?.ports ?? []).filter((x) => x.status !== 'ok')) {
-    out.push({ kind: p.status === 'down' ? 'err' : 'warn', title: p.label, text: ` (${p.provider}) — ${p.summary}`, href: '/platform', action: '연동 확인' });
+    out.push({ kind: p.status === 'down' ? 'err' : 'warn', title: p.label, text: ` (${p.provider}) — ${p.summary}`, href: '/settings#s=system', action: '연동 확인' });
   }
   return out;
 }

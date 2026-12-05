@@ -84,7 +84,7 @@ const addOptions = (scope: Scope) => scope.locator('#projChips select[aria-label
 // Only the research screen reads its options; screens share the page, whose address follows the shown tab, so count by API.
 const LIST_READS = ['/api/issues-projects', '/api/research/options'];
 const optionsReads = (m: Mock) => m.log.filter((l) => l.api === '/api/research/options').length;
-// The agent screen reads the target list (the platform screen too, but it stays hidden or idle while these are counted).
+// The agent screen reads the target list (the settings screen's projects section too, but it stays hidden or idle while these are counted).
 const targetReads = (m: Mock) => m.log.filter((l) => l.api === '/api/issues-projects').length;
 // A screen's content (React screens share the page — scope text lookups to it). Toasts sit outside the screens.
 const researchOf = (page: Page): Locator => page.locator('.scr-research');
@@ -102,19 +102,20 @@ async function warmAgentAndResearch(page: Page): Promise<{ agent: Locator; resea
   return { agent, research };
 }
 
-async function saveFromPlatform(scope: Scope, page: Page, selected: string[]): Promise<void> {
-  await goTab(scope, '플랫폼');
-  const platform = page;
-  await platform.locator('#repoOpenBtn').click();
-  await expect(platform.locator('#rpList input[data-p]')).toHaveCount(FIVE.length);
-  const boxes = platform.locator('#rpList input[data-p]');
+async function saveFromSettings(scope: Scope, page: Page, selected: string[]): Promise<void> {
+  await goTab(scope, '설정');
+  const settings = page;
+  await settings.locator('.snav a[data-sec="projects"]').click();
+  await settings.locator('#repoOpenBtn').click();
+  await expect(settings.locator('#rpList input[data-p]')).toHaveCount(FIVE.length);
+  const boxes = settings.locator('#rpList input[data-p]');
   for (let i = 0; i < FIVE.length; i++) {
     const box = boxes.nth(i);
     const want = selected.includes(FIVE[i]);
     if ((await box.isChecked()) !== want) await box.setChecked(want);
   }
-  await platform.locator('#rpSave').click();
-  await expect(platform.locator('#repoDlg')).toBeHidden();
+  await settings.locator('#rpSave').click();
+  await expect(settings.locator('#repoDlg')).toBeHidden();
 }
 
 async function expectNoAccountName(page: Page): Promise<void> {
@@ -134,7 +135,7 @@ test.afterEach(async ({ context }) => {
   await context.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
-test('TC-032 ① 대상 0개로 에이전트·리서치를 띄운 뒤 플랫폼에서 5개 저장 → 탭 이동만으로 반영', TAG, async ({ page, context }, testInfo) => {
+test('TC-032 ① 대상 0개로 에이전트·리서치를 띄운 뒤 설정에서 5개 저장 → 탭 이동만으로 반영', TAG, async ({ page, context }, testInfo) => {
   const errors = collectErrors(page);
   await maskSystemPaths(context);
   const m = await mockTargets(context, []);
@@ -143,12 +144,12 @@ test('TC-032 ① 대상 0개로 에이전트·리서치를 띄운 뒤 플랫폼�
   await shot(page, testInfo, 'research-empty-before');
   await pastInitial(page);
 
-  await saveFromPlatform(page, page, FIVE);
+  await saveFromSettings(page, page, FIVE);
   expect(m.sets).toEqual([FIVE]);
-  await shot(page, testInfo, 'platform-saved');
+  await shot(page, testInfo, 'settings-saved');
 
-  const platform = page;
-  await goTab(platform, '에이전트');
+  const settings = page;
+  await goTab(settings, '에이전트');
   await expect(agent.locator('#pfilter')).toBeVisible();
   await expect(agent.locator('#pfilter option')).toHaveCount(FIVE.length + 1);
   await agent.locator('#btnNew').click();
@@ -187,8 +188,8 @@ test('TC-032 ② 모델·effort·질문·고른 칩은 유지하고 빠진 프�
   await shot(page, testInfo, 'before-save-two-chips');
   await pastInitial(page);
 
-  // From the research page (the first screen opened) go to platform and save without the first project.
-  await saveFromPlatform(ui, page, FIVE.slice(1, 3));
+  // From the research page (the first screen opened) go to settings and save without the first project.
+  await saveFromSettings(ui, page, FIVE.slice(1, 3));
   await goTab(page, '리서치');
 
   await expect(ui.locator('#projChips .pc.sel')).toHaveCount(1);
@@ -211,7 +212,7 @@ test('TC-032 ③ 같은 컨텍스트의 두 번째 페이지가 신호로 반영
   await expect(addOptions(ui)).toHaveCount(2);
 
   const second = await context.newPage();
-  const plat = await openScreen(second, '/platform');
+  const plat = await openScreen(second, '/settings#s=projects');
   await plat.locator('#repoOpenBtn').click();
   await expect(plat.locator('#rpList input[data-p]')).toHaveCount(FIVE.length);
   const boxes = plat.locator('#rpList input[data-p]');
@@ -232,17 +233,20 @@ test('TC-032 ④ 다시 읽기 응답이 500이면 이전 목록 유지(빈 문�
   const m = await mockTargets(context, FIVE.slice(0, 2));
   const { agent, research } = await warmAgentAndResearch(page);
   await expect(addOptions(research)).toHaveCount(2);
-  await goTab(page, '플랫폼');
-  const platform = page;
-  await expect(platform.locator('#projList .chip')).toHaveCount(2);
+  await goTab(page, '설정');
+  const settings = page;
+  await settings.locator('.snav a[data-sec="projects"]').click();
+  await expect(settings.locator('#projList .chip')).toHaveCount(2);
   await pastInitial(page);
 
   m.failRead = true;
-  await goTab(platform, '에이전트');
+  await goTab(settings, '에이전트');
   await goTab(page, '리서치');
-  await goTab(page, '플랫폼');
-  await expect(platform.locator('#projList .chip')).toHaveCount(2);
-  await goTab(platform, '에이전트');
+  // The settings tab remembers the chosen section (#s=projects): the tab move alone re-reads the list (and it fails).
+  await goTab(page, '설정');
+  await expect(page).toHaveURL(/\/settings#s=projects$/);
+  await expect(settings.locator('#projList .chip')).toHaveCount(2);
+  await goTab(settings, '에이전트');
   await expect(toastOf(page, EMPTY_TEXT)).toHaveCount(0);
   await agent.locator('#btnNew').click();
   await expect(agent.locator('#niProj option')).toHaveCount(2);
@@ -309,17 +313,17 @@ test('TC-032 ⑤⑥ 가려진 동안 요청 0, 보일 때 1회 · 홈 오가기�
   await expect(addOptions(research)).toHaveCount(2);
   await pastInitial(page);
 
-  // Hidden: agent and research. The change is made on the platform tab.
-  await saveFromPlatform(page, page, FIVE);
-  const platform = page;
-  await expect(platform.locator('#projList .chip')).toHaveCount(FIVE.length);
+  // Hidden: agent and research. The change is made on the settings tab (projects section).
+  await saveFromSettings(page, page, FIVE);
+  const settings = page;
+  await expect(settings.locator('#projList .chip')).toHaveCount(FIVE.length);
   m.log.length = 0;
   // Let a signal and any stray timer fire while both screens are hidden.
   await expect.poll(() => targetReads(m) + optionsReads(m), { timeout: 4_000, intervals: [500] }).toBe(0);
   expect(targetReads(m)).toBe(0);
   expect(optionsReads(m)).toBe(0);
 
-  await goTab(platform, '에이전트');
+  await goTab(settings, '에이전트');
   await expect(agent.locator('#pfilter option')).toHaveCount(FIVE.length + 1);
   await goTab(page, '리서치');
   await expect(addOptions(research)).toHaveCount(FIVE.length);

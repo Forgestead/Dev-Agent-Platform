@@ -80,7 +80,7 @@ Move-Item $HOME\Downloads\dev-agent-windows-x64.exe .\dev-agent.exe
 - 메신저(선택): `PLATFORM_MESSENGER=telegram` 과 `TELEGRAM_BOT_TOKEN`·`TELEGRAM_CHAT_ID`
 - 에이전트 작업 디렉터리(`ISSUE_WORK_DIR`): 대상 저장소를 받아 두는 곳입니다. 기본은 홈 안의 `work/` 이고, 바꿀 때만 넣습니다. 상대 경로는 홈 기준입니다.
 
-`.env` 에는 토큰이 들어가니 남과 나누지 않습니다. 설정이 맞는지는 화면 「플랫폼」 탭의 **설치 점검**에서 봅니다. 실행 파일만으로 확인하려면 다음 명령을 씁니다. 임시 폴더에서 한 번 띄워 상태 API 와 첫 화면이 답하는지 본 뒤 끝냅니다.
+`.env` 에는 토큰이 들어가니 남과 나누지 않습니다. 설정이 맞는지는 화면 「설정」 탭(시스템 구획)의 **설치 점검**에서 봅니다. 실행 파일만으로 확인하려면 다음 명령을 씁니다. 임시 폴더에서 한 번 띄워 상태 API 와 첫 화면이 답하는지 본 뒤 끝냅니다.
 
 ```sh
 ./dev-agent --check

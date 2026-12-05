@@ -36,7 +36,7 @@ export class AlertService implements Alerts {
 
   /** 기동이 끝났다(Java `AlertService.onReady`): 알림함에 「Dev Agent 시작됨」, 메신저로 「[봇] 시작됨 — 시각」. */
   ready(options: { readonly messenger?: boolean } = {}): void {
-    this.#notifications.add('system', 'info', 'Dev Agent 시작됨', null, '/platform');
+    this.#notifications.add('system', 'info', 'Dev Agent 시작됨', null, '/settings#s=system');
     if (this.#sendSelf === null || options.messenger === false) {
       return;
     }
@@ -54,7 +54,7 @@ export class AlertService implements Alerts {
     }
     this.#lastAlertMs = now;
     const detail = errorText(error);
-    this.#notifications.add('system', 'err', `오류: ${context}`, detail, '/platform');
+    this.#notifications.add('system', 'err', `오류: ${context}`, detail, '/settings#s=system');
     if (this.#sendSelf === null) {
       return;
     }

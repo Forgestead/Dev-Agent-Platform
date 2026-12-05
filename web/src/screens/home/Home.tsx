@@ -126,7 +126,7 @@ export function Home(_props: ScreenProps) {
           <span>
             아직 설정하지 않은 항목이 있습니다: <b>{setup.join(' · ')}</b>
           </span>
-          <a className="btn sm" href="/platform">
+          <a className="btn sm" href="/settings#s=system">
             설치 점검 열기
           </a>
         </div>
@@ -269,8 +269,8 @@ function PortsCard({ rest }: { readonly rest: Rest | null }) {
           <Branch />
         </span>
         연동 상태<span className="sp" />
-        <a className="more" href="/platform">
-          플랫폼 관리 <Arrow />
+        <a className="more" href="/settings#s=system">
+          설정 열기 <Arrow />
         </a>
       </h2>
       <div id="homePorts">

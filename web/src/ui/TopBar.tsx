@@ -117,7 +117,7 @@ function Version() {
       .catch(() => {});
   }, []);
   return (
-    <a className="ver" id="verTag" href="/platform" title="Dev Agent 버전 — 플랫폼 > 시스템">
+    <a className="ver" id="verTag" href="/settings#s=system" title="Dev Agent 버전 — 설정 > 시스템">
       {v ? `v${v}` : ''}
     </a>
   );

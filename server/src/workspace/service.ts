@@ -94,7 +94,7 @@ export const NO_WORKSPACE_CHANNEL: WorkspaceChannel = {
 
 export type { McpChoice, SkillChoice } from '../api/lists.ts';
 
-/** 고를 수 있는 사용자 정의 MCP 서버·플랫폼 스킬(플랫폼 탭에서 등록). 그 기능을 옮길 때 끼운다. */
+/** 고를 수 있는 사용자 정의 MCP 서버·플랫폼 스킬(설정 탭에서 등록). 그 기능을 옮길 때 끼운다. */
 export interface WorkspaceCatalog {
   mcpServers(): readonly McpChoice[];
   /** 지금 등록된 MCP 서버 이름(고른 목록이 없는 옛 행이 「전부」로 쓴다). */

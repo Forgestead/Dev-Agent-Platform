@@ -58,7 +58,7 @@ describe('화면', () => {
       ['/index.html', '/messenger'],
       ['/admin.html', '/messenger'],
       // 옛 화면 문서의 주소(알림 링크·즐겨찾기) — `#…` 는 브라우저가 이어 붙인다
-      ...SCREENS.map((s) => [s.page, s.path] as const),
+      ...SCREENS.flatMap((s) => s.pages.map((p) => [p, s.path] as const)),
     ] as const;
     for (const [from, to] of moved) {
       const res = await call('GET', from);
@@ -111,7 +111,7 @@ describe('화면', () => {
     writeFileSync(join(dir, 'app', 'assets', 'main.js'), 'export {};', 'utf8');
     const withApp = createHandler(loadConfig({ DEV_AGENT_STATIC_DIR: dir }, new Map(), root));
     const get = (path: string) => withApp(new Request(BASE + path));
-    for (const path of ['/home', '/agent', '/research', '/workspace', '/messenger', '/platform']) {
+    for (const path of ['/home', '/agent', '/research', '/workspace', '/messenger', '/settings']) {
       const res = await get(path);
       expect(res.status, path).toBe(200);
       expect(res.headers.get('Cache-Control'), path).toBe('no-cache');

@@ -12,7 +12,7 @@ const TABS = [
   { name: '리서치', path: '/research', marker: '아직 스레드가 없습니다' },
   { name: '작업 공간', path: '/workspace', marker: WORKSPACE_MARKER },
   { name: '메신저', path: '/messenger', marker: '메신저 알림' },
-  { name: '플랫폼', path: '/platform', marker: '스킬' },
+  { name: '설정', path: '/settings', marker: '설치 점검' },
 ] as const;
 
 // The web app is the window's document: one top bar, every screen drawn in the same document.
@@ -42,9 +42,9 @@ test('TC-006 홈에서 여섯 탭을 차례로 이동한다', { tag: ['@core'] }
 
   // Back goes to the previous tab without reloading it (a screen stays drawn once opened).
   await page.goBack();
-  await expect(page).toHaveURL(/\/platform$/);
+  await expect(page).toHaveURL(/\/settings$/);
   ui = await screenFrame(page);
-  await expect(ui.getByText('스킬').filter({ visible: true }).first()).toBeVisible();
+  await expect(ui.getByText('설치 점검').filter({ visible: true }).first()).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(/\/messenger$/);
   await page.goBack();

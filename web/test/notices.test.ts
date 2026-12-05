@@ -40,6 +40,11 @@ describe('알림함', () => {
     expect(all[1]!.b).toBe('본문');
   });
 
+  test('3.3.0 전에 남긴 플랫폼 화면의 토스트도 「설정 화면」으로 보인다', () => {
+    const all = mergeNotices({ seen: 0, cleared: 0, items: [{ t: 1, m: '옛 기록', k: '', p: 'platform' }, { t: 2, m: '새 기록', k: '', p: 'settings' }] }, []);
+    expect(all.map((n) => n.src)).toEqual(['설정 화면', '설정 화면']);
+  });
+
   test('배지: 읽은 시각 뒤의 것만 세고, 오류가 있으면 err, 경고·대기면 warn', () => {
     const all = mergeNotices({ seen: 0, cleared: 0, items: [] }, [srv(10), srv(20, { level: 'wait' }), srv(30)]);
     expect(badgeOf(all, 15)).toEqual({ count: 2, hot: 'warn' });

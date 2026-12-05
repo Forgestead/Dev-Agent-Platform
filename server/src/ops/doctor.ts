@@ -21,7 +21,7 @@ import { type Check, type CheckStatus, check } from './check.ts';
 import { type GitHubProbe, githubCheck } from './github-check.ts';
 
 /**
- * 설치 점검: 이 PC 에서 플랫폼이 제대로 돌 준비가 됐는지 항목별로 확인한다(플랫폼 탭 「설치 점검」 카드, 새 PC 에 설치했을 때의 길잡이).
+ * 설치 점검: 이 PC 에서 플랫폼이 제대로 돌 준비가 됐는지 항목별로 확인한다(설정 탭 「시스템」 구획의 「설치 점검」, 새 PC 에 설치했을 때의 길잡이).
  * 각 항목은 ok / warn(동작하지만 일부 기능 제한) / fail(핵심 기능 불가) / off(끔) 와 고치는 방법 한 줄을 낸다.
  * 외부 프로세스·네트워크를 부르므로 결과를 60초 기억한다. LLM 토큰은 쓰지 않는다. 비밀값은 싣지 않는다.
  *
