@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { VerifyConfig } from '../src/config/issue.ts';
-import { type Check, VerifyService, type VerifyServiceOptions, allOk, checkStatus, parseVerdict, report } from '../src/issue/verify.ts';
+import { type Check, VerifyService, type VerifyServiceOptions, allOk, anyCheckPassed, checkStatus, parseVerdict, report } from '../src/issue/verify.ts';
 import { isWindows, shellLine } from '../src/platform/os.ts';
 
 /**
@@ -319,6 +319,29 @@ describe('바뀐 파일에 따른 검사', () => {
     },
     60_000,
   );
+
+  // PATH 를 비워 node 를 못 찾게 한다. Windows 는 환경변수 이름(Path)의 대소문자가 섞여 PATH 를 바꿔도 그대로 찾을 수 있어 뺀다
+  test.skipIf(isWindows())('node 를 실행할 수 없으면 JS 검사를 통과가 아니라 건너뜀으로 적는다', async () => {
+    writeFileSync(join(wt, 'a.js'), 'const a = 1;\n');
+    const saved = process.env.PATH;
+    process.env.PATH = wt;
+    try {
+      const checks = await svc('').runChecks(wt, 'grp/repo', ['a.js'], () => false);
+      expect(checks[0]).toMatchObject({ name: 'JS 문법(node --check) 1개', ok: true, skipped: true });
+      expect(checks[0]!.output).toStartWith('SKIP a.js\n    실행 불가(');
+      expect(anyCheckPassed(checks)).toBe(false);
+    } finally {
+      restoreEnv('PATH', saved);
+    }
+  });
+
+  test('실제로 돌아 통과한 검사가 있는지(건너뜀·실패는 세지 않는다)', () => {
+    const check = (ok: boolean, skipped: boolean): Check => ({ name: 'x', ok, skipped, output: '', elapsedMs: 0 });
+    expect(anyCheckPassed([])).toBe(false);
+    expect(anyCheckPassed([check(true, true), check(true, true)])).toBe(false);
+    expect(anyCheckPassed([check(false, false)])).toBe(false);
+    expect(anyCheckPassed([check(true, true), check(true, false)])).toBe(true);
+  });
 
   test('중단이 요청돼 있으면 아무 검사도 돌리지 않는다', async () => {
     writeFileSync(join(wt, 'pom.xml'), '<project/>');

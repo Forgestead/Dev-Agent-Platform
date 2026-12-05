@@ -114,19 +114,26 @@ export class VerifyService {
       // node --check 는 파일 1개씩: 하나라도 실패하면 FAIL
       let sb = '';
       let ok = true;
+      let ran = 0;
       const t0 = this.#now();
       for (const f of js) {
         if (aborted()) {
           break; // 중단됐으면 남은 파일은 돌리지 않는다
         }
         const c = await this.#exec(`node --check ${f}`, worktree, ['node', '--check', f], JS_CHECK_TIMEOUT_MS, aborted);
+        if (c.skipped) {
+          // node 가 없다(실행 불가): 통과로 적지 않는다 — 돈 검사가 없으면 리뷰 확인 자동이 올리지 않는다
+          sb += `SKIP ${f}\n${indent(c.output)}\n`;
+          continue;
+        }
+        ran += 1;
         sb += `${c.ok ? 'OK   ' : 'FAIL '}${f}\n`;
         if (!c.ok) {
           ok = false;
           sb += `${indent(c.output)}\n`;
         }
       }
-      out.push({ name: `JS 문법(node --check) ${js.length}개`, ok, skipped: false, output: sb.trim(), elapsedMs: this.#now() - t0 });
+      out.push({ name: `JS 문법(node --check) ${js.length}개`, ok, skipped: ran === 0, output: sb.trim(), elapsedMs: this.#now() - t0 });
     }
     if (jsp.length > 0 && !aborted()) {
       out.push({
@@ -304,6 +311,11 @@ export function checkStatus(c: Pick<Check, 'ok' | 'skipped'>): CheckStatus {
 
 export function allOk(checks: readonly Check[]): boolean {
   return checks.every((c) => c.ok || c.skipped);
+}
+
+/** 실제로 돌아 통과한 검사가 하나라도 있는지(건너뜀·「실행 불가」는 돈 것이 아니다). 리뷰 확인 자동의 조건이다. */
+export function anyCheckPassed(checks: readonly Check[]): boolean {
+  return checks.some((c) => c.ok && !c.skipped);
 }
 
 /** 검사 결과를 마크다운(메신저·대시보드 공용)으로. */

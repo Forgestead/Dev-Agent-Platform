@@ -254,6 +254,53 @@ describe('리뷰 확인 자동', () => {
     expect(h.github.pulls).toHaveLength(0);
   });
 
+  test('봇 검사가 모두 건너뜀(빌드 명령 없음·실행 불가)이면 PASS 여도 묻는다', async () => {
+    const h = setup();
+    h.automation.setAutoReview(true);
+    h.verifier.checks = [
+      { name: 'JSP 컴파일 1개', ok: true, skipped: true, output: 'JSP 컴파일 검사는 제공하지 않아 건너뜀 — 리뷰어가 코드로 확인', elapsedMs: 0 },
+      { name: '빌드: mvn compile', ok: true, skipped: true, output: '실행 불가(ENOENT) — 건너뜀', elapsedMs: 0 },
+    ];
+    await toDesignWait(h);
+    h.agent.script.push(result(SUMMARY), PASS);
+    await reply(h, '진행');
+
+    expect(h.session(1).state).toBe('REVIEW_WAIT');
+    expect(states(h).slice(-2)).toEqual(['FIXING → VERIFYING', 'VERIFYING → REVIEW_WAIT']);
+    expect(h.github.pulls).toHaveLength(0);
+    expect(h.sent.some((m) => m.text.startsWith('[이슈] 수정 완료(자동 진행)'))).toBe(false);
+    const last = h.sent.at(-1)!;
+    expect(last.text).toContain('## 검증\n✅ 검증 통과 (1회차) — 봇 검사가 돌지 않아 자동으로 올리지 않았습니다');
+    expect(last.wait).toMatchObject({ sessionId: 1, state: 'REVIEW_WAIT' });
+    expect(h.log(1)).toContain('INFO 리뷰 확인 자동 건너뜀 — 봇 검사가 돌지 않음');
+  });
+
+  test('봇 검사가 하나도 없어도(검사 목록이 빔) 묻는다', async () => {
+    const h = setup();
+    h.automation.setAutoReview(true);
+    h.verifier.checks = [];
+    await toDesignWait(h);
+    h.agent.script.push(result(SUMMARY), PASS);
+    await reply(h, '진행');
+    expect(h.session(1).state).toBe('REVIEW_WAIT');
+    expect(h.github.pulls).toHaveLength(0);
+    expect(h.log(1)).toContain('INFO 리뷰 확인 자동 건너뜀 — 봇 검사가 돌지 않음');
+  });
+
+  test('건너뛴 검사가 섞여 있어도 하나가 실제로 돌아 통과했으면 올린다', async () => {
+    const h = setup();
+    h.automation.setAutoReview(true);
+    h.verifier.checks = [
+      { name: 'JSP 컴파일 1개', ok: true, skipped: true, output: '건너뜀', elapsedMs: 0 },
+      { name: '빌드: mvn compile', ok: true, skipped: false, output: '(출력 없음, exit 0)', elapsedMs: 1_200 },
+    ];
+    await toDesignWait(h);
+    h.agent.script.push(result(SUMMARY), PASS);
+    await reply(h, '진행');
+    expect(h.session(1).state).toBe('DONE');
+    expect(h.github.pulls).toHaveLength(1);
+  });
+
   test('검증 실패 → 자동 재수정 → 통과면 그때 자동으로 올린다', async () => {
     const h = setup();
     h.automation.setAutoReview(true);

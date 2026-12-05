@@ -62,7 +62,7 @@ import {
   STATUS,
   uniqueBranch,
 } from './texts.ts';
-import { allOk, checkStatus, parseVerdict, report as checkReport, type Verdict, type VerifyService } from './verify.ts';
+import { allOk, anyCheckPassed, checkStatus, parseVerdict, report as checkReport, type Verdict, type VerifyService } from './verify.ts';
 import { WorkQueue } from './work-queue.ts';
 
 /**
@@ -1738,6 +1738,12 @@ export class IssueAgentService {
     if (pass) {
       if (checksOk && verdict === 'PASS' && this.#d.automation.autoReview()) {
         // 리뷰 확인 자동: 봇 검사 OK + 리뷰어 PASS 일 때만(판정 불명·리뷰어 꺼짐·검증 꺼짐은 사람이 본다)
+        if (!anyCheckPassed(checks)) {
+          // 봇 검사가 모두 건너뜀(빌드 명령 없음·실행 불가)이면 리뷰어 판정 하나로 올리지 않는다
+          events.emit(id, INFO, '리뷰 확인 자동 건너뜀 — 봇 검사가 돌지 않음');
+          await this.#toReviewWait(s, `${head} — 봇 검사가 돌지 않아 자동으로 올리지 않았습니다`);
+          return;
+        }
         await this.#autoPush(s, head);
         return;
       }

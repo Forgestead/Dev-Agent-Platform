@@ -87,7 +87,9 @@ export function AutomationCard({ reload }: { readonly reload: number }) {
           onChange={(e) => void toggle('review', e.target.checked)}
         />
         리뷰 확인 자동
-        <small className="hint">봇 검사 통과 + 독립 리뷰어 PASS 일 때만 커밋·푸시·Draft PR</small>
+        <small className="hint">
+          봇 검사가 하나라도 실제로 돌아 통과 + 독립 리뷰어 PASS 일 때만 커밋·푸시·Draft PR · 검사를 모두 건너뛰면 확인 — 빌드를 찾지 못하는 프로젝트는 대상 프로젝트의 「검사 명령」을 정해 두세요
+        </small>
       </label>
       {note === null ? null : (
         <div className="hint autoNote" id="autoReviewNote">
