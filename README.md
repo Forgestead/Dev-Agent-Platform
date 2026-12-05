@@ -325,7 +325,7 @@ GitHub fine-grained PAT(비공개 저장소를 쓰려면 Repository access 를 "
 사전 요구: **Claude Code**(설치하고 `claude` 로 한 번 로그인), **Git**, Windows 는 Git Bash. 이슈 에이전트가 대상 저장소를 빌드해 확인하므로 그 저장소의 빌드 도구(JDK·Maven·Node 등)도 이 PC 에 있어야 합니다.
 
 ```bash
-mkdir -p ~/dev-agent && cd ~/dev-agent      # 이 폴더가 홈: .env · dev-agent.db · work/ 가 여기에 생깁니다
+mkdir -p ~/dev-agent && cd ~/dev-agent      # 이 폴더가 홈: .env · dev-agent.db · logs/ · work/ 가 여기에 생깁니다
 mv ~/Downloads/dev-agent-macos-arm64 ./dev-agent && chmod +x ./dev-agent
 ./dev-agent                                  # http://127.0.0.1:8777/
 ./dev-agent --check                          # 임시 폴더에서 한 번 띄워 상태 API·첫 화면을 확인하고 끝냅니다
@@ -342,7 +342,7 @@ mv ~/Downloads/dev-agent-macos-arm64 ./dev-agent && chmod +x ./dev-agent
 cd web && bun install
 bun run build          # 화면 앱 빌드 → server/static/app (서버가 내주고, 실행 파일 빌드가 넣습니다)
 cd ../server && bun install
-bun run dev            # 홈은 server/ — .env 와 dev-agent.db 가 여기에 생깁니다
+bun run dev            # 홈은 server/ — .env · dev-agent.db · logs/ 가 여기에 생깁니다
 bun test               # 시험(오래 걸리는 것까지는 SLOW_TESTS=1 bun test)
 bun run build          # dist/dev-agent (화면 포함). 교차 빌드: bun run build --target=bun-linux-x64-baseline
 ```
@@ -481,7 +481,7 @@ docs/                   2.x(Java 판) 전환 문서 기록 · images/(README 화
 ## 유지보수 · 보안
 
 - **중지/재시작**: 서비스면 `systemctl`, 직접 실행이면 끄고 다시 실행. 플랫폼 > 시스템 > 재시작은 systemd 로 뜬 경우만 동작합니다. 재시작은 이슈 세션이 대기 상태일 때만(작업 중이면 그 세션은 실패로 닫힙니다 — `GET /api/issues`).
-- **로그**: 표준 출력으로 냅니다(서비스면 `journalctl -u dev-agent`). 점검 API: `/api/agent/overview`, `/api/system/status`.
+- **로그**: 표준 출력과 홈의 `logs/dev-agent.log` 에 함께 남깁니다(기동 줄에 경로가 나옵니다). 파일은 10MB 를 넘으면 `dev-agent.log.1`~`.5` 로 밀어 두고 더 오래된 것은 지웁니다. 서비스면 `journalctl -u dev-agent` 로도 봅니다. 점검 API: `/api/agent/overview`, `/api/system/status`.
 - `.env`(토큰), `dev-agent.db*`, `work/` 는 커밋하지 않습니다. 토큰은 로그·오류 글·화면 응답에 싣지 않습니다.
 - **브라우저의 다른 사이트로부터 보호**: ① 주소의 호스트가 이 PC(localhost·127.0.0.1)나 허용한 이름(`ACCESS_ALLOWED_HOSTS`, `ACCESS_ALLOWED_ORIGINS` 의 호스트)이 아니면 모든 요청을 거부하고(다른 사이트가 자기 도메인을 127.0.0.1 로 돌려 API 응답을 읽는 수법 차단), ② 상태를 바꾸는 요청은 이 화면에서 보낸 것(Origin)만 받습니다. 작업 공간의 「실행 전 확인」 허용/거부와 되돌리기는 화면에서 온 요청만 받습니다(세션이 스스로 허용하지 못하게).
 - **로그인이 없으므로 공개 인터넷에 열지 않습니다.** 다른 기기에서 쓰려면 사설망(Tailscale 등)으로 엽니다([INSTALL.md](server/release/INSTALL.md)).
