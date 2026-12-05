@@ -1,5 +1,5 @@
 import type { IssueAutomationView } from '@api/settings.ts';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { api } from '../../lib/api.ts';
 import { useOnShow } from '../../lib/changes.ts';
@@ -28,11 +28,18 @@ export function reviewNote(info: IssueAutomationView): string | null {
 export function AutomationCard({ reload }: { readonly reload: number }) {
   const [info, setInfo] = useState<IssueAutomationView | null>(null);
   const [busy, setBusy] = useState(false);
+  const seq = useRef(0);
+  // 마지막 요청의 응답만 반영한다 — 다시 보일 때의 조회와 바꾼 뒤의 조회가 겹쳐도 늦게 온 옛 응답이 방금 바꾼 상태를 덮지 않게
   const load = useCallback(async () => {
+    const my = ++seq.current;
+    let v: IssueAutomationView;
     try {
-      setInfo(await api.issueAutomation());
+      v = await api.issueAutomation();
     } catch {
-      // 다시 보일 때·다음 저장 뒤에 다시 읽는다
+      return; // 다시 보일 때·다음 저장 뒤에 다시 읽는다
+    }
+    if (my === seq.current) {
+      setInfo(v);
     }
   }, []);
   useEffect(() => {
@@ -45,6 +52,7 @@ export function AutomationCard({ reload }: { readonly reload: number }) {
       return;
     }
     setBusy(true);
+    seq.current += 1; // 바꾸기 전에 나간 조회의 응답은 버린다
     try {
       const r = await api.setIssueAutomation(which, on);
       toast(r.result, on ? 'warn' : 'ok');
