@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { tmpdir } from 'node:os';
 
+import { loadConfig } from '../src/config/config.ts';
 import { type AppDatabase, openMemoryDatabase } from '../src/db/database.ts';
 import { notification } from '../src/db/schema.ts';
+import { createHandler } from '../src/http/app.ts';
+import { notificationRoutes } from '../src/http/notification-routes.ts';
 import { issueLevel, issueLink, issueNotice, KEEP, Notifications } from '../src/notify/notifications.ts';
 
 const databases: AppDatabase[] = [];
@@ -104,5 +108,22 @@ describe('알림함 기록', () => {
     d.close();
     n.add('system', 'err', '닫힌 DB');
     expect(n.recent()).toEqual([]);
+  });
+});
+
+describe('알림함 화면 API', () => {
+  test('최신순 목록(Java NotificationController 와 같은 키, 시각은 밀리초)', async () => {
+    let clock = Date.UTC(2026, 11, 4, 9, 0, 0);
+    const n = new Notifications(memory().db, () => (clock += 1000));
+    n.add('issue', 'warn', '확인 필요', '설계안을 봐 주세요', '/agent.html#ref=me/a#1');
+    n.add('system', 'ok', '기동');
+    const config = loadConfig({}, new Map(), tmpdir());
+    const res = await createHandler(config, { routes: [notificationRoutes(n)] })(new Request(`http://127.0.0.1:${config.port}/api/notifications`));
+    expect(await res.json()).toEqual({
+      items: [
+        { id: 2, kind: 'system', level: 'ok', title: '기동', body: null, link: null, at: Date.UTC(2026, 11, 4, 9, 0, 2) },
+        { id: 1, kind: 'issue', level: 'warn', title: '확인 필요', body: '설계안을 봐 주세요', link: '/agent.html#ref=me/a#1', at: Date.UTC(2026, 11, 4, 9, 0, 1) },
+      ],
+    });
   });
 });

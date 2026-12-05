@@ -1,9 +1,19 @@
+import { asc, gte } from 'drizzle-orm';
+
 import type { Db } from '../db/database.ts';
 import { claudeUsage } from '../db/schema.ts';
 import { log } from '../log.ts';
 
 /** 한도에 걸렸는데 리셋 시각을 알 수 없을 때 기다릴 시간. */
 const UNKNOWN_RESET_MS = 30 * 60 * 1000;
+
+/** 기록 한 줄(`claude_usage`). */
+export type UsageRow = typeof claudeUsage.$inferSelect;
+
+/** 한 줄의 토큰 합계: 입력(캐시 읽기·쓰기 포함) + 출력. 배터리 추정과 용량 학습이 같은 셈을 쓴다. */
+export function tokensOf(row: UsageRow): { readonly in: number; readonly out: number } {
+  return { in: row.inputTokens + row.cacheRead + row.cacheCreate, out: row.outputTokens };
+}
 
 export interface UsageEntry {
   /** 구분: agent · research · maintain · workspace */
@@ -45,13 +55,17 @@ export interface UsageSink {
 }
 
 /**
- * 토큰 사용량 기록(`claude_usage`)과 한도 상태. 합계·배터리 표시 같은 조회는 사용량 기능을 옮길 때 더한다.
+ * 토큰 사용량 기록(`claude_usage`)과 한도 상태. 합계·배터리 표시(`GET /api/usage`)는 `usage-service.ts` 의 `UsageService` 가
+ * 이 기록({@link since})을 읽어 만든다.
  */
 export class UsageLog implements UsageSink {
   readonly #db: Db;
   readonly #now: () => number;
   #limit: LimitState | null = null;
   #plan: { readonly at: Date; readonly info: Record<string, unknown> } | null = null;
+  readonly #plans = new Map<string, { readonly at: Date; readonly info: Record<string, unknown> }>();
+  #lastRejected: { readonly at: Date; readonly type: string } | null = null;
+  readonly #limitListeners: ((state: LimitState) => void)[] = [];
 
   constructor(db: Db, now: () => number = Date.now) {
     this.#db = db;
@@ -84,13 +98,52 @@ export class UsageLog implements UsageSink {
   noteLimit(until: Date | null, text: string): Date {
     const now = this.#now();
     const at = until !== null && until.getTime() > now ? until : new Date(now + UNKNOWN_RESET_MS);
-    this.#limit = { until: at, hitAt: new Date(now), text };
+    const state = { until: at, hitAt: new Date(now), text };
+    this.#limit = state;
     log.warn(`Claude 사용량 한도에 걸렸습니다. ${at.toISOString()} 까지 새 실행을 미룹니다.`);
+    for (const listener of this.#limitListeners) {
+      try {
+        listener(state);
+      } catch {
+        // 받는 쪽(용량 학습)의 실패가 한도 처리를 막지 않는다
+      }
+    }
     return at;
   }
 
+  /** 한도에 걸릴 때마다 부를 함수를 더한다(사용량 화면의 용량 학습). */
+  onLimit(listener: (state: LimitState) => void): void {
+    this.#limitListeners.push(listener);
+  }
+
+  /** `at` 이후의 기록(오래된 순). 읽지 못하면 빈 목록 — 화면 조회가 실행 흐름을 막지 않게. */
+  since(at: Date): UsageRow[] {
+    try {
+      return this.#db.select().from(claudeUsage).where(gte(claudeUsage.at, at)).orderBy(asc(claudeUsage.at), asc(claudeUsage.id)).all();
+    } catch {
+      return [];
+    }
+  }
+
   notePlan(info: Record<string, unknown>): void {
-    this.#plan = { at: new Date(this.#now()), info };
+    const seen = { at: new Date(this.#now()), info };
+    this.#plan = seen;
+    // 창(유형)마다 따로 둔다 — 7일 창의 이벤트가 5시간 창의 사용률을 덮지 않게
+    const type = typeof info.rateLimitType === 'string' ? info.rateLimitType : '';
+    this.#plans.set(type, seen);
+    if (info.status === 'rejected') {
+      this.#lastRejected = { at: seen.at, type };
+    }
+  }
+
+  /** 그 창(`rateLimitType`: five_hour·seven_day …)의 마지막 한도 정보. */
+  planFor(type: string): { readonly at: Date; readonly info: Record<string, unknown> } | null {
+    return this.#plans.get(type) ?? null;
+  }
+
+  /** 마지막으로 거부(한도)를 알린 이벤트의 창과 시각. 한도에 걸린 것이 어느 창인지 가린다(용량 학습). */
+  lastRejected(): { readonly at: Date; readonly type: string } | null {
+    return this.#lastRejected;
   }
 
   /** 한도에 걸려 아직 리셋 전인지. 새 실행을 미룰지는 부르는 쪽이 이것으로 정한다. */
