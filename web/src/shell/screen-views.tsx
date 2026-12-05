@@ -7,7 +7,10 @@ import { Platform } from '../screens/platform/Platform.tsx';
 import { Research } from '../screens/research/Research.tsx';
 import { Workspace } from '../screens/workspace/Workspace.tsx';
 
-/** 화면의 내용(화면 id → 컴포넌트). `server/src/api/screens.ts` 의 `SCREENS` 에 있는 화면이 모두 여기에 있어야 한다. */
+/**
+ * 화면의 내용(화면 id → 컴포넌트). `server/src/api/screens.ts` 의 `SCREENS` 에 있는 화면이 모두 여기와 `SUBTITLES` 에
+ * 있어야 한다(`test/screens.test.ts` 가 확인한다).
+ */
 export interface ScreenProps {
   /** 주소의 `#…`(없으면 '') */
   readonly hash: string;
