@@ -6,7 +6,7 @@ import { openScreen } from '../support/screen.ts';
 // Paths removed by FR-207 (05 section 2.2) plus the status endpoints the screens must stop calling.
 const REMOVED_API =
   /\/api\/(status|rooms|rooms-config|recent|docs-status|docs-refresh|docs-search|preview|llm-test|mcp-ask|mcp-status)(\?|\/|$)|\/shots(\?|$)/;
-const SCREENS = ['/home', '/messenger', '/platform', '/agent'] as const;
+const SCREENS = ['/home', '/messenger', '/settings', '/agent'] as const;
 
 // TC-014 part: APIs removed by T-007 (GET answers 404) and by T-018 (GET and POST answer 404).
 const REMOVED_PATHS_T007 = [
@@ -124,23 +124,31 @@ test('TC-013 제거 대상 요소·API가 되살아나지 않고 남은 화면�
   expect(notifyCard).not.toMatch(/방 요약|멘션 초안|최근 활동|멘션 처리/);
   await shot(page, testInfo, 'messenger');
 
-  // Platform: no RAG card, no built-in ops MCP status/query, no preview item, no knowledge row;
-  // integration card has two rows; custom MCP form opens.
-  ui = await openScreen(page, '/platform');
+  // Settings: no RAG card, no built-in ops MCP status/query, no preview item, no knowledge row;
+  // integration card has two rows; custom MCP form opens. The screen draws only the chosen section (#s=…),
+  // so the MCP card is checked in the MCP section and the setup check / integration card in the system section.
+  ui = await openScreen(page, '/settings#s=mcp');
   await expect(ui.getByRole('heading', { name: 'MCP 서버' })).toBeVisible();
   const ids = ['#mcpServers', '#mcpSummary', '#mcpQ', '#mcpAskBtn', '#mcpAnswer', '#previewStat'];
   for (const id of ids) await expect(ui.locator(id)).toHaveCount(0);
-  const plat = await bodyText(ui);
   // Static cards: no RAG card heading and an MCP card without the ops-MCP wording. Rows drawn from the
   // preview setup check are T-009's concern and are not asserted here.
-  await expect(ui.getByRole('heading', { name: /사내 문서|RAG/ })).toHaveCount(0);
   await expect(ui.getByRole('heading', { name: /운영 MCP/ })).toHaveCount(0);
   const mcpCard = await ui.locator('section.card', { has: ui.getByRole('heading', { name: 'MCP 서버' }) }).innerText();
   expect(mcpCard).not.toMatch(/@AI 운영|운영 MCP|운영 질의/);
-  expect(plat).not.toMatch(/프리뷰 스크린샷/);
-  await expect(ui.getByText('방 목록 · 메시지 수집')).toHaveCount(0);
-  await expect(ui.locator('body')).not.toContainText(/지식|RAG/);
-  // T-009: the setup check (설치 점검) lists its rows but has no 「로컬 프리뷰(화면 검증)」 row.
+  await ui.getByRole('button', { name: '+ 서버 추가' }).click();
+  await expect(ui.locator('#mfName')).toBeVisible();
+  await shot(page, testInfo, 'platform-mcp-form');
+  // Every section: no RAG card heading, no preview / room-collection / knowledge wording.
+  for (const sec of ['agent', 'projects', 'skills', 'mcp', 'system']) {
+    await ui.locator(`.snav a[data-sec="${sec}"]`).click();
+    await expect(ui.locator('.spane')).toHaveAttribute('data-sec', sec);
+    await expect(ui.getByRole('heading', { name: /사내 문서|RAG/ })).toHaveCount(0);
+    expect(await bodyText(ui), sec).not.toMatch(/프리뷰 스크린샷/);
+    await expect(ui.getByText('방 목록 · 메시지 수집')).toHaveCount(0);
+    await expect(ui.locator('body')).not.toContainText(/지식|RAG/);
+  }
+  // System section (the loop ends there). T-009: the setup check (설치 점검) lists its rows but has no 「로컬 프리뷰(화면 검증)」 row.
   const doctorRows = ui.locator('#doctorList .doc');
   await expect(doctorRows.first()).toBeVisible();
   expect(await doctorRows.count()).toBeGreaterThan(0);
@@ -156,9 +164,6 @@ test('TC-013 제거 대상 요소·API가 되살아나지 않고 남은 화면�
   expect(portCard).not.toMatch(/채팅 모델|도구 모델|운영 MCP/);
   await expect(ui.locator('#platSummary')).toHaveText(/^(2개 모두 정상|\d+\/2 정상)$/);
   await shot(page, testInfo, 'platform-ports');
-  await ui.getByRole('button', { name: '+ 서버 추가' }).click();
-  await expect(ui.locator('#mfName')).toBeVisible();
-  await shot(page, testInfo, 'platform-mcp-form');
 
   // Agent: no screenshot gallery (final result screen).
   ui = await openScreen(page, '/agent');

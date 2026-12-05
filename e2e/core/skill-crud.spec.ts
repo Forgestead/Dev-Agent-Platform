@@ -3,12 +3,12 @@ import { shot } from '../support/shot.ts';
 import { collectConsoleErrors } from '../support/console.ts';
 import { openScreen, reloadScreen } from '../support/screen.ts';
 
-test('TC-007 플랫폼에서 스킬을 등록하고 삭제한다', { tag: ['@core'] }, async ({ page }, testInfo) => {
+test('TC-007 설정에서 스킬을 등록하고 삭제한다', { tag: ['@core'] }, async ({ page }, testInfo) => {
   const errors = collectConsoleErrors(page);
   const name = `qa-skill-${testInfo.workerIndex}-${Date.now().toString(36)}`;
   page.on('dialog', (dialog) => dialog.accept());
 
-  let ui = await openScreen(page, '/platform');
+  let ui = await openScreen(page, '/settings#s=skills');
   const itemIn = (f: typeof ui) => f.locator('#skillList .it', { has: f.locator('b', { hasText: new RegExp(`^${name}$`) }) });
   let item = itemIn(ui);
   try {

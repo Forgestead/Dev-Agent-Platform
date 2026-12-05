@@ -2,7 +2,7 @@ import { isSecretKey } from '../platform/child-env.ts';
 import { InputError } from '../platform/input-error.ts';
 
 /**
- * 사용자가 화면(플랫폼 탭)에서 등록한 MCP 서버와 그 규칙. Java `McpServer`·`McpConfigService.validate` 와 같은 규칙이다.
+ * 사용자가 화면(설정 탭)에서 등록한 MCP 서버와 그 규칙. Java `McpServer`·`McpConfigService.validate` 와 같은 규칙이다.
  *
  * 비밀값은 저장하지 않는다 — 주소·헤더·인자·명령에는 `${ENV_NAME}` 자리표시자만 쓰고 실제 값은 `.env` 에 둔다.
  * 세션에는 자리표시자를 그대로 넘기고 값은 세션 환경으로만 준다: Claude Code 가 자기 환경에서 푼다

@@ -17,7 +17,7 @@ const PATHS = [
 
 test('TC-023 다른 출처의 상태 변경 요청은 경로 표기와 무관하게 403', { tag: ['@core'] }, async ({ page, request }, testInfo) => {
   const errors = collectConsoleErrors(page);
-  let ui = await openScreen(page, '/platform');
+  let ui = await openScreen(page, '/settings#s=skills');
   await expect(ui.locator('#skillList')).not.toContainText('불러오는 중');
   await shot(page, testInfo, 'before');
 
@@ -41,7 +41,7 @@ test('TC-023 다른 출처의 상태 변경 요청은 경로 표기와 무관하
   const llmGet = await request.get('/api/llm-test');
   expect(llmGet.status()).toBe(404);
 
-  // Final screen: the platform tab still works for the same-origin screen.
+  // Final screen: the settings tab (skills section — the reload keeps #s=skills) still works for the same-origin screen.
   ui = await reloadScreen(page);
   await expect(ui.locator('#skillList')).not.toContainText('불러오는 중');
   await expect(ui.getByRole('button', { name: '+ 스킬 추가' })).toBeVisible();

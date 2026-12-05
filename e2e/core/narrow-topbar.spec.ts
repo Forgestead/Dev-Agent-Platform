@@ -11,7 +11,7 @@ const SCREENS = [
   { name: '리서치', path: '/research', marker: '아직 스레드가 없습니다' },
   { name: '작업 공간', path: '/workspace', marker: /폴더를 등록하면|작업 공간이 꺼져/ },
   { name: '메신저', path: '/messenger', marker: '메신저 알림' },
-  { name: '플랫폼', path: '/platform', marker: '스킬' },
+  { name: '설정', path: '/settings', marker: '설치 점검' },
 ] as const;
 const MIN_TOUCH = 44;
 const NARROW = 390;
@@ -66,8 +66,8 @@ test('TC-024 390px: 여섯 화면 가로 넘침 없음, 탭 아이콘 이동, �
   }
 
   // Bell opens the notice panel inside the viewport (on the last screen of the tour, and on a screen opened directly).
-  for (const path of ['/platform', '/messenger']) {
-    if (path !== '/platform') scope = await openScreen(page, path);
+  for (const path of ['/settings', '/messenger']) {
+    if (path !== '/settings') scope = await openScreen(page, path);
     await scope.locator('#noticeBtn').click();
     const panel = scope.locator('#noticePanel');
     await expect(panel).toBeVisible();

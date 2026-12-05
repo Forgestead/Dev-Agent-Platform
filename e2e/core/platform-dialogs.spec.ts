@@ -3,7 +3,7 @@ import { shot } from '../support/shot.ts';
 import { collectConsoleErrors } from '../support/console.ts';
 import { openScreen } from '../support/screen.ts';
 
-// The platform screen is drawn in the window's document like every screen, so its dialogs and
+// The settings screen is drawn in the window's document like every screen, so its dialogs and
 // select lists share the document with every other screen. These checks guard what separate documents used to
 // isolate: an open dialog or list must not outlive its screen, and the repo picker keeps archived targets editable.
 // GitHub is faked at the page level; the app's real target list is never changed.
@@ -30,7 +30,7 @@ async function mockRepos(page: Page): Promise<void> {
 test('TC-042 저장소 고르기: 대상인 보관 저장소는 체크를 풀었다 다시 넣을 수 있다', { tag: ['@core'] }, async ({ page }, testInfo) => {
   const errors = collectConsoleErrors(page);
   await mockRepos(page);
-  const ui = await openScreen(page, '/platform');
+  const ui = await openScreen(page, '/settings#s=projects');
   await ui.locator('#repoOpenBtn').click();
   const box = ui.locator(`#rpList input[data-p="${ARCHIVED}"]`);
   await expect(box).toBeChecked();
@@ -45,10 +45,10 @@ test('TC-042 저장소 고르기: 대상인 보관 저장소는 체크를 풀었
   expect(errors).toEqual([]);
 });
 
-test('TC-042 플랫폼 창이 열린 채 탭을 옮기면 창을 닫아 다른 탭이 막히지 않는다', { tag: ['@core'] }, async ({ page }, testInfo) => {
+test('TC-042 설정 창이 열린 채 탭을 옮기면 창을 닫아 다른 탭이 막히지 않는다', { tag: ['@core'] }, async ({ page }, testInfo) => {
   const errors = collectConsoleErrors(page);
   await mockRepos(page);
-  const ui = await openScreen(page, '/platform');
+  const ui = await openScreen(page, '/settings#s=projects');
   await ui.locator('#repoOpenBtn').click();
   await expect(ui.locator('#repoDlg')).toBeVisible();
   // Alt+1 goes home while the modal is open: the dialog must close, and home must take clicks.
@@ -58,9 +58,9 @@ test('TC-042 플랫폼 창이 열린 채 탭을 옮기면 창을 닫아 다른 �
   await page.locator('#noticeBtn').click();
   await expect(page.locator('#noticePanel')).toBeVisible();
   await page.keyboard.press('Escape');
-  // Back to platform, then the browser history (Forward) with the dialog open.
+  // Back to settings (the projects section), then the browser history (Forward) with the dialog open.
   await page.goBack();
-  await expect(page).toHaveURL(/\/platform$/);
+  await expect(page).toHaveURL(/\/settings#s=projects$/);
   await ui.locator('#repoOpenBtn').click();
   await expect(ui.locator('#repoDlg')).toBeVisible();
   await page.goForward();
@@ -74,7 +74,7 @@ test('TC-042 플랫폼 창이 열린 채 탭을 옮기면 창을 닫아 다른 �
 
 test('TC-042 선택 상자 목록은 탭을 옮기면 닫힌다', { tag: ['@core'] }, async ({ page }) => {
   const errors = collectConsoleErrors(page);
-  const ui = await openScreen(page, '/platform');
+  const ui = await openScreen(page, '/settings#s=agent');
   await ui.locator('#devModel').click();
   await expect(page.locator('.selpop')).toBeVisible();
   await page.keyboard.press('Alt+1');
