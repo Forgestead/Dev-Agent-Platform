@@ -413,6 +413,37 @@ test('TC-044 작업 공간: 한 번 실패한 대화·파일 읽기는 다음 �
   expect(errors.filter((e) => !/status of 503/.test(e))).toEqual([]);
 });
 
+test('TC-044 작업 공간: 처음 읽는 동안 바뀐 주소(알림 링크)는 처음 읽기가 끝난 뒤 그것으로 옮긴다', { tag: ['@core'] }, async ({ page, request }) => {
+  const errors = collectErrors(page);
+  const dirT = mkdtempSync(join(tmpdir(), 'qa-ws-t-'));
+  const r = await request.post('/api/workspaces', { form: { path: dirT, name: 'qa-two', mode: 'ask' } });
+  const id: number = (await r.json()).id;
+  try {
+    // Hold the first load (the thread list of the workspace in the address) until the address has changed
+    let release = () => {};
+    const held = new Promise<void>((res) => (release = res));
+    let first = true;
+    await page.route(`**/api/workspaces/${wsId}/threads**`, async (route) => {
+      if (first) {
+        first = false;
+        await held;
+      }
+      await route.fallback();
+    });
+    const ui = await openScreen(page, `/workspace#w=${wsId}`);
+    const root = ui.locator('.scr-workspace');
+    await expect.poll(() => first).toBe(false);
+    await page.evaluate((h) => (location.hash = h), `#w=${id}`);
+    release();
+    await expect(root.locator('.whead .wname')).toHaveText('qa-two');
+    await expect(page).toHaveURL(new RegExp(`/workspace#w=${id}(&|$)`));
+    expect(errors).toEqual([]);
+  } finally {
+    await request.post(`/api/workspaces/${id}/delete`);
+    rmSync(dirT, { recursive: true, force: true });
+  }
+});
+
 test('TC-044 작업 공간: 고른 작업 공간을 다른 창에서 해제하면 다른 것으로 옮기고 오류를 띄우지 않는다', { tag: ['@core'] }, async ({ page, request }) => {
   const errors = collectErrors(page);
   const dirX = mkdtempSync(join(tmpdir(), 'qa-ws-x-'));

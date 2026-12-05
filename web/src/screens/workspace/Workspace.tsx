@@ -111,6 +111,15 @@ export function Workspace({ hash }: ScreenProps) {
   const toldMissing = useRef<number | null>(null);
   const hashRef = useRef(hash);
   hashRef.current = hash;
+  /** 이 화면이 마지막으로 주소에 쓴 #(아래 「처음 읽는 동안 바뀐 주소」에서 자기가 쓴 것을 빼려고) */
+  const ownHash = useRef<string | null>(null);
+  /** 처음 읽는 동안 밖에서 바뀐 주소(알림 링크 등) — 처음 읽기가 끝나면 그것으로 옮긴다 */
+  const pendingHash = useRef<string | null>(null);
+  const mountHash = useRef(hash);
+  const setOwnHash = (h: string) => {
+    ownHash.current = h;
+    shell.setHash(SCREEN, h);
+  };
 
   // ── 배치
   const [sideOff, setSideOff] = useState(() => {
@@ -263,7 +272,7 @@ export function Workspace({ hash }: ScreenProps) {
     if (ws !== null) {
       writeText(KEYS.wsThreadPrefix + ws, id === null ? null : String(id));
     }
-    shell.setHash(SCREEN, hashOf(ws, id));
+    setOwnHash(hashOf(ws, id));
     if (id !== null) {
       void loadThread(false).then(scrollBottom);
     }
@@ -321,7 +330,7 @@ export function Workspace({ hash }: ScreenProps) {
       putSel(null);
       setThreadsState([]);
       putConv(emptyConv(null));
-      shell.setHash(SCREEN, '');
+      setOwnHash('');
       hashRef.current = ''; // 아래에서 옛 주소(#w=그 작업 공간)를 보고 「찾을 수 없습니다」를 띄우지 않게(다음 그리기 전이다)
     }
     if (selRef.current === null && all.length > 0) {
@@ -378,6 +387,11 @@ export function Workspace({ hash }: ScreenProps) {
     void (async () => {
       await ready.current?.promise;
       firstLoaded.current = true;
+      const p = pendingHash.current;
+      pendingHash.current = null;
+      if (p !== null) {
+        followHash(p);
+      }
       takeDraft();
     })();
     void loadProjects();
@@ -406,10 +420,7 @@ export function Workspace({ hash }: ScreenProps) {
   }, 2000);
 
   // 주소의 #w=…&t=… 가 바뀌면(알림 링크·뒤로 가기) 그것으로. 목록에 없으면 목록을 새로 받아 한 번 더 보고, 그래도 없으면 알린다
-  useEffect(() => {
-    if (!firstLoaded.current) {
-      return;
-    }
+  const followHash = (hash: string) => {
     const h = parseHash(hash);
     if (h.w === null || (h.w === selRef.current && h.t === convRef.current.thread)) {
       return;
@@ -429,6 +440,13 @@ export function Workspace({ hash }: ScreenProps) {
         toast(`작업 공간 #${w} 을(를) 찾을 수 없습니다.`, 'err');
       }
     })();
+  };
+  useEffect(() => {
+    if (firstLoaded.current) {
+      followHash(hash);
+    } else if (hash !== mountHash.current && hash !== ownHash.current) {
+      pendingHash.current = hash; // 처음 읽기가 끝나면 이것으로(처음 읽기가 고른 것이 주소를 덮어써도)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 주소가 바뀔 때만
   }, [hash]);
 
@@ -551,7 +569,7 @@ export function Workspace({ hash }: ScreenProps) {
         putConv(emptyConv(r.threadId));
       }
       writeText(KEYS.wsThreadPrefix + w.id, String(r.threadId));
-      shell.setHash(SCREEN, hashOf(w.id, r.threadId));
+      setOwnHash(hashOf(w.id, r.threadId));
       await loadThread(false);
       scrollBottom();
       void loadOverview();
@@ -1187,7 +1205,7 @@ export function Workspace({ hash }: ScreenProps) {
               putSel(null);
               setThreadsState([]);
               putConv(emptyConv(null));
-              shell.setHash(SCREEN, '');
+              setOwnHash('');
             }
             void loadOverview();
           }}
