@@ -4,7 +4,8 @@
 - Source: npm registry tarball `highlightjs-cdn-assets-11.12.0.tgz`
   (integrity `sha512-KvOKXODaiFmId9xaq3xc5xCL66wVLUuOngDbO9B/kewbFTqdGbn2nJxNhN3H5R1cgDTVj6R8vH0zgiNDEGjpDw==`)
 - License: BSD-3-Clause (`LICENSE`, verbatim from the package)
-- Files are used unmodified. Loaded only by `static/agent.html` (Diff tab syntax highlighting). No external requests.
+- Files are used unmodified. Loaded only by the web app's agent screen (`web/src/screens/agent/highlight.ts`) when its Diff tab
+  is first opened (syntax highlighting) — not bundled into the web app. No external requests.
 
 | File | SHA-256 |
 |---|---|

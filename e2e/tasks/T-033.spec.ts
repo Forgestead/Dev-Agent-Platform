@@ -52,7 +52,7 @@ async function maskSystemPaths(page: Page): Promise<void> {
 async function expectNoAccountName(page: Page): Promise<void> {
   const account = os.userInfo().username.toLowerCase();
   // The name leaks through paths (/Users/<name>/…, /home/<name>/…, C:\\Users\\<name>\\…). Matching the bare word would
-  // collide with page vocabulary when the account has a common name (CI's account is "runner" — agent.html has a .runner class).
+  // collide with page vocabulary when the account has a common name (CI's account is "runner" — the screens have a .runner class).
   const escaped = account.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const inPath = new RegExp(`[\\\\/]${escaped}(?:[\\\\/"'<\\s]|$)`);
   for (const frame of page.frames()) {
@@ -89,8 +89,7 @@ async function mockIssueApi(page: Page): Promise<Mock> {
   return m;
 }
 
-// The agent screen is an old document in a frame of the web app: DOM checks run in that frame (ui),
-// request routing stays on the page.
+// The agent screen is a React screen drawn in the page (ui = the main frame); request routing stays on the page.
 async function openList(page: Page): Promise<Frame> {
   const ui = await openScreen(page, '/agent');
   await ui.locator('#btnList').click();

@@ -1,4 +1,4 @@
-/* dev-agent 공통 디자인 시스템 — 관리 페이지(index.html)와 에이전트 대시보드(agent.html)가 함께 사용 */
+/* dev-agent 공통 디자인 시스템 — 화면 앱(web/ — 빌드에 그대로 묶는다)과 옛 화면(workspace.html)이 함께 사용 */
 :root {
   --font: "Pretendard Variable", Pretendard, Inter, -apple-system, "Segoe UI", Roboto, "Malgun Gothic", sans-serif;
   --mono: "JetBrains Mono", "Cascadia Code", "D2Coding", ui-monospace, Consolas, monospace;

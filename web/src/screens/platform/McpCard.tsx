@@ -1,5 +1,5 @@
 import type { McpServerList, McpServerView } from '@api/settings.ts';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { api } from '../../lib/api.ts';
 import { Pulse } from '../../ui/icons.tsx';
@@ -40,6 +40,13 @@ export function McpCard({ reload, onChanged }: { readonly reload: number; readon
   const [form, setForm] = useState<Form | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const urlRef = useRef<HTMLInputElement>(null);
+  const focusNext = useRef<{ readonly current: HTMLElement | null } | null>(null);
+  // 폼을 연 직후 같은 흐름에서 초점을 준다(다음 그리기 틀로 미루면 그 사이 시작한 다른 칸의 입력이 이 칸으로 간다 — e2e 실측)
+  useLayoutEffect(() => {
+    const target = focusNext.current;
+    focusNext.current = null;
+    target?.current?.focus();
+  });
   const load = useCallback(async () => {
     try {
       setData(await api.mcp.list());
@@ -53,7 +60,7 @@ export function McpCard({ reload, onChanged }: { readonly reload: number; readon
 
   const edit = (x: McpServerView | null) => {
     setForm(fromServer(x));
-    requestAnimationFrame(() => (x === null ? nameRef.current : urlRef.current)?.focus());
+    focusNext.current = x === null ? nameRef : urlRef;
   };
   const set = <K extends keyof Form>(k: K, v: Form[K]) => form !== null && setForm({ ...form, [k]: v });
   const save = async () => {

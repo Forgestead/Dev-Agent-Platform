@@ -3,11 +3,13 @@ import { shot } from '../support/shot.ts';
 import { collectConsoleErrors } from '../support/console.ts';
 import { openScreen, REACT_SCREENS, screenFrame } from '../support/screen.ts';
 
+// The one screen still drawn by an old document (a frame of the web app).
+const WORKSPACE_MARKER = /폴더를 등록하면|작업 공간이 꺼져/;
 // Tab -> a text that only that screen shows once it is loaded.
 const TABS = [
   { name: '에이전트', path: '/agent', marker: '세션을 선택하세요' },
   { name: '리서치', path: '/research', marker: '아직 스레드가 없습니다' },
-  { name: '작업 공간', path: '/workspace', marker: /폴더를 등록하면|작업 공간이 꺼져/ },
+  { name: '작업 공간', path: '/workspace', marker: WORKSPACE_MARKER },
   { name: '메신저', path: '/messenger', marker: '메신저 알림' },
   { name: '플랫폼', path: '/platform', marker: '스킬' },
 ] as const;
@@ -63,7 +65,11 @@ test('TC-006 옛 화면 주소는 화면 앱의 같은 화면으로 열린다(# 
   const ui = await screenFrame(page, '/research');
   await expect(ui.getByText('아직 스레드가 없습니다').first()).toBeVisible();
   expect(new URL(ui.url()).hash).toBe('#r=1');
-  // A screen already moved to React: the server sends the old address to the new one.
+  // A screen already moved to React: the server sends the old address to the new one (notification links: /agent.html#ref=…).
+  await page.goto('/agent.html#ref=qa-group%2Fqa-sample%231');
+  await expect(page).toHaveURL(/\/agent(#.*)?$/);
+  await expect(page.getByText('세션을 선택하세요').first()).toBeVisible();
+  expect(await page.locator('iframe.tabframe').count()).toBe(0);
   await page.goto('/messenger.html');
   await expect(page).toHaveURL(/\/messenger$/);
   await expect(page.getByText('메신저 알림').first()).toBeVisible();
@@ -75,17 +81,17 @@ test('TC-006 옛 화면 주소는 화면 앱의 같은 화면으로 열린다(# 
 
 test('TC-006 옛 화면에서 단축키로 React 화면에 오면 단축키가 그 화면의 상단바로 간다', { tag: ['@core'] }, async ({ page }) => {
   const errors = collectConsoleErrors(page);
-  const agent = await openScreen(page, '/agent');
-  await expect(agent.getByText('세션을 선택하세요').first()).toBeVisible();
-  // Focus sits inside the agent frame; Alt+5 is handled by the old document and moves the app to the messenger tab.
-  await agent.locator('body').click({ position: { x: 5, y: 200 } });
+  const ws = await openScreen(page, '/workspace');
+  await expect(ws.getByText(WORKSPACE_MARKER).first()).toBeVisible();
+  // Focus sits inside the workspace frame; Alt+5 is handled by the old document and moves the app to the messenger tab.
+  await ws.locator('body').click({ position: { x: 5, y: 200 } });
   await page.keyboard.press('Alt+5');
   await expect(page).toHaveURL(/\/messenger$/);
   await expect(page.getByText('메신저 알림').first()).toBeVisible();
-  // The next shortcut reaches the app's top bar, not the hidden agent document.
+  // The next shortcut reaches the app's top bar, not the hidden workspace document.
   await page.keyboard.press('Alt+N');
   await expect(page.locator('#noticePanel')).toBeVisible();
-  await expect(agent.locator('#noticePanel')).toBeHidden();
+  await expect(ws.locator('#noticePanel')).toBeHidden();
   await page.keyboard.press('Escape');
   await expect(page.locator('#noticePanel')).toBeHidden();
   expect(errors).toEqual([]);
@@ -93,10 +99,10 @@ test('TC-006 옛 화면에서 단축키로 React 화면에 오면 단축키가 �
 
 test('TC-006 옛 화면의 틀이 화면 앱 주소로 이동해도 셸이 겹치지 않고 그 탭이 살아 있다', { tag: ['@core'] }, async ({ page }) => {
   const errors = collectConsoleErrors(page);
-  const agent = await openScreen(page, '/agent');
-  await expect(agent.getByText('세션을 선택하세요').first()).toBeVisible();
+  const ws = await openScreen(page, '/workspace');
+  await expect(ws.getByText(WORKSPACE_MARKER).first()).toBeVisible();
   // A link inside an old document to a new-style address: the app opens that tab, the frame goes back to its own document.
-  await agent.evaluate(() => {
+  await ws.evaluate(() => {
     const a = document.createElement('a');
     a.href = '/research#r=1';
     a.textContent = 'go';
@@ -107,13 +113,13 @@ test('TC-006 옛 화면의 틀이 화면 앱 주소로 이동해도 셸이 겹�
   const research = await screenFrame(page, '/research');
   await expect(research.getByText('아직 스레드가 없습니다').first()).toBeVisible();
   // Direct navigation of an old screen's frame (not a caught link) to an app address: no shell inside the shell —
-  // the app opens that tab and the frame goes back to its own document (the agent frame is hidden behind research now).
-  await agent.evaluate(() => location.assign('/workspace'));
-  await expect(page).toHaveURL(/\/workspace$/);
-  const ws = await screenFrame(page, '/workspace');
-  await expect(ws.getByText(/폴더를 등록하면|작업 공간이 꺼져/).first()).toBeVisible();
+  // the app opens that tab and the frame goes back to its own document (the workspace frame is hidden behind research now).
+  await ws.evaluate(() => location.assign('/agent'));
+  await expect(page).toHaveURL(/\/agent$/);
+  const agent = await screenFrame(page, '/agent');
+  await expect(agent.getByText('세션을 선택하세요').first()).toBeVisible();
   const framePaths = () => page.locator('iframe.tabframe').evaluateAll((fs) => fs.map((f) => new URL((f as HTMLIFrameElement).contentWindow!.location.href).pathname));
-  await expect.poll(framePaths).toContain('/agent.html');
-  expect(await framePaths()).not.toContain('/workspace');
+  await expect.poll(framePaths).toContain('/workspace.html');
+  expect(await framePaths()).not.toContain('/agent');
   expect(errors).toEqual([]);
 });

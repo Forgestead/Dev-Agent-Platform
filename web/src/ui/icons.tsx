@@ -119,6 +119,23 @@ export const Book = ({ size = 14 }: P) => (
     <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M4 19.5A2.5 2.5 0 0 0 6.5 22H20V2H6.5A2.5 2.5 0 0 0 4 4.5v15z" />
   </Svg>
 );
+export const Ext = ({ size = 13 }: P) => (
+  <Svg size={size}>
+    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14L21 3" />
+  </Svg>
+);
+export const Info = ({ size = 16 }: P) => (
+  <Svg size={size}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 8v4M12 16h.01" />
+  </Svg>
+);
+export const Clock = ({ size = 14 }: P) => (
+  <Svg size={size}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 7v5l3 2" />
+  </Svg>
+);
 export const Pulse = ({ size = 14 }: P) => (
   <Svg size={size}>
     <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />

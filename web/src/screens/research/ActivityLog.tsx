@@ -8,7 +8,7 @@ import { hasDetail, ICON, type LogFilter, logVisible, toolParts } from './view.t
 /**
  * 활동 로그: 거르기(도구 호출·도구 결과·모델 발화)와 자동 스크롤. 줄을 누르면 본문을 펼친다 — 목록에는 본문이 없으므로
  * 처음 펼칠 때 `GET /api/agent/events/:id` 로 읽는다(실시간으로 온 줄은 본문이 함께 온다).
- * 거르기·자동 스크롤·펼침은 스레드를 바꿔도 그대로 둔다(옛 화면과 같다).
+ * 거르기·자동 스크롤·펼침은 스레드를 바꿔도 그대로 둔다(옛 화면과 같다). 에이전트 화면도 이 로그를 쓴다(기호·빈 글만 다르다).
  */
 export function LogBar({
   filter,
@@ -48,12 +48,20 @@ export const ActivityLog = memo(function ActivityLog({
   filter,
   follow,
   shown,
+  icons = ICON,
+  emptyText = '아직 활동이 없습니다. 조사가 시작되면 여기에 실시간으로 표시됩니다.',
+  scrollKey,
 }: {
   readonly events: readonly IssueEventView[];
   readonly filter: LogFilter;
   readonly follow: boolean;
   /** 로그 탭이 보이는가(보이게 되면 맨 아래로) */
   readonly shown: boolean;
+  /** 줄 머리의 기호(종류 → 글자 — 에이전트 화면은 REPLY·REMOTE 도 있다) */
+  readonly icons?: Readonly<Record<string, string>>;
+  readonly emptyText?: string;
+  /** 바뀌면 맨 아래로 다시(배치가 바뀌어 로그 칸 높이가 달라졌을 때 — 에이전트 화면의 집중 보기) */
+  readonly scrollKey?: unknown;
 }) {
   const term = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
@@ -66,7 +74,7 @@ export const ActivityLog = memo(function ActivityLog({
     if (follow && shown && el !== null) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [events, shown, follow, filter]);
+  }, [events, shown, follow, filter, scrollKey]);
 
   const toggle = (e: IssueEventView) => {
     const next = new Set(open);
@@ -94,10 +102,10 @@ export const ActivityLog = memo(function ActivityLog({
   return (
     <div className="term" id="log" ref={term}>
       {visible.length === 0 ? (
-        <div className="none">아직 활동이 없습니다. 조사가 시작되면 여기에 실시간으로 표시됩니다.</div>
+        <div className="none">{emptyText}</div>
       ) : (
         visible.map((e) => (
-          <LogLine key={e.id || `${e.sessionId}:${e.createdAt}:${e.message}`} e={e} open={open.has(e.id)} detail={details.get(e.id)} onToggle={onToggle} />
+          <LogLine key={e.id || `${e.sessionId}:${e.createdAt}:${e.message}`} e={e} icon={icons[e.kind] ?? '·'} open={open.has(e.id)} detail={details.get(e.id)} onToggle={onToggle} />
         ))
       )}
     </div>
@@ -106,11 +114,13 @@ export const ActivityLog = memo(function ActivityLog({
 
 const LogLine = memo(function LogLine({
   e,
+  icon,
   open,
   detail,
   onToggle,
 }: {
   readonly e: IssueEventView;
+  readonly icon: string;
   readonly open: boolean;
   /** 따로 읽은 본문(undefined = 읽지 않음, null = 읽는 중) */
   readonly detail: string | null | undefined;
@@ -134,7 +144,7 @@ const LogLine = memo(function LogLine({
     <>
       <div className={`ln k-${e.kind} ${has ? 'has' : ''}`} data-id={e.id} onClick={() => has && onToggle(e)}>
         <span className="ts">{hhmm(e.createdAt)}</span>
-        <span className="ic">{ICON[e.kind] ?? '·'}</span>
+        <span className="ic">{icon}</span>
         <span className="m">{msg}</span>
       </div>
       {has ? (

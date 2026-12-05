@@ -231,7 +231,7 @@ try {
 
 if (process.argv.includes('--serve')) {
   // 돌린 결과를 화면으로 본다(스테퍼·활동 로그·검증·Diff). Ctrl+C 로 끝낸다
-  console.log(`\n화면: ${BASE}/agent.html#s=1  (Ctrl+C 로 끝낸다)`);
+  console.log(`\n화면: ${BASE}/agent#s=1  (Ctrl+C 로 끝낸다)`);
   await new Promise<void>((done) => {
     process.on('SIGINT', done);
     process.on('SIGTERM', done);

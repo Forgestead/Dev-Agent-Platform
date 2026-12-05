@@ -110,8 +110,8 @@ function watch(page: Page, origin: string): Watch {
   return w;
 }
 
-// The agent screen is an old document in a frame of the web app: DOM checks run in that frame (ui),
-// request routing, init scripts and event watching stay on the page.
+// The agent screen is a React screen drawn in the page (ui = the main frame). highlight.js is loaded from
+// /vendor/highlight/ when the Diff tab opens; request routing, init scripts and event watching stay on the page.
 async function openDiff(page: Page, theme: 'light' | 'dark'): Promise<Frame> {
   await page.addInitScript((t) => { try { localStorage.setItem('mb-theme', t); } catch { /* ignore */ } }, theme);
   const fixture = buildFixture();
