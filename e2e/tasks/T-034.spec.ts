@@ -82,6 +82,7 @@ async function pastInitial(page: Page): Promise<void> {
 }
 const addOptions = (scope: Scope) => scope.locator('#projChips select[aria-label="프로젝트 추가"] option:not([hidden])');
 // Only the research screen reads its options; screens share the page, whose address follows the shown tab, so count by API.
+const LIST_READS = ['/api/issues-projects', '/api/research/options'];
 const optionsReads = (m: Mock) => m.log.filter((l) => l.api === '/api/research/options').length;
 // The agent screen reads the target list (the platform screen too, but it stays hidden or idle while these are counted).
 const targetReads = (m: Mock) => m.log.filter((l) => l.api === '/api/issues-projects').length;
@@ -288,10 +289,13 @@ test('TC-032 ⑧ 늦게 온 옛 목록 응답은 버린다(나중에 보낸 다�
     await signal();
     const extra = name === '에이전트' ? 1 : 0; // the agent's filter has an "all" option
     await expect(count()).toHaveCount(FIVE.length + extra);
+    // The late old answer: wait until the page has it, give React two frames to apply it, then look once (a fixed wait
+    // could look before it arrived and pass with the order check gone)
+    const late = page.waitForResponse((r) => LIST_READS.includes(new URL(r.url()).pathname));
     release();
-    // the late old answer arrives and is dropped
-    await page.waitForTimeout(500);
-    await expect(count()).toHaveCount(FIVE.length + extra);
+    await late;
+    await page.evaluate(() => new Promise<void>((res) => requestAnimationFrame(() => requestAnimationFrame(() => res()))));
+    expect(await count().count()).toBe(FIVE.length + extra);
   }
   await other.close();
   expect(errors).toEqual([]);
