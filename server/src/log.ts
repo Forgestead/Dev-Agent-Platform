@@ -1,5 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 /**
  * 한 줄 로그: 표준 출력에 `ISO 시각 수준 글` 한 줄을 내고, 파일 로그가 켜져 있으면 같은 줄을 파일에도 붙인다.
@@ -12,6 +12,7 @@ import { join } from 'node:path';
  * 쥐고 있으면 돌려 쓰기와 `--check` 의 임시 홈 지우기가 막힌다. 로그는 많지 않아 줄마다 여는 값은 작다.
  *
  * 실패: 폴더를 만들거나 쓰다 실패하면 경고를 표준 출력에 한 번 내고 파일 로그만 끈다(앱은 멈추지 않는다).
+ * 실행 중에 로그 폴더가 지워졌으면 다시 만들어 이어 쓴다.
  * 돌려 쓰다 실패하면(Windows 에서 다른 프로그램이 파일을 쥐고 있을 때) 끄지 않는다 — 경고를 한 번 내고 지금 파일에
  * 이어 쓰며 60초마다 다시 해 본다. 돌려 쓰기가 한 번 성공하면 다음 실패에 다시 경고한다.
  */
@@ -29,7 +30,7 @@ export interface FileLogOptions {
   maxBytes?: number;
   keep?: number;
   retryMs?: number;
-  /** 지금 시각(밀리초) — 시험이 바꾼다. */
+  /** 지금 시각(밀리초, 단조 시계) — 시험이 바꾼다. */
   now?: () => number;
   /** 이름 바꾸기 — 시험이 실패를 끼워 넣는다. */
   rename?: (from: string, to: string) => void;
@@ -63,7 +64,8 @@ export function startFileLog(home: string, options: FileLogOptions = {}): string
     maxBytes: options.maxBytes ?? LOG_MAX_BYTES,
     keep: options.keep ?? LOG_KEEP,
     retryMs: options.retryMs ?? LOG_ROTATE_RETRY_MS,
-    now: options.now ?? Date.now,
+    // 단조 시계 — 벽시계가 뒤로 가도(시각 맞추기) 다시 해 보기가 미뤄지지 않게
+    now: options.now ?? (() => performance.now()),
     rename: options.rename ?? renameSync,
     size: 0,
     rotateFailedAt: null,
@@ -115,9 +117,13 @@ function append(target: FileLog, text: string): void {
       target.size = sizeOf(target.path);
       if (target.size > 0 && target.size + bytes > target.maxBytes) {
         warning = tryRotate(target);
+      } else {
+        // 밖에서 지웠거나 비웠다 — 돌려 쓸 것이 없으니 실패 구간도 끝난 것으로 본다(다음 실패에 다시 경고)
+        target.rotateFailedAt = null;
+        target.rotateWarned = false;
       }
     }
-    appendFileSync(target.path, text);
+    appendOrRecreate(target.path, text);
     target.size += bytes;
   } catch (e) {
     disable(target.path, e);
@@ -126,6 +132,19 @@ function append(target: FileLog, text: string): void {
   // 경고는 이 줄을 쓴 뒤에 낸다(다시 해 볼 때가 아니므로 경고 줄은 돌려 쓰기 없이 붙는다)
   if (warning !== null) {
     line('WARN', warning);
+  }
+}
+
+/** 붙인다. 실행 중에 로그 폴더가 지워졌으면(ENOENT) 폴더를 다시 만들고 한 번 더 해 본다 — 그것도 실패하면 던진다. */
+function appendOrRecreate(path: string, text: string): void {
+  try {
+    appendFileSync(path, text);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw e;
+    }
+    mkdirSync(dirname(path), { recursive: true });
+    appendFileSync(path, text);
   }
 }
 
@@ -158,6 +177,7 @@ function tryRotate(target: FileLog): string | null {
  * `dev-agent.log` → `.1` → … → `.keep`. 첫 빈자리까지만 뒤에서부터 민다(이름이 겹치지 않는다). 빈자리가 없으면
  * 가장 오래된 `.keep` 을 지워 자리를 낸다. 지금 파일은 마지막에 한 번에 옮기므로, 도중에 실패해도 그대로 남는다.
  * 앞선 시도가 중간에 실패해 빈자리가 생겼으면 다시 할 때 그 자리까지만 밀어 — 되풀이해도 옛 파일을 더 지우지 않는다.
+ * 같은 홈에서 두 인스턴스가 함께 쓰는 것은 맞추지 않는다(지원하지 않는 구성 — 서로의 돌려 쓰기가 겹칠 수 있다).
  */
 function rotate(target: FileLog): void {
   const old = (i: number) => `${target.path}.${i}`;
@@ -175,8 +195,9 @@ function rotate(target: FileLog): void {
   target.rename(target.path, old(1));
 }
 
+/** 파일 크기 — 없으면 0(확인과 읽기 사이에 사라져도 던지지 않게 한 번에 본다). */
 function sizeOf(path: string): number {
-  return existsSync(path) ? statSync(path).size : 0;
+  return statSync(path, { throwIfNoEntry: false })?.size ?? 0;
 }
 
 function messageOf(e: unknown): string {

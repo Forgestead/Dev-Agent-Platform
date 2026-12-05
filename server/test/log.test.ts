@@ -195,6 +195,9 @@ describe('파일 로그(log.ts)', () => {
     expect(warnings()).toEqual([]);
     expect(rotateWarnings()).toHaveLength(1);
     expect(infos(path)).toEqual([msg(1), msg(2), msg(3)]);
+    // 경고 줄은 파일에도 한 번만 붙는다(경고를 쓰는 동안 다시 돌려 쓰려 하지 않는다)
+    const fileWarns = (p: string) => read(p).filter((l) => l.includes(' WARN 로그 파일을 돌려 쓰지 못했습니다'));
+    expect(fileWarns(path)).toHaveLength(1);
 
     // 막힌 것이 풀려도 60초가 차기 전에는 다시 해 보지 않는다
     rmSync(`${path}.1`, { recursive: true });
@@ -206,9 +209,42 @@ describe('파일 로그(log.ts)', () => {
     t += 1;
     log.info(msg(5));
     expect(infos(`${path}.1`)).toEqual([msg(1), msg(2), msg(3), msg(4)]);
+    expect(fileWarns(`${path}.1`)).toHaveLength(1);
     expect(read(path)).toHaveLength(1);
     expect(infos(path)).toEqual([msg(5)]);
     expect(rotateWarnings()).toHaveLength(1);
+  });
+
+  test('돌려 쓰기에 실패한 뒤 밖에서 파일을 지웠으면 실패 구간을 끝내고, 다음 실패에 다시 경고한다', () => {
+    const home = newHome();
+    let t = 0;
+    const rename = () => {
+      throw new Error('EBUSY: resource busy or locked');
+    };
+    const path = startFileLog(home, { maxBytes: LINE_BYTES, keep: 2, now: () => t, rename })!;
+    log.info(msg(1));
+    log.info(msg(2));
+    expect(rotateWarnings()).toHaveLength(1);
+    rmSync(path);
+    t += 60_000;
+    // 다시 볼 때 상한 아래(0)다 — 돌려 쓰지 않고 쓴다
+    log.info(msg(3));
+    expect(infos(path)).toEqual([msg(3)]);
+    // 다시 차서 실패하면 새 실패 구간이라 다시 경고한다
+    log.info(msg(4));
+    expect(rotateWarnings()).toHaveLength(2);
+    expect(infos(path)).toEqual([msg(3), msg(4)]);
+  });
+
+  test('실행 중에 로그 폴더가 지워지면 다시 만들어 이어 쓴다(끄지 않는다)', () => {
+    const home = newHome();
+    const path = startFileLog(home)!;
+    log.info('지우기 전');
+    rmSync(join(home, LOG_DIR), { recursive: true });
+    log.info('지운 뒤');
+    expect(fileLogPath()).toBe(path);
+    expect(warnings()).toEqual([]);
+    expect(infos(path)).toEqual(['지운 뒤']);
   });
 
   test('앞 단계가 된 뒤 지금 파일을 옮기다 실패해도 지금 파일은 그대로 이어 쓰고, 다시 할 때 옛 파일을 더 밀거나 지우지 않는다', () => {
