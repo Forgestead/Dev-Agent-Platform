@@ -74,13 +74,11 @@ export interface AgentConfig {
 }
 
 /**
- * 전환 동안 화면은 Java 쪽 정적 파일을 그대로 쓴다(소스에서 실행할 때의 기본 위치).
+ * 화면 파일 폴더(소스에서 실행할 때의 기본 위치 — `server/static`).
  * 빌드한 실행 파일에서는 소스 경로가 가상 폴더(`/$bunfs/root`, Windows `B:\~BUN\root`)라 기본 위치가 없다 —
- * 그대로 풀면 `/src/main/resources/static` 같은 엉뚱한 절대 경로가 된다(실측).
+ * 그대로 풀면 `/static` 같은 엉뚱한 절대 경로가 된다(실측). 실행 파일은 안에 넣은 화면을 내준다(`http/embedded-static.ts`).
  */
-const SOURCE_STATIC_DIR = /\$bunfs|~BUN/.test(import.meta.dir)
-  ? null
-  : resolve(import.meta.dir, '../../../src/main/resources/static');
+const SOURCE_STATIC_DIR = /\$bunfs|~BUN/.test(import.meta.dir) ? null : resolve(import.meta.dir, '../../static');
 
 export function loadConfig(osEnv: EnvMap, fileEnv: ReadonlyMap<string, string>, home: string): AppConfig {
   const get = (key: string) => envValue(osEnv, fileEnv, key);

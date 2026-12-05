@@ -13,6 +13,7 @@ on:
       - 'server/scripts/notices.ts'
       - 'server/release/**'
       # 실행 파일 기동·화면·재시작 종료 코드·감시자 판정(--check·systemd 확인이 보는 것)과 런타임·의존성
+      - 'server/static/**'
       - 'server/src/main.ts'
       - 'server/src/http/embedded-static.ts'
       - 'server/src/http/system-routes.ts'

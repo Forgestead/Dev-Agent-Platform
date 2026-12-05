@@ -187,12 +187,14 @@ describe('플랫폼 관리: 순수 함수', () => {
     expect(sys).toContain('/api/system/restart·shutdown 을 호출하거나');
     expect(sys).toContain('.env 는 읽지도');
     expect(sys).toContain('`bun --no-env-file --cwd server test`');
-    expect(sys).toContain('`./gradlew test bootJar`');
+    // Java 판을 지웠다 — 이 저장소에는 Gradle 이 없다
+    expect(sys).not.toContain('gradlew');
+    expect(sys).toContain('화면 스크립트(`server/static`)는 `node --check`');
     // 작업 공간 API 는 이 세션에서 막혀 있으므로 안내하지 않는다
     expect(sys).not.toContain('/api/workspaces');
     expect(sys).toContain('`/api/system/status` 의 `busy`');
     expect(systemPrompt('C:\\src\\repo', 8777, true)).toContain('작업 디렉터리(C:/src/repo)');
-    expect(systemPrompt('repo', 8777, true)).toContain('./gradlew.bat test bootJar');
+    expect(systemPrompt('repo', 8777, true)).toContain('PowerShell 도구는 없습니다');
   });
 });
 

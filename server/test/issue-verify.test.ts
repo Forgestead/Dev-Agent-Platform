@@ -199,7 +199,7 @@ describe('리뷰어 프롬프트', () => {
   ].join('\n');
 
   test('이슈·설계·수정 보고·검사 결과·diff 를 차례로 싣는다', () => {
-    const checks: Check[] = [{ name: '빌드', ok: true, skipped: true, output: '빌드 명령을 정하지 못해 건너뜀(issue.verify.commands 에 지정 가능)', elapsedMs: 0 }];
+    const checks: Check[] = [{ name: '빌드', ok: true, skipped: true, output: '빌드 명령을 정하지 못해 건너뜀(.env 의 ISSUE_VERIFY_COMMANDS 에 지정 가능)', elapsedMs: 0 }];
     expect(svc('').reviewerPrompt(session, '로그인하면 500', 'diff --git a/x b/x', checks, 2)).toBe(
       [
         '다음 이슈를 고친 변경이 이슈를 실제로 해결하는지, 회귀 위험은 없는지 독립적으로 검증하세요(검증 2회차).',
@@ -218,7 +218,7 @@ describe('리뷰어 프롬프트', () => {
         '',
         '## 봇이 직접 돌린 검사',
         '- [SKIP] 빌드',
-        '    빌드 명령을 정하지 못해 건너뜀(issue.verify.commands 에 지정 가능)',
+        '    빌드 명령을 정하지 못해 건너뜀(.env 의 ISSUE_VERIFY_COMMANDS 에 지정 가능)',
         '',
         '## git diff',
         'diff --git a/x b/x',
@@ -268,11 +268,11 @@ describe('바뀐 파일에 따른 검사', () => {
     const checks = await svc('').runChecks(wt, 'grp/repo', changed, () => false);
     expect(checks).toEqual([
       { name: 'JSP 컴파일 2개', ok: true, skipped: true, output: 'JSP 컴파일 검사는 제공하지 않아 건너뜀 — 리뷰어가 코드로 확인', elapsedMs: 0 },
-      { name: '빌드', ok: true, skipped: true, output: '빌드 명령을 정하지 못해 건너뜀(issue.verify.commands 에 지정 가능)', elapsedMs: 0 },
+      { name: '빌드', ok: true, skipped: true, output: '빌드 명령을 정하지 못해 건너뜀(.env 의 ISSUE_VERIFY_COMMANDS 에 지정 가능)', elapsedMs: 0 },
     ]);
     expect(allOk(checks)).toBe(true);
     expect(report(checks)).toBe(
-      '- [SKIP] JSP 컴파일 2개\n    JSP 컴파일 검사는 제공하지 않아 건너뜀 — 리뷰어가 코드로 확인\n- [SKIP] 빌드\n    빌드 명령을 정하지 못해 건너뜀(issue.verify.commands 에 지정 가능)',
+      '- [SKIP] JSP 컴파일 2개\n    JSP 컴파일 검사는 제공하지 않아 건너뜀 — 리뷰어가 코드로 확인\n- [SKIP] 빌드\n    빌드 명령을 정하지 못해 건너뜀(.env 의 ISSUE_VERIFY_COMMANDS 에 지정 가능)',
     );
   });
 

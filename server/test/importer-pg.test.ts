@@ -14,7 +14,7 @@ import { realPath } from '../src/platform/real-path.ts';
 
 /**
  * 실제 PostgreSQL 로 옮기기(통합). 옛 Java 판의 홈을 흉내 낸다: `pgdata-embedded/`(initdb `-A trust -U postgres`, zonky 와 같게) +
- * `pg-bin/PG-test/`(이 PC 의 PostgreSQL 설치를 가리키는 링크). 스키마는 저장소의 Java `db/schema.sql` 그대로다.
+ * `pg-bin/PG-test/`(이 PC 의 PostgreSQL 설치를 가리키는 링크). 스키마는 Java 2.8 판의 것 그대로다(`fixtures/java-2.8-schema.sql`).
  * 그 위에서 명령줄 `--import` 를 그대로 부른다 — 꺼진 내장 DB 를 띄워 읽고 내리는 길, 떠 있는 서버에 붙는 길, postgres 주소로 주는 길.
  *
  * PostgreSQL 실행 파일이 있어야 돈다(`PG_BIN` 또는 `PGBIN` 환경변수, `pg_config`, Homebrew, Linux 의 /usr/lib/postgresql/<판>/bin).
@@ -54,7 +54,8 @@ if (process.env.SLOW_TESTS === '1' && BIN === null) {
   console.warn('PostgreSQL 실행 파일이 없어 실제 PostgreSQL 이전 시험을 건너뜁니다(PG_BIN 으로 지정할 수 있습니다).');
 }
 
-const REPO_SCHEMA = resolve(import.meta.dir, '../../db/schema.sql');
+/** 옛 Java 판(2.8)의 스키마 — 그 판이 첫 기동 때 만들던 그대로(옛 설치를 흉내 낸다). */
+const REPO_SCHEMA = resolve(import.meta.dir, 'fixtures/java-2.8-schema.sql');
 
 let root: string;
 let oldHome: string;

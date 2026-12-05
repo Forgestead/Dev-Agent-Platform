@@ -134,7 +134,7 @@ export class VerifyService {
     if (!aborted()) {
       const build = this.buildCommand(worktree, projectPath);
       if (build === null) {
-        out.push({ name: '빌드', ok: true, skipped: true, output: '빌드 명령을 정하지 못해 건너뜀(issue.verify.commands 에 지정 가능)', elapsedMs: 0 });
+        out.push({ name: '빌드', ok: true, skipped: true, output: '빌드 명령을 정하지 못해 건너뜀(.env 의 ISSUE_VERIFY_COMMANDS 에 지정 가능)', elapsedMs: 0 });
       } else {
         out.push(await this.#exec(`빌드: ${displayCmd(build).join(' ')}`, worktree, build, this.#verify.commandTimeoutMs, aborted));
       }

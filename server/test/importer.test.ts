@@ -63,7 +63,7 @@ const ISSUE_SESSION_COLUMNS = [
   'work_type', 'base_branch', 'created_at', 'updated_at',
 ];
 
-/** Java 판 스키마(db/schema.sql)의 모양과 Bun.SQL 이 주는 값의 모양(BIGINT 는 글, 시각은 Date, 참·거짓은 boolean)으로 만든 원본. */
+/** 옛 Java 판 스키마(`fixtures/java-2.8-schema.sql`)의 모양과 Bun.SQL 이 주는 값의 모양(BIGINT 는 글, 시각은 Date, 참·거짓은 boolean)으로 만든 원본. */
 function javaSource(): Record<string, FakeTable> {
   return {
     bot_setting: {

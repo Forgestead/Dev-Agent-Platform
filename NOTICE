@@ -39,6 +39,6 @@ Third-party software included in this repository
 ----------------------------------------------------------------------
 
 highlight.js 11.12.0 (BSD-3-Clause)
-  src/main/resources/static/vendor/highlight/
+  server/static/vendor/highlight/
   Copyright (c) 2006, Ivan Sagalaev.
-  License text: src/main/resources/static/vendor/highlight/LICENSE
+  License text: server/static/vendor/highlight/LICENSE

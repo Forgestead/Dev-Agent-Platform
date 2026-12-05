@@ -27,8 +27,7 @@ export function isActive(t: Pick<MaintainTurn, 'state'>): boolean {
 }
 
 /**
- * 플랫폼 소스 저장소인가: git 저장소이고 TypeScript 백엔드의 소스(`server/src/main.ts`)가 있다. 실행 파일만 받은 설치에는 없다.
- * (Java 판은 `build.gradle` · `src/main/java` 를 봤다 — 전환 동안 이 저장소에는 둘 다 있다.)
+ * 플랫폼 소스 저장소인가: git 저장소이고 백엔드의 소스(`server/src/main.ts`)가 있다. 실행 파일만 받은 설치에는 없다.
  */
 export function isSourceRepo(dir: string | null | undefined): boolean {
   if (dir == null || dir === '') {
