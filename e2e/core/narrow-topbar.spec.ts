@@ -60,7 +60,7 @@ test('TC-024 390px: 여섯 화면 가로 넘침 없음, 탭 아이콘 이동, �
   await expect(scope.getByRole('heading', { name: /이슈 에이전트/ })).toBeVisible();
   for (const s of SCREENS.slice(1)) {
     await scope.locator(`nav.nav a[aria-label="${s.name}"]`).click();
-    scope = await screenFrame(page, s.path);
+    scope = await screenFrame(page);
     await expect(scope.getByText(s.marker).filter({ visible: true }).first()).toBeVisible();
     expect(await scrollWidth(page, scope), `shell after ${s.name}`).toBeLessThanOrEqual(NARROW);
     await shot(page, testInfo, `tab-${s.path.replace(/\W/g, '')}`);

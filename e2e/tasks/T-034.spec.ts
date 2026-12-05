@@ -13,8 +13,7 @@ const FIVE = ['demo-user/alpha', 'demo-user/bravo', 'demo-user/charlie', 'demo-u
 const EMPTY_TEXT = '대상 프로젝트가 없습니다';
 // Home, agent, research, platform and messenger are React screens drawn in the page itself (agent: .scr-agent,
 // research: .scr-research). The page's address follows the shown tab, so requests are counted by API, not by frame.
-// The wait below dates from the old frames (ui.js skipped the first show of a hidden-created frame within 3 s of load);
-// it is kept so a stray timer has time to fire before the hidden-screen counts are taken.
+// The wait below gives a stray timer time to fire before the hidden-screen counts are taken.
 const PAST_INITIAL_MS = 3300;
 
 type Mock = { targets: string[]; failRead: boolean; sets: string[][]; log: { frame: string; api: string }[] };
@@ -300,7 +299,7 @@ test('TC-032 ⑦ 일반 새로고침(F5)에 서버 응답이 반영된다 · 390
   let ui = await openScreen(page, '/research');
   await expect(addOptions(ui)).toHaveCount(FIVE.length);
   await page.reload();
-  ui = await screenFrame(page, '/research');
+  ui = await screenFrame(page);
   await expect(addOptions(ui)).toHaveCount(FIVE.length);
   await expect(ui.getByText(EMPTY_TEXT)).toHaveCount(0);
 
