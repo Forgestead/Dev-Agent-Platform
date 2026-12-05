@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { shot } from '../support/shot.ts';
 
 // TC-039: Diff syntax highlighting on the agent screen (06 section 3.3 S-02, T-041).
-// Needs one review-wait session seeded by e2e/seed/IssueSessions.java (run apart from @core).
+// Needs one review-wait session seeded by e2e/seed/issue-sessions.ts (QA_SEED=1 start-app.sh — run apart from @core).
 // The diff API answer is replaced by a fixed fixture; nothing else is faked.
 const TAG = { tag: ['@task:T-041'] };
 const SESSION_TITLE = '변경 확인 대기 이슈 PR 있음';
