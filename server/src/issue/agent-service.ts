@@ -1730,6 +1730,11 @@ export class IssueAgentService {
     events.emit(id, pass ? INFO : ERROR, head + (checksOk ? '' : ' — 봇 검사 실패') + (verdict === 'FAIL' ? ' — 리뷰어 FAIL' : ''), report);
 
     if (pass) {
+      if (checksOk && verdict === 'PASS' && this.#d.automation.autoReview()) {
+        // 리뷰 확인 자동: 봇 검사 OK + 리뷰어 PASS 일 때만(판정 불명·리뷰어 꺼짐·검증 꺼짐은 사람이 본다)
+        await this.#autoPush(s, head);
+        return;
+      }
       await this.#toReviewWait(s, head + (verdict === 'UNKNOWN' && cfg.reviewer ? ' — 리뷰어 판정을 읽지 못해 봇 검사 결과만 반영' : ''));
       return;
     }
@@ -1738,6 +1743,24 @@ export class IssueAgentService {
       return;
     }
     await this.#toReviewWait(s, `${head} — 자동 재수정 상한(${cfg.maxRetries}회) 도달. 실패 내역을 보고 피드백을 주거나 중단해 주세요.`);
+  }
+
+  /**
+   * 리뷰 확인을 자동으로 넘긴다: 리뷰 확인 알림 대신 요약(변경 요약·검증·diff stat)을 보내고 바로 푸시·Draft PR.
+   * 대기 상태를 거치지 않으므로 답변을 받지 않고 대기 세대도 오르지 않는다. 그 사이 온 중단은 여기와 `#push` 가 본다.
+   */
+  async #autoPush(s: IssueSession, verifyLine: string): Promise<void> {
+    const { git, events, notifier } = this.#d;
+    const stat = (await git.diffStat(this.#dirOf(s))).trim();
+    if (this.#abortRequested.has(s.id)) {
+      throw new Error('검증 뒤 중단 요청'); // 부르는 쪽의 #fail 이 중단으로 처리한다
+    }
+    events.emit(s.id, REPLY, '자동 진행: 리뷰 확인 — 봇 검사 통과 · 리뷰어 PASS(설정 → 이슈 자동화)');
+    notifier.sendSelf(
+      `${PFX}수정 완료(자동 진행) ${sessionRef(s)}\n\n${s.changeSummary ?? ''}\n\n## 검증\n${verifyLine}` +
+        `\n\n## git diff --stat\n${stat === '' ? '(변경 없음)' : stat}\n\n리뷰 확인 자동 — 바로 커밋·푸시하고 Draft PR 을 올립니다.`,
+    );
+    await this.#push(s);
   }
 
   /** 리뷰 대기로 전이 + 보고(변경 요약 · 검증 결과 · diff stat). */

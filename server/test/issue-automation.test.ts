@@ -171,3 +171,177 @@ describe('설계 확인 자동', () => {
     expect(h.sent.some((m) => m.text === '[이슈] 설계 승인 — 코드 수정을 시작합니다. (수 분 소요)')).toBe(true);
   });
 });
+
+async function toDesignWait(h: Harness): Promise<void> {
+  h.agent.script.push(result(DESIGN));
+  await scanAndSettle(h);
+  expect(h.session(1).state).toBe('DESIGN_WAIT');
+}
+
+describe('리뷰 확인 자동', () => {
+  test('켜면 봇 검사 통과 + 리뷰어 PASS 일 때 묻지 않고 커밋·푸시·Draft PR', async () => {
+    const h = setup();
+    h.automation.setAutoReview(true);
+    await toDesignWait(h);
+    h.agent.script.push(result(SUMMARY), PASS);
+    await reply(h, '진행');
+
+    expect(h.session(1).state).toBe('DONE');
+    expect(states(h).slice(-3)).toEqual(['FIXING → VERIFYING', 'VERIFYING → PUSHING', 'PUSHING → DONE']);
+    expect(h.github.pulls).toHaveLength(1);
+    const msg = h.sent.find((m) => m.text.startsWith('[이슈] 수정 완료(자동 진행) acme/shop#1'))!;
+    expect(msg.wait).toBeNull();
+    expect(msg.text).toContain('## 검증\n✅ 검증 통과 (1회차)');
+    expect(msg.text).toContain('## git diff --stat\nA.java | 2 +-');
+    expect(h.log(1)).toContain('REPLY 자동 진행: 리뷰 확인 — 봇 검사 통과 · 리뷰어 PASS(설정 → 이슈 자동화)');
+    expect(h.notifications.recent().find((n) => n.title.startsWith('수정 완료(자동 진행)'))!.level).toBe('info');
+  });
+
+  test('리뷰어 판정을 읽지 못하면(UNKNOWN) 켜도 묻는다', async () => {
+    const h = setup();
+    h.automation.setAutoReview(true);
+    await toDesignWait(h);
+    h.agent.script.push(result(SUMMARY), result('판정을 내리지 못했습니다'));
+    await reply(h, '진행');
+    expect(h.session(1).state).toBe('REVIEW_WAIT');
+    expect(h.github.pulls).toHaveLength(0);
+  });
+
+  test('독립 리뷰어를 끈 설치에서는 PASS 가 없어 켜도 묻는다', async () => {
+    const h = setup({ env: { ISSUE_VERIFY_REVIEWER: 'false' } });
+    h.automation.setAutoReview(true);
+    await toDesignWait(h);
+    h.agent.script.push(result(SUMMARY));
+    await reply(h, '진행');
+    expect(h.session(1).state).toBe('REVIEW_WAIT');
+  });
+
+  test('검증이 꺼져 판정 없이 리뷰 확인으로 가면 켜도 묻는다', async () => {
+    const h = setup();
+    h.automation.setAutoReview(true);
+    h.verifier.on = false;
+    await toDesignWait(h);
+    h.agent.script.push(result(SUMMARY));
+    await reply(h, '진행');
+    expect(h.session(1).state).toBe('REVIEW_WAIT');
+  });
+
+  test('봇 검사가 실패하면 PASS 여도 자동으로 올리지 않는다(자동 재수정 상한 뒤 리뷰 확인)', async () => {
+    const h = setup({ env: { ISSUE_VERIFY_MAX_RETRIES: '0' } });
+    h.automation.setAutoReview(true);
+    h.verifier.checks = [{ name: '빌드', ok: false, skipped: false, output: 'BUILD FAILED', elapsedMs: 900 }];
+    await toDesignWait(h);
+    h.agent.script.push(result(SUMMARY), PASS);
+    await reply(h, '진행');
+    expect(h.session(1).state).toBe('REVIEW_WAIT');
+    expect(h.github.pulls).toHaveLength(0);
+  });
+
+  test('검증 실패 → 자동 재수정 → 통과면 그때 자동으로 올린다', async () => {
+    const h = setup();
+    h.automation.setAutoReview(true);
+    await toDesignWait(h);
+    h.agent.script.push(result(SUMMARY), FAIL, result(SUMMARY), PASS);
+    await reply(h, '진행');
+    expect(h.session(1).state).toBe('DONE');
+    expect(h.session(1).verifyRounds).toBe(2);
+  });
+
+  test('둘 다 켜면 이슈 하나가 사람 확인 없이 Draft PR 까지', async () => {
+    const h = setup();
+    h.automation.setAutoDesign(true);
+    h.automation.setAutoReview(true);
+    h.agent.script.push(result(DESIGN), result(SUMMARY), PASS);
+    await scanAndSettle(h);
+    expect(states(h)).toEqual(['NEW → ANALYZING', 'ANALYZING → FIXING', 'FIXING → VERIFYING', 'VERIFYING → PUSHING', 'PUSHING → DONE']);
+    expect(h.github.pulls[0]).toMatchObject({ head: 'fix/1', base: 'develop' });
+  });
+
+  test('독립 리뷰 중에 온 중단은 리뷰어가 PASS 를 내도 올리지 않는다', async () => {
+    const h = setup();
+    h.automation.setAutoReview(true);
+    await toDesignWait(h);
+    h.agent.script.push(result(SUMMARY), async () => {
+      // 독립 리뷰 중(VERIFYING)에 누른 중단 — 가짜 리뷰어는 끝나지 않고 PASS 를 낸다
+      await h.service.abortSession(1);
+      return PASS;
+    });
+    await reply(h, '진행');
+
+    expect(h.session(1).state).toBe('ABORTED');
+    expect(states(h).slice(-2)).toEqual(['FIXING → VERIFYING', 'VERIFYING → ABORTED']);
+    expect(h.github.pulls).toHaveLength(0);
+    expect(h.git.calls.some((c) => c.startsWith('commitAndPush'))).toBe(false);
+    expect(h.sent.some((m) => m.text.startsWith('[이슈] 수정 완료(자동 진행)'))).toBe(false);
+  });
+
+  test('자동 푸시 직전(변경 통계를 읽는 사이)에 온 중단도 올리지 않는다', async () => {
+    const h = setup();
+    h.automation.setAutoReview(true);
+    await toDesignWait(h);
+    h.agent.script.push(result(SUMMARY), PASS);
+    let reads = 0;
+    h.git.before.set('diffStat', async () => {
+      reads += 1;
+      if (reads === 2) {
+        // 첫 번째는 수정 뒤(#afterFix), 두 번째가 자동 푸시의 요약
+        await h.service.abortSession(1);
+      }
+    });
+    await reply(h, '진행');
+
+    expect(h.session(1).state).toBe('ABORTED');
+    expect(h.github.pulls).toHaveLength(0);
+    expect(h.sent.some((m) => m.text.startsWith('[이슈] 수정 완료(자동 진행)'))).toBe(false);
+  });
+
+  test('리뷰 확인 대기에서 시킨 「검증」도 통과·PASS 면 자동으로 올린다', async () => {
+    const h = setup();
+    await toDesignWait(h);
+    h.agent.script.push(result(SUMMARY), PASS);
+    await reply(h, '진행');
+    expect(h.session(1).state).toBe('REVIEW_WAIT');
+
+    h.automation.setAutoReview(true);
+    h.agent.script.push(PASS);
+    await reply(h, '검증');
+    expect(h.session(1).state).toBe('DONE');
+    expect(states(h).slice(-3)).toEqual(['REVIEW_WAIT → VERIFYING', 'VERIFYING → PUSHING', 'PUSHING → DONE']);
+    expect(h.github.pulls).toHaveLength(1);
+  });
+
+  test('리뷰어가 한도로 생략되면 묻고, 한도가 풀려 자동으로 다시 돈 검증이 PASS 면 그때 올린다', async () => {
+    const h = setup();
+    h.automation.setAutoReview(true);
+    await toDesignWait(h);
+    h.agent.script.push(result(SUMMARY), new UsageLimitError("You've hit your session limit", new Date(Date.UTC(2026, 10, 16, 5)), 0));
+    await reply(h, '진행');
+    expect(h.session(1).state).toBe('REVIEW_WAIT');
+    expect(h.github.pulls).toHaveLength(0);
+
+    h.agent.script.push(PASS);
+    // 주기 스캔이 한도가 풀린 것을 보고 검증을 다시 돌린다
+    await scanAndSettle(h);
+    expect(h.session(1).state).toBe('DONE');
+    expect(h.session(1).verifyRounds).toBe(2);
+    expect(h.github.pulls).toHaveLength(1);
+  });
+
+  test('자동으로 올리다 푸시가 실패하면 리뷰 확인 대기로 돌아가고 「진행」으로 다시 시도한다', async () => {
+    const h = setup();
+    h.automation.setAutoReview(true);
+    await toDesignWait(h);
+    h.git.failing.set('commitAndPush', new Error('네트워크 오류'));
+    h.agent.script.push(result(SUMMARY), PASS);
+    await reply(h, '진행');
+    expect(h.session(1).state).toBe('REVIEW_WAIT');
+    // 다시 시도할 수 있게 답변 버튼이 붙는다
+    expect(h.sent.at(-1)!.text).toStartWith('[이슈] ⚠️ 푸시 실패 acme/shop#1');
+    expect(h.sent.at(-1)!.wait).toMatchObject({ sessionId: 1, state: 'REVIEW_WAIT' });
+
+    h.git.failing.delete('commitAndPush');
+    await reply(h, '진행');
+    expect(h.session(1).state).toBe('DONE');
+    expect(h.github.pulls).toHaveLength(1);
+  });
+});
