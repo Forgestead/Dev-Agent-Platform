@@ -184,7 +184,7 @@ function Notices() {
 
   const onPanelClick = (e: ReactMouseEvent) => {
     e.stopPropagation();
-    // 알림의 링크(/research.html#r=… 등)는 탭 이동으로, `#maintain` 은 플랫폼 관리 창으로.
+    // 알림의 링크(/research#r=… 등, 옛 기록의 /research.html#… 도)는 탭 이동으로, `#maintain` 은 플랫폼 관리 창으로.
     // 위에서 전파를 막아 문서의 링크 가로채기가 못 보므로 여기서 직접 한다
     const a = e.target instanceof Element ? e.target.closest('a[href]') : null;
     if (a === null || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) {

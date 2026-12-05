@@ -249,7 +249,7 @@ describe('실행', () => {
       'STATE → DONE',
     ]);
     const n = h.notifications.recent()[0]!;
-    expect([n.kind, n.level, n.title, n.link]).toEqual(['workspace', 'ok', 'paper 완료: 고쳐 줘', `/workspace.html#w=${w.id}&t=${t.id}`]);
+    expect([n.kind, n.level, n.title, n.link]).toEqual(['workspace', 'ok', 'paper 완료: 고쳐 줘', `/workspace#w=${w.id}&t=${t.id}`]);
     expect(h.sent).toEqual([]); // 화면에서 시킨 일은 메신저로 알리지 않는다
   });
 
@@ -684,7 +684,7 @@ describe('메신저 명령', () => {
     await h.settle();
 
     const r = h.service.messengerCommand('paper: 3장 표를 최신 로그로 채워 줘', false);
-    expect(r).toStartWith('「paper」 접수 (이어서 · 바로 실행). 끝나면 알려 드립니다.\n진행: http://localhost:8777/workspace.html#w=');
+    expect(r).toStartWith('「paper」 접수 (이어서 · 바로 실행). 끝나면 알려 드립니다.\n진행: http://localhost:8777/workspace#w=');
     await h.settle();
     const turn = h.store.findThread(first.id).at(-1)!;
     expect([turn.workspaceId, turn.threadId, turn.question, turn.origin]).toEqual([paper.id, first.id, '3장 표를 최신 로그로 채워 줘', ORIGIN_MESSENGER]);
@@ -787,13 +787,13 @@ describe('메신저 명령', () => {
     t.answerMd = '표를 다시 채웠습니다. '.repeat(300);
     const m = h.service.messengerResult(t, w, 2);
     expect(m).toStartWith('[작업] paper 완료 · 2분 · 바뀐 파일 2\n\n표를 다시 채웠습니다.');
-    expect(m).toEndWith(`\n\n전체: http://localhost:8777/workspace.html#w=${w.id}&t=5`);
+    expect(m).toEndWith(`\n\n전체: http://localhost:8777/workspace#w=${w.id}&t=5`);
     expect(m.length).toBeLessThan(2100); // 길면 앞부분만
     t.state = FAILED;
     t.elapsedMs = 0;
     t.answerMd = null;
     t.lastError = '끊김';
-    expect(h.service.messengerResult(t, null, 0)).toBe(`[작업] 작업 공간 실패\n끊김\n\n전체: http://localhost:8777/workspace.html#w=${w.id}&t=5`);
+    expect(h.service.messengerResult(t, null, 0)).toBe(`[작업] 작업 공간 실패\n끊김\n\n전체: http://localhost:8777/workspace#w=${w.id}&t=5`);
   });
 
   test('메신저 알림을 껐으면 결과를 보내지 않는다(알림함에는 남는다)', async () => {

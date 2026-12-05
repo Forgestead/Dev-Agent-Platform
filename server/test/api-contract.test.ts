@@ -40,4 +40,16 @@ describe('화면 목록', () => {
     expect(screenOf('/agent/x')).toBeNull();
     expect(screenOf('/api/agent')).toBeNull();
   });
+
+  // 알림함·메신저 글의 링크는 화면 주소(`/agent#…`)로 만든다. 옛 문서 주소(`/agent.html#…`)는 예전 기록을 위해 서버가 넘길 뿐이다
+  test('서버 코드는 옛 문서 주소로 링크를 만들지 않는다(넘기는 곳만 안다)', () => {
+    const src = join(import.meta.dir, '../src');
+    const allowed = new Set(['api/screens.ts', 'http/screens.ts']);
+    const old = new RegExp(`/(${SCREENS.map((s) => s.id).join('|')})\\.html`);
+    const offenders = readdirSync(src, { recursive: true, encoding: 'utf8' })
+      .map((f) => f.replaceAll('\\', '/'))
+      .filter((f) => f.endsWith('.ts') && !allowed.has(f))
+      .filter((f) => readFileSync(join(src, f), 'utf8').split('\n').some((line) => old.test(line) && !line.includes('옛')));
+    expect(offenders).toEqual([]);
+  });
 });

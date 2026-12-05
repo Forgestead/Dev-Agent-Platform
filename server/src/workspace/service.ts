@@ -254,7 +254,7 @@ export class WorkspaceService {
           'warn',
           `${ws.name} 확인 필요: ${tool}${sum === '' ? '' : ` ${abbreviate(sum, 60)}`}`,
           '실행 전 확인을 기다리고 있습니다. 답이 없으면 40분 뒤 거부로 처리됩니다.',
-          `/workspace.html#w=${ws.id}&t=${turn.threadId}`,
+          `/workspace#w=${ws.id}&t=${turn.threadId}`,
         );
       }
       // 메신저로 시킨 일이면 확인도 메신저로 묻는다(확인마다 — 답해야 다음으로 넘어간다)
@@ -732,7 +732,7 @@ export class WorkspaceService {
       done ? 'ok' : aborted ? 'warn' : 'err',
       `${w === null ? '작업 공간' : w.name} ${done ? '완료' : aborted ? '중단' : '실패'}: ${abbreviate(t.question, 80)}`,
       error,
-      `/workspace.html#w=${t.workspaceId}&t=${t.threadId}`,
+      `/workspace#w=${t.workspaceId}&t=${t.threadId}`,
     );
     // 메신저로 들어온 요청은 답도 메신저로(자리를 비운 채 시킨 일의 결과). 길면 앞부분만 — 전체는 화면에
     if (t.origin === ORIGIN_MESSENGER) {
@@ -760,7 +760,7 @@ export class WorkspaceService {
   }
 
   #link(workspaceId: number, threadId: number): string {
-    return `http://localhost:${this.#d.port}/workspace.html#w=${workspaceId}&t=${threadId}`;
+    return `http://localhost:${this.#d.port}/workspace#w=${workspaceId}&t=${threadId}`;
   }
 
   #notifySelf(text: string): void {

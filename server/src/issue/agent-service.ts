@@ -487,7 +487,7 @@ export class IssueAgentService {
       s,
       `${PFX}⏰ ${sessionRef(s)} ${what}을 ${hours}시간째 기다리고 있습니다.` +
         (next !== null ? ` 뒤에 ${sessionRef(next)} 이(가) 대기 중입니다.` : '') +
-        `\n답변: 진행 / 중단 / 피드백: …  (대시보드 :${this.#d.port}/agent.html#s=${s.id})`,
+        `\n답변: 진행 / 중단 / 피드백: …  (대시보드 :${this.#d.port}/agent#s=${s.id})`,
     );
   }
 
@@ -1136,7 +1136,7 @@ export class IssueAgentService {
   }
 
   #dashboardUrl(s: IssueSession): string {
-    return `http://localhost:${this.#d.port}/agent.html#s=${s.id}`;
+    return `http://localhost:${this.#d.port}/agent#s=${s.id}`;
   }
 
   /** 세션 작업 디렉터리. worktree 를 쓰기 전에 기준 clone 에서 분석된 옛 세션은 기준 clone 으로 본다. */

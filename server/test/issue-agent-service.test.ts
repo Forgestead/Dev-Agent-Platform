@@ -123,7 +123,7 @@ describe('이슈 에이전트: 처음부터 Draft PR 까지', () => {
     expect(reviewed.verifyResult).toContain('## 독립 리뷰\n## 판정\nPASS');
     const reviewMsg = h.sent.at(-1)!;
     expect(reviewMsg.text).toContain('[이슈] 수정 완료 acme/shop#1');
-    expect(reviewMsg.text).toContain('## 검증\n✅ 검증 통과 (1회차)\n리뷰어 근거: - 요구 사항을 충족한다\n자세한 검사 결과: http://localhost:8777/agent.html#s=1 (검증 탭)');
+    expect(reviewMsg.text).toContain('## 검증\n✅ 검증 통과 (1회차)\n리뷰어 근거: - 요구 사항을 충족한다\n자세한 검사 결과: http://localhost:8777/agent#s=1 (검증 탭)');
     expect(reviewMsg.text).toContain('## git diff --stat\nA.java | 2 +-');
     expect(reviewMsg.wait).toEqual({ sessionId: 1, ref: 'acme/shop#1', state: 'REVIEW_WAIT', generation: 2 });
 
