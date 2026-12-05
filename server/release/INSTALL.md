@@ -14,6 +14,12 @@ Dev Agent 는 이 PC 에서 도는 에이전트 운용 플랫폼입니다. 실�
 | Linux (x64) | `dev-agent-linux-x64` |
 | Linux (ARM64) | `dev-agent-linux-arm64` |
 
+macOS·Linux 는 터미널로 받아도 됩니다. 파일 이름은 판마다 같습니다. 터미널로 받으면 macOS 의 격리 표시가 붙지 않아, 아래 3절의 「확인되지 않은 개발자」 창이 뜨지 않습니다.
+
+```sh
+curl -fLO https://github.com/Forgestead/Dev-Agent-Platform/releases/latest/download/dev-agent-macos-arm64   # 내 PC 에 맞는 이름으로
+```
+
 받은 파일이 온전한지는 `SHA256SUMS.txt` 로 확인할 수 있습니다.
 
 ```sh
@@ -57,7 +63,7 @@ Move-Item $HOME\Downloads\dev-agent-windows-x64.exe .\dev-agent.exe
 
 브라우저에서 `http://127.0.0.1:8777/` 을 엽니다. 끌 때는 실행한 창에서 Ctrl+C 를 누르거나 화면의 「종료」를 누릅니다.
 
-- **macOS 에서 「확인되지 않은 개발자」라며 열리지 않으면**: 서명(공증)하지 않은 파일이라 그렇습니다. 받은 파일의 격리 표시를 지운 뒤 다시 실행합니다.
+- **macOS 에서 「확인되지 않은 개발자」라며 열리지 않으면**: 서명(공증)하지 않은 파일을 브라우저로 받아서 그렇습니다. 받은 파일의 격리 표시를 지운 뒤 다시 실행합니다.
   ```sh
   xattr -d com.apple.quarantine ./dev-agent
   ```

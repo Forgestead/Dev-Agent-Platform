@@ -234,7 +234,7 @@
 - 빌드는 실행 파일 옆에 `THIRD_PARTY_NOTICES.md` 를 쓴다: **빌드 메타 정보의 입력에서 실제로 묶은 패키지만**(지금 hono·drizzle-orm·claude-agent-sdk — 설치만 된 선택 의존성은 넣지 않는다) + 화면 앱이 묶은 패키지(React 등 — 화면 빌드가 남긴 `app/.vite/license.json`, `webNotices`) + 화면에 넣은 외부 파일(`vendor/*` 의 LICENSE·VERSION.md) + Bun 런타임(구성 요소 라이선스와 LGPL 소스 주소). 새 의존성을 묶으면 저절로 들어간다.
 - 대상: Linux x64(`bun-linux-x64-baseline` — AVX2 없는 CPU 도)·arm64, macOS arm64·x64, Windows x64(baseline). 다섯 다 이 PC 에서 교차 빌드되고, macOS 것은 ad-hoc 서명이 붙는다(실측). 릴리스 파일 이름은 버전을 붙이지 않는다(`dev-agent-linux-x64` 등 — `releases/latest/download/…` 주소가 바뀌지 않게).
 - **릴리스 워크플로**(`release.yml`): `v3.*` 태그(v2.* 는 옛 판)에 다섯 실행기(ubuntu-latest·ubuntu-24.04-arm·macos-latest·macos-15-intel·windows-latest)가 각자 시험·빌드·`--check` 를 하고, Linux x64 는 `release/check-systemd.sh` 로 유닛을 실제로 띄워 화면·재시작(코드 10 → 다시 뜸)·종료(0 → 안 뜸)를 본다. 태그가 `server/package.json` 버전과 같아야 하고, 릴리스가 없으면 **초안**으로 만들어 올린다(노트는 사람이 PR 의 요약·변경·주의를 옮겨 적고 공개한다). 실행 파일 다섯·`SHA256SUMS.txt`·`INSTALL.md`·`dev-agent.service`·`THIRD_PARTY_NOTICES.md`·`LICENSE.txt`·`NOTICE.txt`(이 제품은 Apache-2.0 — 배포할 때 함께 준다)를 올린다. 릴리스 파일을 바꾸는 PR 과 손으로 돌릴 때(`workflow_dispatch`)는 빌드·확인까지만.
-- 설치 안내 `release/INSTALL.md`(사용자용 — 받기·SHA256·Claude Code 로그인·실행·macOS 격리 표시/Windows PC 보호·설정·옛 판에서 옮기기·systemd·새 버전으로 바꾸기). 서명·공증은 하지 않았다(macOS 는 `xattr -d com.apple.quarantine`, Windows 는 「추가 정보 → 실행」을 안내). macOS·Windows 의 서비스 등록 파일은 아직 없다.
+- 설치 안내 `release/INSTALL.md`(사용자용 — 받기·SHA256·Claude Code 로그인·실행·macOS 격리 표시/Windows PC 보호·설정·옛 판에서 옮기기·systemd·새 버전으로 바꾸기). **서명·공증은 하지 않기로 했다**(12-05 — 인증서 비용이 연 $400 안팎이고, 사용자가 Claude Code 를 쓰는 개발자라 첫 실행 한 단계는 안내로 넘긴다). macOS 는 `xattr -d com.apple.quarantine` 또는 터미널(`curl`)로 받기(격리 표시가 붙지 않는다), Windows 는 「추가 정보 → 실행」을 안내한다. 나중에 서명한다면: 하드닝 런타임(`--options runtime`, 공증 조건)에서 엔타이틀먼트 `com.apple.security.cs.allow-jit` 이 빠지면 앱은 뜨지만 JIT 이 조용히 꺼져 약 17배 느려진다 — `--check` 로는 안 잡힌다(실측: `bun:jsc` 의 `numberOfDFGCompiles` 가 1000000). 맨 실행 파일은 공증 티켓을 스테이플할 수 없다. macOS·Windows 의 서비스 등록 파일은 아직 없다.
 - **실행 파일 크기**: Claude Code 실행 파일을 내장하면 456MB 가 된다(그 파일 하나가 410MB, 실측). 내장하지 않고 사용자가 설치한 Claude Code 를 가리킨다(`pathToClaudeCodeExecutable`) — 62~95MB.
 
 ### 코드 작업 규칙
@@ -442,7 +442,7 @@
 ## 버전
 
 - `server/package.json` 의 `version` 한 곳(major.minor.patch) → 상태 API(`/api/system/status`) → 상단바 배터리 왼쪽 `v3.0.0`·플랫폼 시스템 카드. 릴리스 태그도 이 번호다(`v<버전>`).
-- 1.x~2.x 는 Java 판, 3.0.0 부터 TypeScript 판(실행 파일 배포)이다.
+- 1.x~2.x 는 Java 판, 3.0.0 부터 TypeScript 판(실행 파일 배포)이다. 3.0.0~3.1.6 은 태그·릴리스 없이 지나간 전환 중 버전이다(PR #4~#24). 첫 `v3.*` 태그는 3.2.0 에 단다.
 - 올리는 기준: **major** = 기존 설치가 그대로는 안 도는 변경(설정 키·DB 스키마 비호환, 실행 방식 변경) / **minor** = 기능 추가(화면·API·설정 추가, 하위 호환) / **patch** = 버그 수정·문구·내부 정리. 사용자에게 보이는 변경을 커밋할 때 같이 올린다(문서만 고친 커밋은 그대로).
 
 ## 이 환경에서 확인된 함정 (다시 겪지 말 것)
