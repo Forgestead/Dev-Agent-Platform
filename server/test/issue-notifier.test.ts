@@ -158,7 +158,7 @@ describe('오류 알림', () => {
     alerts.alert('이슈 에이전트 acme/shop#3 분석 단계', new Error('git 실패'));
     alerts.alert('바로 뒤의 오류', new Error('x'));
     expect(notifications.recent().map((n) => n.title)).toEqual(['오류: 이슈 에이전트 acme/shop#3 분석 단계']);
-    expect(notifications.recent()[0]).toMatchObject({ kind: 'system', level: 'err', body: 'Error: git 실패', link: '/platform' });
+    expect(notifications.recent()[0]).toMatchObject({ kind: 'system', level: 'err', body: 'Error: git 실패', link: '/settings#s=system' });
     expect(sent).toHaveLength(1);
     expect(sent[0]!.startsWith('[봇 오류] 이슈 에이전트 acme/shop#3 분석 단계 — ')).toBe(true);
     now += 30 * 60_000;

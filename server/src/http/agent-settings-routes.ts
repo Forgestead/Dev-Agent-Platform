@@ -8,7 +8,7 @@ import { Params } from './params.ts';
 const FALLBACK_MODEL = 'opus';
 
 /**
- * 플랫폼 탭 「에이전트 설정」 카드 API. 경로·요청·응답은 Java `AdminController` 의 이 부분과 같다. 저장은 재시작 없이 다음 Claude
+ * 설정 탭 「에이전트」 구획(에이전트 설정 카드) API. 경로·요청·응답은 Java `AdminController` 의 이 부분과 같다. 저장은 재시작 없이 다음 Claude
  * 실행부터 적용된다(진행 중인 실행은 그대로 끝난다).
  */
 export function agentSettingsRoutes(agent: AgentSettings): (app: Hono) => void {

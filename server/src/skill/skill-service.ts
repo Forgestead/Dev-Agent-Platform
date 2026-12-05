@@ -52,7 +52,7 @@ export class SkillService {
     }
     const n = this.#insertDefaults();
     this.#settings.set(SEEDED_KEY, '1');
-    log.info(`기본 스킬 ${n}개를 넣었습니다(플랫폼 탭 스킬 카드에서 수정·끄기·삭제 가능)`);
+    log.info(`기본 스킬 ${n}개를 넣었습니다(설정 탭 「스킬」에서 수정·끄기·삭제 가능)`);
   }
 
   /** 화면의 「기본 스킬 다시 넣기」: 지워서 없는 기본 스킬만 다시 넣는다(있는 것은 그대로). 넣은 개수. */

@@ -86,7 +86,7 @@ export async function githubCheck(
 
   if (projects.length === 0) {
     detail.push('대상 저장소 없음');
-    hints.add('플랫폼 탭 "대상 프로젝트"에서 owner/repo 를 추가하세요.');
+    hints.add('설정 탭 「대상 프로젝트」에서 owner/repo 를 추가하세요.');
     sev.warn();
   } else {
     expiry = await probeRepos(client, projects, detail, hints, sev, expiry);

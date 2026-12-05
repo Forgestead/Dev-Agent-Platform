@@ -97,7 +97,7 @@ export class MessengerReceiver {
       }
       messenger.setReceiverState(`died: ${describe(e)}`);
       log.error(`메신저 수신 루프가 예기치 않게 끝났습니다(${describe(e)}) — 재시작이 필요합니다`);
-      notifications.add('system', 'err', '메신저 수신 루프가 멈췄습니다', `${describe(e)} — 앱을 재시작해 주세요`, '/platform');
+      notifications.add('system', 'err', '메신저 수신 루프가 멈췄습니다', `${describe(e)} — 앱을 재시작해 주세요`, '/settings#s=system');
     });
   }
 

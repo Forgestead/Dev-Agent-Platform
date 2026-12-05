@@ -33,8 +33,15 @@ describe('탭 이동의 목적지', () => {
   });
 
   test('단축키와 제목', () => {
-    expect(['1', '2', '3', '4', '5', '6'].map((k) => screenByKey(k)?.id)).toEqual(['home', 'agent', 'research', 'workspace', 'messenger', 'platform']);
+    expect(['1', '2', '3', '4', '5', '6'].map((k) => screenByKey(k)?.id)).toEqual(['home', 'agent', 'research', 'workspace', 'messenger', 'settings']);
     expect(screenByKey('7')).toBeNull();
     expect(titleOf(screenByKey('5')!)).toBe('메신저 · Dev Agent');
+  });
+
+  test('옛 플랫폼 주소는 설정 화면으로 푼다', () => {
+    const o = 'http://127.0.0.1:8777';
+    expect(targetOf('/platform', o)?.screen.id).toBe('settings');
+    expect(targetOf('/platform.html#x', o)).toMatchObject({ screen: { id: 'settings', path: '/settings' }, hash: '#x' });
+    expect(targetOf('/settings#s=mcp', o)).toMatchObject({ screen: { id: 'settings' }, hash: '#s=mcp' });
   });
 });

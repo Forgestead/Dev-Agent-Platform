@@ -56,7 +56,7 @@ export function NewIssueDialog({
       return;
     }
     if (!projects.includes(project)) {
-      toast('대상 프로젝트가 없습니다. 플랫폼 탭에서 먼저 등록해 주세요.', 'err');
+      toast('대상 프로젝트가 없습니다. 설정 탭에서 먼저 등록해 주세요.', 'err');
       return;
     }
     const t = title.trim();

@@ -124,7 +124,7 @@ export class TelegramMessenger implements MessengerPort {
     this.#allowedChatId = allowedChatId(config);
     this.#pairingCode = this.#allowedChatId === null ? newPairingCode() : null;
     if (this.#allowedChatId === null) {
-      this.#log.warn('TELEGRAM_CHAT_ID 미설정 또는 숫자 아님 — 수신한 글은 명령으로 처리하지 않습니다(플랫폼 탭 연동 카드의 안내 참고)');
+      this.#log.warn('TELEGRAM_CHAT_ID 미설정 또는 숫자 아님 — 수신한 글은 명령으로 처리하지 않습니다(설정 탭 「시스템」 구획의 연동 카드 안내 참고)');
     }
   }
 
