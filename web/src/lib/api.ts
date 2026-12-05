@@ -116,6 +116,8 @@ export const api = {
     /** 확인 대기 세션에 답한다(진행·피드백 — 자기방 답과 같은 길). `note` 는 「진행」과 함께 보내는 글. */
     reply: (text: string, sessionId: number, note?: string) => postForm<ResultText>('/api/issues-reply', { text, sessionId, note }),
     abort: (sessionId: number) => postForm<ResultText>(`/api/agent/sessions/${sessionId}/abort`),
+    /** 병합 대기의 「병합」 버튼: 화면이 보여 준 head SHA 그대로일 때만 병합한다(서버는 화면에서 온 요청만 받는다). */
+    merge: (sessionId: number, sha: string) => postForm<ActionResult>('/api/issues-merge', { sessionId, sha }),
     /** 수동 시작·스캔 등 메신저 `이슈 …` 명령과 같은 글 */
     command: (cmd: string) => postForm<ResultText>('/api/issues-command', { cmd }),
     /** 이슈 등록(`start` 면 스캔 라벨을 붙여 만들고 바로 시작) */
@@ -209,15 +211,23 @@ export const api = {
   saveAgentModels: (m: AgentModels) => postForm<ResultText>('/api/agent-models', { ...m }),
   setSubagents: (on: boolean) => postForm<ResultText>('/api/agent-subagents', { on }),
   setTeams: (on: boolean) => postForm<ResultText>('/api/agent-teams', { on }),
-  /** 「이슈 자동화」 구획: PR 전 두 확인(설계·리뷰)의 자동 통과. */
+  /** 「이슈 자동화」 구획: PR 전 두 확인(설계·리뷰)의 자동 통과 · PR 뒤 자동화 · 병합 뒤 브랜치 지우기. */
   issueAutomation: () => getJson<IssueAutomationView>('/api/issue-automation'),
-  setIssueAutomation: (which: 'design' | 'review', on: boolean) => postForm<ResultText>('/api/issue-automation', { which, on }),
-  /** 대상 프로젝트 한 개의 설정(개발·배포 브랜치·검사 명령). */
+  /** 「이슈 자동화」 구획: PR 전 두 확인의 자동 통과 · PR 뒤 자동화 · 병합 뒤 브랜치 지우기(켜고 끄기). */
+  setIssueAutomation: (which: 'design' | 'review' | 'pr' | 'deleteBranch', on: boolean) => postForm<ActionResult>('/api/issue-automation', { which, on }),
+  /** 「이슈 자동화」 구획의 숫자 둘(CI 대기 상한 5~1440분 · CI 수정 반복 상한 0~10회). 범위 밖이면 `ok:false`. */
+  setIssueAutomationValue: (which: 'ciTimeoutMin' | 'ciFixMax', value: number) => postForm<ActionResult>('/api/issue-automation', { which, value }),
+  /** 대상 프로젝트 한 개의 설정(개발·배포 브랜치·검사 명령·병합 방식). */
   projectSettings: {
     get: (path: string) => getJson<ProjectSettingsView>(`/api/project-settings?path=${encodeURIComponent(path)}`),
-    /** 빈 글은 그 값을 지운다(개발 = 기본 브랜치, 배포 = 자동, 검사 = .env·자동 감지). 보내지 않은 키는 그대로. */
-    save: (path: string, values: { readonly devBranch?: string; readonly deployBranch?: string; readonly verifyCommand?: string }) =>
-      postForm<ActionResult>('/api/project-settings', { path, ...values }),
+    /**
+     * 빈 글은 그 값을 지운다(개발 = 기본 브랜치, 배포 = 자동, 검사 = .env·자동 감지). 보내지 않은 키는 그대로.
+     * 병합 방식은 auto·merge·squash·rebase(auto = 저장소가 허용하는 것 중 merge → squash → rebase).
+     */
+    save: (
+      path: string,
+      values: { readonly devBranch?: string; readonly deployBranch?: string; readonly verifyCommand?: string; readonly mergeMethod?: string },
+    ) => postForm<ActionResult>('/api/project-settings', { path, ...values }),
   },
   projects: {
     list: (signal?: AbortSignal) => getJson<ProjectList>('/api/issues-projects', signal),

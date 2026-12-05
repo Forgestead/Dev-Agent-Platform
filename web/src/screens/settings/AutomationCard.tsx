@@ -1,5 +1,5 @@
 import type { IssueAutomationView } from '@api/settings.ts';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react';
 
 import { api } from '../../lib/api.ts';
 import { useOnShow } from '../../lib/changes.ts';
@@ -20,17 +20,39 @@ export function reviewNote(info: IssueAutomationView): string | null {
   return null;
 }
 
+/** PR 뒤 자동화를 켰는데 PR 을 만들지 않는 설치(ISSUE_CREATE_PR=false)의 안내. 해당 없으면 null. */
+export function prAutomationNote(info: IssueAutomationView): string | null {
+  return info.prAutomation && !info.createPr ? 'ISSUE_CREATE_PR=false 라 PR 을 만들지 않아 PR 뒤 자동화가 적용되지 않습니다.' : null;
+}
+
+/** 숫자 칸의 값: 정수이고 [min, max] 안이면 그 수, 아니면 null(서버도 같은 범위를 본다 — 정한 것 (ab)). */
+export function rangeValue(raw: string, min: number, max: number): number | null {
+  const t = raw.trim();
+  if (!/^\d+$/.test(t)) {
+    return null;
+  }
+  const n = Number(t);
+  return n >= min && n <= max ? n : null;
+}
+
 /**
  * 「이슈 자동화」 구획: Draft PR 을 올리기 전의 두 확인(설계·리뷰)을 조건이 맞을 때 묻지 않고 넘긴다(바로 저장, 기본 꺼짐).
  * 검증이나 독립 리뷰어가 꺼진 설치는 PASS 판정이 생기지 않아 리뷰 확인 자동이 돌지 않는다고 알린다.
+ * PR 뒤 자동화(켜기·CI 대기 상한·CI 수정 반복 상한·병합 뒤 브랜치 지우기, 3.5.0): 켜고 끄기는 바로 저장, 숫자 둘은 「숫자 저장」.
  * 다른 브라우저 탭에서 바꿨을 수 있으니 다시 보일 때 다시 읽는다.
  */
 export function AutomationCard({ reload }: { readonly reload: number }) {
   const [info, setInfo] = useState<IssueAutomationView | null>(null);
   const [busy, setBusy] = useState(false);
+  /** 숫자 칸의 입력 글(저장 전) */
+  const [timeout, setTimeoutText] = useState('');
+  const [fixMax, setFixMax] = useState('');
+  /** 입력칸에 마지막으로 채운 서버 값 — 사람이 고치지 않은 칸만 새 값으로 바꾼다 */
+  const filled = useRef<{ readonly timeout: string; readonly fixMax: string } | null>(null);
   const seq = useRef(0);
   // 마지막 요청의 응답만 반영한다 — 다시 보일 때의 조회와 바꾼 뒤의 조회가 겹쳐도 늦게 온 옛 응답이 방금 바꾼 상태를 덮지 않게
-  const load = useCallback(async () => {
+  // 숫자 칸은 고치지 않았을 때만 서버 값으로 채운다(켜고 끈 뒤·다시 보일 때의 조회가 쓰던 숫자를 지우지 않게). `force` 는 숫자 저장 뒤.
+  const load = useCallback(async (force = false) => {
     const my = ++seq.current;
     let v: IssueAutomationView;
     try {
@@ -39,7 +61,12 @@ export function AutomationCard({ reload }: { readonly reload: number }) {
       return; // 다시 보일 때·다음 저장 뒤에 다시 읽는다
     }
     if (my === seq.current) {
+      const prev = filled.current;
+      const next = { timeout: String(v.ciTimeoutMin), fixMax: String(v.ciFixMax) };
+      filled.current = next;
       setInfo(v);
+      setTimeoutText((t) => (force || prev === null || t === prev.timeout ? next.timeout : t));
+      setFixMax((t) => (force || prev === null || t === prev.fixMax ? next.fixMax : t));
     }
   }, []);
   useEffect(() => {
@@ -47,7 +74,7 @@ export function AutomationCard({ reload }: { readonly reload: number }) {
   }, [load, reload]);
   useOnShow(load);
 
-  const toggle = async (which: 'design' | 'review', on: boolean) => {
+  const toggle = async (which: 'design' | 'review' | 'pr' | 'deleteBranch', on: boolean) => {
     if (busy) {
       return;
     }
@@ -55,7 +82,8 @@ export function AutomationCard({ reload }: { readonly reload: number }) {
     seq.current += 1; // 바꾸기 전에 나간 조회의 응답은 버린다
     try {
       const r = await api.setIssueAutomation(which, on);
-      toast(r.result, on ? 'warn' : 'ok');
+      // 켜면 사람의 확인을 건너뛰거나 PR 뒤를 봇이 맡는다 — 눈에 띄게. 브랜치 지우기는 기본값이라 늘 ok
+      toast(r.result, !r.ok ? 'err' : on && which !== 'deleteBranch' ? 'warn' : 'ok');
     } catch {
       toast('저장 실패', 'err');
     }
@@ -63,7 +91,51 @@ export function AutomationCard({ reload }: { readonly reload: number }) {
     void load();
   };
 
+  /** 숫자 둘을 저장한다. 바뀐 것만 보낸다. 범위 밖이면 보내지 않고 알린다. */
+  const saveNumbers = async () => {
+    if (busy || info === null) {
+      return;
+    }
+    const t = rangeValue(timeout, 5, 1440);
+    const f = rangeValue(fixMax, 0, 10);
+    if (t === null || f === null) {
+      toast(t === null ? 'CI 대기 상한은 5~1440분입니다.' : 'CI 수정 반복 상한은 0~10회입니다.', 'err');
+      return;
+    }
+    setBusy(true);
+    seq.current += 1;
+    let sent = 0;
+    try {
+      for (const [which, value, old] of [
+        ['ciTimeoutMin', t, info.ciTimeoutMin],
+        ['ciFixMax', f, info.ciFixMax],
+      ] as const) {
+        if (value !== old) {
+          sent += 1;
+          const r = await api.setIssueAutomationValue(which, value);
+          toast(r.result, r.ok ? 'ok' : 'err');
+        }
+      }
+      if (sent === 0) {
+        toast('바뀐 숫자가 없습니다.');
+      }
+    } catch {
+      toast('저장 실패', 'err');
+    }
+    setBusy(false);
+    void load(true);
+  };
+
+  /** 숫자 칸의 Enter = 숫자 저장(한글 조합을 끝내는 Enter 는 건너뛴다) */
+  const onNumKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void saveNumbers();
+    }
+  };
+
   const note = info === null ? null : reviewNote(info);
+  const prNote = info === null ? null : prAutomationNote(info);
   return (
     <section className="card" id="autoCard">
       <h2>
@@ -104,6 +176,63 @@ export function AutomationCard({ reload }: { readonly reload: number }) {
           {note}
         </div>
       )}
+      <h3 className="autoSub">PR 뒤</h3>
+      <label className="autoRow">
+        <input type="checkbox" id="autoPrChk" checked={info?.prAutomation ?? false} disabled={info === null || busy} onChange={(e) => void toggle('pr', e.target.checked)} />
+        PR 뒤 자동화
+        <small className="hint">
+          켜면 PR 을 Draft 가 아닌 일반 PR 로 올리고(리뷰 요청·팀 알림이 바로 갑니다) CI 를 지켜봅니다 — 실패하면 같은 수정 세션이 고쳐 커밋을 더하고, 통과하면 병합 대기로
+          알립니다. 병합은 사람이 합니다(에이전트 화면의 「병합」 버튼·메신저 「병합」). 다음에 PR 을 올리는 세션부터 적용
+        </small>
+      </label>
+      {prNote === null ? null : (
+        <div className="hint autoNote" id="autoPrNote">
+          {prNote}
+        </div>
+      )}
+      <div className="autoNums">
+        <label htmlFor="autoCiTimeout">CI 대기 상한</label>
+        <input
+          id="autoCiTimeout"
+          className="in"
+          inputMode="numeric"
+          autoComplete="off"
+          value={timeout}
+          disabled={info === null || busy}
+          onChange={(e) => setTimeoutText(e.target.value)}
+          onKeyDown={onNumKey}
+        />
+        <span className="hint">분(5~1440) · CI 가 이만큼 끝나지 않으면 병합 대기로</span>
+        <label htmlFor="autoCiFixMax">CI 수정 반복 상한</label>
+        <input
+          id="autoCiFixMax"
+          className="in"
+          inputMode="numeric"
+          autoComplete="off"
+          value={fixMax}
+          disabled={info === null || busy}
+          onChange={(e) => setFixMax(e.target.value)}
+          onKeyDown={onNumKey}
+        />
+        <span className="hint">회(0~10) · 0 이면 CI 가 실패할 때 늘 사람에게</span>
+      </div>
+      <div className="row" style={{ justifyContent: 'flex-end' }}>
+        <button type="button" className="btn" id="autoNumSave" disabled={info === null || busy} onClick={() => void saveNumbers()}>
+          숫자 저장
+        </button>
+      </div>
+      <label className="autoRow">
+        <input
+          type="checkbox"
+          id="autoDeleteBranchChk"
+          checked={info?.deleteBranch ?? true}
+          disabled={info === null || busy}
+          onChange={(e) => void toggle('deleteBranch', e.target.checked)}
+        />
+        병합 뒤 브랜치 지우기
+        <small className="hint">저장소의 「병합 뒤 브랜치 자동 삭제」가 켜져 있으면 GitHub 이 지웁니다</small>
+      </label>
+      <div className="hint">CI 를 읽으려면 GitHub 토큰에 Checks·Actions·Commit statuses 읽기 권한이 있어야 합니다 — 설정 → 시스템의 설치 점검(GitHub)이 알려 줍니다.</div>
     </section>
   );
 }

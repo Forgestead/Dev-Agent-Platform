@@ -18,8 +18,12 @@ import {
   initialRepo,
   initialSession,
   issueAction,
+  mergeCardView,
+  mergeConfirm,
   mergeSession,
+  parseCiDetail,
   parseHash,
+  prView,
   refSession,
   reloadNeed,
   repoEntries,
@@ -29,6 +33,7 @@ import {
   startConfirm,
   statsOf,
   stepModels,
+  stepOfLabel,
   stepsView,
   subagentList,
   workspaceDraft,
@@ -618,5 +623,149 @@ describe('Diff 줄 그리기 · 문법 강조', () => {
     const rows = hlPrepare(java, real).rows ?? [];
     expect(rows[1]).toStartWith('<span class="hljs-comment">');
     expect(rows[2]).toStartWith('<span class="hljs-comment">');
+  });
+});
+
+describe('PR 뒤 자동화(3.5.0)', () => {
+  const st = (id: number, s: string, at: number) => ev(id, 'STATE', `→ ${s}`, { detail: s, createdAt: iso(at) });
+  const SHA = 'abc1234' + '0'.repeat(33);
+  const detail = (over: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      headSha: SHA,
+      mergeState: 'CLEAN',
+      presence: { kind: 'workflow', names: ['.github/workflows/ci.yml'] },
+      checks: [
+        { name: 'test', outcome: 'fail', status: 'FAILURE', required: true, url: 'https://github.com/acme/shop/actions/runs/1/job/4' },
+        { name: 'lint', outcome: 'pass', status: 'SUCCESS', required: false, url: 'javascript:alert(1)' },
+      ],
+      local: null,
+      failure: { names: ['test'], logs: [{ name: 'test', tail: 'Error: expected 1 got 2', url: 'https://github.com/acme/shop/actions/runs/1/job/4' }] },
+      ...over,
+    });
+  const pr = (over: Partial<IssueSessionView> = {}) =>
+    session({
+      state: 'MERGE_WAIT',
+      prAutomation: true,
+      prNumber: 34,
+      prUrl: 'https://github.com/acme/shop/pull/34',
+      branchName: 'fix/12',
+      baseBranch: 'develop',
+      headSha: SHA,
+      ciState: 'success',
+      ciDetail: detail(),
+      waitReason: 'CI 통과 — 리뷰 미구현, 사람 확인',
+      ...over,
+    });
+
+  test('스테퍼: 자동화 세션은 CI·병합 확인 칸이 더 있고, PR 수정은 CI 칸(n회차), 병합 중은 병합 확인 칸', () => {
+    const events = [st(1, 'PUSHING', T0), st(2, 'CI_WAIT', T0 + 60_000), st(3, 'PR_FIXING', T0 + 120_000), st(4, 'CI_WAIT', T0 + 180_000), st(5, 'PR_FIXING', T0 + 240_000)];
+    const v = stepsView({ state: 'PR_FIXING', prAutomation: true, ciFixRounds: 2 }, events, T0 + 270_000);
+    expect(v.steps.map((x) => x.k)).toEqual(['ANALYZING', 'DESIGN_WAIT', 'FIXING', 'VERIFYING', 'REVIEW_WAIT', 'PUSHING', 'CI_WAIT', 'MERGE_WAIT', 'DONE']);
+    expect(v.steps.map((x) => x.n).slice(-3)).toEqual(['CI', '병합 확인', '완료']);
+    expect(v.steps[6]).toMatchObject({ cls: 'cur', round: '2회차', du: '3m 30s' }); // CI_WAIT 2분 + PR_FIXING 1분 30초
+    expect(v.steps[5]?.cls).toBe('done');
+    expect(v.progress).toBeCloseTo(6 / 8);
+    expect(stepsView({ state: 'MERGE_WAIT', prAutomation: true }, [], T0).steps[7]?.cls).toBe('cur wait');
+    expect(stepsView({ state: 'MERGING', prAutomation: true }, [], T0).steps[7]?.cls).toBe('cur');
+    expect(stepsView({ state: 'DONE', prAutomation: true }, [], T0).steps.every((x) => x.cls === 'done')).toBe(true);
+    // 끈 세션·옛 행은 일곱 칸 그대로, 회차 없음
+    const off = stepsView({ state: 'DONE', prAutomation: false }, [], T0);
+    expect(off.steps).toHaveLength(7);
+    expect(off.steps.every((x) => x.round === '')).toBe(true);
+    // 중단은 마지막으로 들어간 칸에 !(PR 수정 → CI 칸)
+    const aborted = stepsView({ state: 'ABORTED', prAutomation: true }, [st(1, 'CI_WAIT', T0), st(2, 'PR_FIXING', T0 + 1), st(3, 'ABORTED', T0 + 2)], T0 + 3);
+    expect(aborted.steps[6]?.cls).toBe('fail');
+    expect(aborted.steps[5]?.cls).toBe('done');
+  });
+
+  test('활동 줄의 단계: PR 수정은 CI 칸(코드 수정·검증으로 가지 않는다), 아바타도 CI 칸', () => {
+    expect(stepOfLabel('CI 수정 1회차')).toBe('CI_WAIT');
+    expect(stepOfLabel('PR 피드백 반영')).toBe('CI_WAIT');
+    expect(stepOfLabel('PR 검사 반영')).toBe('CI_WAIT');
+    expect(stepOfLabel('코드 수정')).toBe('FIXING');
+    expect(stepOfLabel('검증 반영 수정 1')).toBe('FIXING');
+    const run = riderView({ state: 'PR_FIXING', prAutomation: true }, { model: 'sonnet', effort: 'high', stage: 'FIX', startedAt: T0 }, [], T0);
+    expect(run?.left).toBe(`calc(10px + (100% - 20px) * ${6.5 / 9})`);
+    expect(riderView({ state: 'MERGE_WAIT', prAutomation: true }, null, [], T0)?.left).toBe(`calc(10px + (100% - 20px) * ${7.5 / 9})`);
+  });
+
+  test('PR 탭: PR·head·CI 체크·실패 로그 끝, http(s) 가 아닌 주소는 링크로 만들지 않는다', () => {
+    const v = prView(pr(), T0)!;
+    expect(v).toMatchObject({
+      url: 'https://github.com/acme/shop/pull/34',
+      title: 'PR #34 · fix/12 → develop',
+      head: 'abc1234',
+      ci: 'CI 통과',
+      ciCls: 'ok',
+      presence: '워크플로: .github/workflows/ci.yml',
+      mergeState: '병합 가능 (CLEAN)',
+      reason: 'CI 통과 — 리뷰 미구현, 사람 확인',
+      merged: null,
+      stale: null,
+    });
+    expect(v.checks.map((c) => [c.name, c.cls, c.link])).toEqual([
+      ['test', 'err', 'https://github.com/acme/shop/actions/runs/1/job/4'],
+      ['lint', 'ok', null],
+    ]);
+    expect(v.logs).toEqual([{ name: 'test', tail: 'Error: expected 1 got 2', url: 'https://github.com/acme/shop/actions/runs/1/job/4' }]);
+    expect(prView(pr({ ciState: 'failure', ciFixRounds: 1 }), T0)?.ci).toBe('CI 실패 · 자동 수정 1회');
+    expect(prView(pr({ state: 'DONE', mergeKind: 'human_button', mergeSha: 'f'.repeat(40), mergedAt: null }), T0)).toMatchObject({ reason: null, merged: '사람이 병합(병합 버튼·메신저) · fffffff' });
+    expect(prView(pr({ prAutomation: false, ciState: null }), T0)?.ci).toBe('PR 뒤 자동화 꺼짐 — CI 를 보지 않습니다');
+    expect(prView(session(), T0)).toBeNull(); // PR 전
+    // 깨진 값·옛 행은 빈 자료로(화면이 내려가지 않게)
+    expect(parseCiDetail('{')).toBeNull();
+    expect(parseCiDetail('{"headSha":"x"}')).toBeNull();
+    expect(prView(pr({ ciDetail: 'not json' }), T0)).toMatchObject({ checks: [], logs: [], presence: null, mergeState: null, stale: null });
+  });
+
+  test('PR 탭(고침 I2): 저장된 체크가 지금 head 의 것이 아니면 보여 주지 않고 「이 커밋의 CI 결과 없음」', () => {
+    const NEXT = 'ddddddd' + '1'.repeat(33);
+    const v = prView(pr({ headSha: NEXT, ciState: null, waitReason: '다른 커밋이 들어옴(ddddddd)' }), T0)!;
+    expect(v).toMatchObject({ head: 'ddddddd', ci: '이 커밋의 CI 결과 없음', ciCls: 'gray', checks: [], logs: [], local: null, presence: null });
+    expect(v.stale).toBe('head ddddddd 의 CI 결과가 아직 없습니다 — 저장된 체크는 앞 커밋(abc1234)의 것이라 보여 주지 않습니다.');
+    expect(v.mergeState).toBe('병합 가능 (CLEAN)'); // 병합 상태는 PR 의 것이라 그대로
+    // 로컬 검사 결과도 그 커밋의 것만
+    const local = { command: './gradlew test', ok: true, output: 'BUILD SUCCESSFUL', elapsedMs: 42_000 };
+    expect(prView(pr({ ciState: 'local_success', ciDetail: detail({ local }) }), T0)?.local).toEqual({ command: './gradlew test', ok: true, output: 'BUILD SUCCESSFUL', elapsed: '42s' });
+    expect(prView(pr({ headSha: NEXT, ciState: 'local_success', ciDetail: detail({ local }) }), T0)?.local).toBeNull();
+    // CI 상태 칸이 비었어도(낯선 커밋으로 다시 들어온 병합 대기) 지금 head 의 체크가 있으면 체크로 판정한다
+    expect(prView(pr({ ciState: null }), T0)).toMatchObject({ ci: 'CI 실패', ciCls: 'err' });
+    expect(prView(pr({ ciState: null, ciDetail: null }), T0)).toMatchObject({ ci: 'CI 확인 전', ciCls: 'gray', stale: null });
+    // head 를 모르는 옛 행은 그대로 믿는다
+    expect(prView(pr({ headSha: null }), T0)?.checks).toHaveLength(2);
+  });
+
+  test('병합 카드: 보호 규칙에 막혔거나 충돌이면 알리고, 확인 글에 SHA·기준 브랜치, CI 줄은 지금 head 의 것만', () => {
+    const allPass = detail({
+      checks: [
+        { name: 'test', outcome: 'pass', status: 'SUCCESS', required: true, url: null },
+        { name: 'lint', outcome: 'pass', status: 'SUCCESS', required: false, url: null },
+      ],
+      failure: null,
+    });
+    expect(mergeCardView(pr({ ciDetail: allPass }))).toEqual({
+      sha7: 'abc1234',
+      base: 'develop',
+      blocked: false,
+      dirty: false,
+      prUrl: 'https://github.com/acme/shop/pull/34',
+      ci: 'CI 통과 · 체크 2/2 통과',
+    });
+    expect(mergeCardView(pr()).ci).toBe('CI 통과 · 체크 1/2 통과 · 실패: test');
+    expect(mergeCardView(pr({ headSha: 'ddddddd' + '1'.repeat(33) })).ci).toBe('이 커밋(ddddddd)의 CI 결과 없음');
+    expect(mergeCardView(pr({ ciState: 'none', ciDetail: detail({ checks: [], failure: null, presence: { kind: 'none', names: [] } }) })).ci).toBe('CI 없음 · 기계로 확인할 수 없음');
+    expect(mergeCardView(pr({ ciDetail: detail({ mergeState: 'BLOCKED' }) })).blocked).toBe(true);
+    expect(mergeCardView(pr({ ciDetail: detail({ mergeState: 'DIRTY' }) })).dirty).toBe(true);
+    expect(mergeConfirm(pr())).toBe(
+      'acme/shop#12 의 PR #34 를 develop 에 병합할까요?\nhead abc1234 — PR head 가 이 SHA 그대로일 때만 병합합니다. 병합하면 이슈를 닫고, 설정에 따라 브랜치를 지웁니다.',
+    );
+    const ov = { activeIds: [1], busyIds: [] };
+    expect(actionView(pr(), ov)).toEqual({
+      show: true,
+      waiting: true,
+      blocked: false,
+      note: '메신저 자기방에서는 「병합」「중단」「diff」「피드백: …」 만 인정됩니다(「진행」은 병합이 아닙니다)',
+    });
+    expect(actionView(pr(), { activeIds: [2, 1], busyIds: [] }).note).toContain('병합 shop#12');
   });
 });
