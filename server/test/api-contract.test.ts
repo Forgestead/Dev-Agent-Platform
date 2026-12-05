@@ -54,8 +54,15 @@ describe('화면 목록', () => {
   test('서버 코드·스크립트는 옛 문서 주소로 링크를 만들지 않는다(넘기는 곳만 안다)', () => {
     const allowed = new Set(['src/api/screens.ts', 'src/http/screens.ts']);
     const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    // `/platform` 은 `/api/platform`·`../platform/x.ts` 같은 줄에도 글자로 들어 있다 — 앞뒤 경계를 둔다
-    const old = new RegExp(SCREENS.flatMap((s) => s.pages).map((p) => `(?<![\\w./-])${escape(p)}(?![\\w-])`).join('|'));
+    // `/platform` 은 `/api/platform`·`../platform/x.ts`·`src/platform/` 같은 줄에도 글자로 들어 있다 — 앞(`/api`)과 뒤(이어지는 경로·확장자)에 경계를 둔다.
+    // 앞에 낱말 글자를 막지 않는다: 호스트·포트를 박은 주소(`http://127.0.0.1:8777/platform`)도 잡아야 한다
+    const old = new RegExp(SCREENS.flatMap((s) => s.pages).map((p) => `(?<!/api)${escape(p)}(?![\\w/.-])`).join('|'));
+    for (const hit of ["'http://127.0.0.1:8777/platform'", "'http://localhost:8777/agent.html#s=1'", '`${base}/platform`', "'/platform.html'"]) {
+      expect(old.test(hit)).toBe(true);
+    }
+    for (const miss of ["api('/api/platform')", "from '../platform/port-health.ts'", "'src/platform/os.ts'", "'./platform-routes.ts'"]) {
+      expect(old.test(miss)).toBe(false);
+    }
     // 주석은 보지 않는다(옛 주소를 설명하는 글) — 코드 줄만
     const comment = /^\s*(\/\/|\/\*|\*)/;
     const offenders: string[] = [];
