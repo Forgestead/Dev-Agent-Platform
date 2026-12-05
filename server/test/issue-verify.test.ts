@@ -372,6 +372,19 @@ describe('검사 명령 실행', () => {
     expect(report([c]).endsWith('\n    컴파일 오류: 가.java')).toBe(true);
   }, 30_000);
 
+  test('명시한 검사 명령만 돌린다(§2-3) — 없으면 null, 자동 감지는 치지 않는다', async () => {
+    writeFileSync(join(wt, 'pom.xml'), '<project/>'); // 자동 감지 대상이 있어도
+    expect(await svc('').runCommand(wt, 'grp/repo', () => false)).toBeNull();
+    expect(await svc('grp/repo=x').runCommand(wt, null, () => false)).toBeNull();
+    const line = script('check-fail.js', 'console.log("테스트 1건 실패"); process.exit(3);');
+    const own = svc('', {}, { projectCommand: () => line });
+    const c = (await own.runCommand(wt, 'grp/repo', () => false))!;
+    expect(c).toMatchObject({ name: `검사 명령: ${line}`, ok: false, skipped: false, output: '테스트 1건 실패' });
+    // .env 의 ISSUE_VERIFY_COMMANDS 도 명시한 명령이다
+    const ok = (await svc(`grp/repo=${script('check-ok.js', '')}`).runCommand(wt, 'grp/repo', () => false))!;
+    expect(ok).toMatchObject({ ok: true, skipped: false });
+  }, 30_000);
+
   test('출력이 없으면 종료 코드를 적는다', async () => {
     expect((await build(script('quiet-fail.js', 'process.exit(3);'))).output).toBe('(출력 없음, exit 3)');
     expect(await build(script('quiet-ok.js', ''))).toMatchObject({ ok: true, output: '(출력 없음, exit 0)' });

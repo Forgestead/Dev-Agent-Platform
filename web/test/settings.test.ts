@@ -19,7 +19,17 @@ describe('설정 화면의 글 만들기', () => {
   });
 
   test('리뷰 확인 자동이 돌지 않는 설치의 안내: 검증 꺼짐 > 리뷰어 꺼짐, 둘 다 켜져 있으면 없음', () => {
-    const on = { autoDesign: false, autoReview: true, verifyEnabled: true, reviewerEnabled: true };
+    const on = {
+      autoDesign: false,
+      autoReview: true,
+      verifyEnabled: true,
+      reviewerEnabled: true,
+      prAutomation: false,
+      createPr: true,
+      ciTimeoutMin: 60,
+      ciFixMax: 2,
+      deleteBranch: true,
+    };
     expect(reviewNote(on)).toBeNull();
     expect(reviewNote({ ...on, reviewerEnabled: false })).toContain('ISSUE_VERIFY_REVIEWER');
     const off = reviewNote({ ...on, verifyEnabled: false, reviewerEnabled: false });

@@ -13,7 +13,15 @@ import type { IssueConfig } from '../config/issue.ts';
 import { log } from '../log.ts';
 import type { Settings } from '../setting/settings.ts';
 import { type GitHubClient, GitHubError, type Project, type RepoList, ownerRepo } from './github-client.ts';
-import { projectSettingsOf, readProjectSettings, validBranchName, validVerifyCommand, writeProjectSettings } from './project-settings.ts';
+import {
+  type MergeMethod,
+  projectSettingsOf,
+  readProjectSettings,
+  validBranchName,
+  validMergeMethod,
+  validVerifyCommand,
+  writeProjectSettings,
+} from './project-settings.ts';
 import type { IssueSessionStore } from './session-store.ts';
 import { sessionRef } from './session.ts';
 
@@ -90,11 +98,13 @@ function distinctTrimmed(items: readonly string[]): string[] {
 /** `IssueProjects` 가 쓰는 GitHub 호출. */
 export type ProjectsGitHub = Pick<GitHubClient, 'hasToken' | 'project' | 'ownRepos' | 'branchExists'>;
 
-/** 프로젝트 설정 저장 요청. null·없음 = 그대로, 빈 글 = 지움(개발 = 기본 브랜치, 배포 = 자동, 검사 = .env·자동 감지). */
+/** 프로젝트 설정 저장 요청. null·없음 = 그대로, 빈 글 = 지움(개발 = 기본 브랜치, 배포 = 자동, 검사 = .env·자동 감지, 병합 방식 = auto). */
 export interface ProjectSettingsInput {
   readonly devBranch?: string | null;
   readonly deployBranch?: string | null;
   readonly verifyCommand?: string | null;
+  /** merge·squash·rebase, 또는 auto(빈 글과 같다 — 지움) */
+  readonly mergeMethod?: string | null;
 }
 
 export type { ProjectListItem } from '../api/settings.ts';
@@ -503,7 +513,7 @@ export class IssueProjects {
     });
   }
 
-  // ---------------------------------------------------------------- 프로젝트 설정(개발·배포 브랜치·검사 명령)
+  // ---------------------------------------------------------------- 프로젝트 설정(개발·배포 브랜치·검사 명령·병합 방식)
 
   /** 저장된 프로젝트 설정(대소문자 무시). */
   settingsOf(path: string): ProjectSettingsValues {
@@ -513,6 +523,11 @@ export class IssueProjects {
   /** 프로젝트 설정의 검사 명령(없으면 null — 검증은 `.env` 의 `ISSUE_VERIFY_COMMANDS`·자동 감지로). */
   verifyCommand(path: string): string | null {
     return this.settingsOf(path).verifyCommand ?? null;
+  }
+
+  /** 프로젝트 설정의 병합 방식(없으면 null = auto — 저장소가 허용하는 것 중 merge → squash → rebase, `pickMethod`). */
+  mergeMethod(path: string): MergeMethod | null {
+    return this.settingsOf(path).mergeMethod ?? null;
   }
 
   /** 개발 브랜치: 설정, 없으면 저장소 기본 브랜치. 보통 작업이 갈라지고 PR 을 올리는 곳. */
@@ -587,6 +602,7 @@ export class IssueProjects {
         suggestDev: null,
         envVerifyCommand: null,
         error: '대상 프로젝트가 아닙니다.',
+        mergeMethod: null,
       };
     }
     const saved = this.settingsOf(target);
@@ -602,6 +618,7 @@ export class IssueProjects {
         suggestDev: await this.suggestDevBranch(target),
         envVerifyCommand: env,
         error: null,
+        mergeMethod: saved.mergeMethod ?? null,
       };
     } catch (e) {
       return {
@@ -613,12 +630,14 @@ export class IssueProjects {
         suggestDev: null,
         envVerifyCommand: env,
         error: `GitHub 에서 저장소 정보를 읽지 못했습니다: ${e instanceof GitHubError ? e.message : '알 수 없는 오류'}`,
+        mergeMethod: saved.mergeMethod ?? null,
       };
     }
   }
 
   /**
-   * 프로젝트 설정 저장(대상 프로젝트만). 브랜치는 저장된 값과 다를 때만 이름 검사 + 원격에 있는지 확인, 검사 명령은 한 줄.
+   * 프로젝트 설정 저장(대상 프로젝트만). 브랜치는 저장된 값과 다를 때만 이름 검사 + 원격에 있는지 확인, 검사 명령은 한 줄,
+   * 병합 방식은 auto·merge·squash·rebase(auto = 지움).
    * 진행 중인 세션은 시작할 때 정한 기준 브랜치를 그대로 쓴다. 목록 고치기와 같은 줄에 선다(감지·묶음 합치기와 겹치지 않게).
    */
   saveSettings(path: string | null | undefined, input: ProjectSettingsInput): Promise<ActionResult> {
@@ -658,6 +677,13 @@ export class IssueProjects {
         }
         changes.verifyCommand = cmd === '' ? null : cmd;
       }
+      if (input.mergeMethod != null) {
+        const m = input.mergeMethod.trim().toLowerCase();
+        if (m !== '' && m !== 'auto' && !validMergeMethod(m)) {
+          return { ok: false, result: '병합 방식은 auto·merge·squash·rebase 중 하나입니다.' };
+        }
+        changes.mergeMethod = m === '' || m === 'auto' ? null : m;
+      }
       if (Object.keys(changes).length === 0) {
         return { ok: false, result: '바꿀 값이 없습니다.' };
       }
@@ -668,6 +694,7 @@ export class IssueProjects {
         devBranch: pick('devBranch'),
         deployBranch: pick('deployBranch'),
         verifyCommand: pick('verifyCommand'),
+        mergeMethod: pick('mergeMethod'), // 검사는 writeProjectSettings 가 한 번 더 한다
       });
       this.#deployCache.delete(target.toLowerCase());
       log.info(`프로젝트 설정 저장: ${target} (${Object.keys(changes).join(', ')})`);
@@ -675,16 +702,19 @@ export class IssueProjects {
     });
   }
 
-  /** 구성 묶음 내보내기: 프로젝트마다 개발·배포 브랜치만(검사 명령은 싣지 않는다 — 가져오기가 곧 셸 명령 실행이 된다). */
+  /** 구성 묶음 내보내기: 프로젝트마다 개발·배포 브랜치와 병합 방식(§6-4). 검사 명령은 싣지 않는다 — 가져오기가 곧 셸 명령 실행이 된다. */
   branchSettings(): Record<string, ProjectBranchSettings> {
     const out: Record<string, ProjectBranchSettings> = {};
     for (const [path, v] of Object.entries(readProjectSettings(this.#settings))) {
-      const b: { devBranch?: string; deployBranch?: string } = {};
+      const b: { devBranch?: string; deployBranch?: string; mergeMethod?: MergeMethod } = {};
       if (v.devBranch !== undefined) {
         b.devBranch = v.devBranch;
       }
       if (v.deployBranch !== undefined) {
         b.deployBranch = v.deployBranch;
+      }
+      if (v.mergeMethod !== undefined) {
+        b.mergeMethod = v.mergeMethod;
       }
       if (Object.keys(b).length > 0) {
         out[path] = b;
@@ -694,7 +724,8 @@ export class IssueProjects {
   }
 
   /**
-   * 구성 묶음 가져오기: 대상 프로젝트 항목의 개발·배포 브랜치만 합친다(이름 검사 + 원격에 있는지 확인, 검사 명령은 무시).
+   * 구성 묶음 가져오기: 대상 프로젝트 항목의 개발·배포 브랜치와 병합 방식만 합친다(브랜치는 이름 검사 + 원격에 있는지 확인,
+   * 병합 방식은 merge·squash·rebase 만, 검사 명령은 무시). 틀린 값이 하나라도 있으면 그 항목을 통째로 거부한다.
    * 받을 것이 없으면(빈 객체·모양이 다름) null, 아니면 「프로젝트 설정 N · 거부 M」.
    */
   mergeBranchSettings(incoming: unknown): Promise<string | null> {
@@ -711,7 +742,7 @@ export class IssueProjects {
       let rejected = Math.max(0, entries.length - MAX_REQUEST_PATHS);
       for (const [raw, value] of entries.slice(0, MAX_REQUEST_PATHS)) {
         const target = targets.find((c) => same(c, trimSlashes(raw)));
-        const wanted = target === undefined ? null : await this.#checkedBranches(target, value);
+        const wanted = target === undefined ? null : await this.#checkedBundleEntry(target, value);
         if (target === undefined || wanted === null) {
           rejected++;
           continue;
@@ -793,13 +824,19 @@ export class IssueProjects {
     }
   }
 
-  /** 묶음의 한 항목에서 개발·배포 브랜치만 꺼내 검사한다. 하나라도 틀리거나 원격에 없으면(받을 것이 없어도) null. */
-  async #checkedBranches(path: string, value: unknown): Promise<ProjectBranchSettings | null> {
+  /** 묶음의 한 항목에서 개발·배포 브랜치와 병합 방식만 꺼내 검사한다. 하나라도 틀리거나 원격에 없으면(받을 것이 없어도) null. */
+  async #checkedBundleEntry(path: string, value: unknown): Promise<ProjectBranchSettings | null> {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
       return null;
     }
     const v = value as Record<string, unknown>;
-    const out: { devBranch?: string; deployBranch?: string } = {};
+    const out: { devBranch?: string; deployBranch?: string; mergeMethod?: MergeMethod } = {};
+    if (v.mergeMethod !== undefined && v.mergeMethod !== null) {
+      if (!validMergeMethod(v.mergeMethod)) {
+        return null; // 원격에 묻기 전에 거른다
+      }
+      out.mergeMethod = v.mergeMethod;
+    }
     for (const key of ['devBranch', 'deployBranch'] as const) {
       const b = v[key];
       if (b === undefined || b === null) {

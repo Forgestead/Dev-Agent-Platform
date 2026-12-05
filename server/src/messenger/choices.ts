@@ -23,6 +23,10 @@ export const WAIT_FEEDBACK = 'wait.feedback';
 export const WAIT_ABORT = 'wait.abort';
 export const WAIT_ABORT_CONFIRM = 'wait.abort.confirm';
 export const WAIT_ABORT_CANCEL = 'wait.abort.cancel';
+/** 병합 대기의 [병합] → 확인 한 번(중단과 같은 구조, §1-4). */
+export const WAIT_MERGE = 'wait.merge';
+export const WAIT_MERGE_CONFIRM = 'wait.merge.confirm';
+export const WAIT_MERGE_CANCEL = 'wait.merge.cancel';
 export const INPUT_ASK = 'input.ask';
 export const INPUT_FEEDBACK = 'input.feedback';
 
@@ -34,6 +38,9 @@ export const ARG_STATE = 'state';
 export const ARG_GENERATION = 'generation';
 export const ARG_REF = 'ref';
 export const ARG_MESSAGE = 'message';
+/** 병합 버튼: 보여 준 head(전체 SHA)·대상 브랜치 — 확인 글에만 쓴다(병합은 그 대기 세대의 head 로 한다) */
+export const ARG_SHA = 'sha';
+export const ARG_BASE = 'base';
 
 // ---- 수명·상한(설정으로 빼지 않는다)
 export const MENU_TTL_MS = 30 * 60_000;

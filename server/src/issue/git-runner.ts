@@ -74,6 +74,24 @@ export interface GitCommand {
   readonly env: Record<string, string>;
 }
 
+/** 원격 PR 브랜치와 맞춘 결과(§1-3 의 2). `local` 은 안 올린 변경(작업트리의 파일, 안 올린 커밋이 있으면 `(올리지 않은 커밋)`). */
+export interface SyncResult {
+  readonly result: 'ff' | 'reset' | 'failed';
+  readonly local: readonly string[];
+}
+
+/** 로컬 검사용 임시 작업트리(§2-3): PR head 에 기준 브랜치를 커밋 없이 합쳐 둔 곳. `dispose` 가 지운다. */
+export interface CheckTree {
+  readonly dir: string;
+  /** 기준 브랜치를 합치다 충돌했다(충돌 표시가 든 채 남는다) */
+  readonly conflicted: boolean;
+  dispose(): Promise<void>;
+}
+
+/** `filesAt` 이 읽는 파일 수·크기 상한(워크플로 YAML). */
+const MAX_REF_FILES = 20;
+const MAX_REF_FILE_BYTES = 200 * 1024;
+
 export interface GitRunnerOptions {
   /** 저장소 clone 루트(절대 경로). */
   readonly workDir: string;
@@ -187,6 +205,18 @@ export class GitRunner {
     const base = this.repoDir(projectPath);
     const dir = this.sessionDir(projectPath, iid);
     const hasBase = isDirectory(join(base, '.git'));
+    // 로컬 검사의 임시 작업트리(`checkTree`) — 검사가 실패·재시작으로 끊겨 남은 것도 여기서 지운다(정한 것 (s))
+    const check = checkDir(dir);
+    if (existsSync(check)) {
+      if (hasBase) {
+        await this.#run(base, 'worktree', 'remove', '--force', check).catch(() => undefined);
+      }
+      try {
+        rmSync(check, { recursive: true, force: true });
+      } catch (e) {
+        log.warn(`임시 검사 작업트리 정리 실패 ${check}: ${(e as Error).message}`);
+      }
+    }
     if (hasBase) {
       try {
         await this.#run(base, 'worktree', 'prune');
@@ -257,6 +287,11 @@ export class GitRunner {
   /** 작업트리에서 바뀐 파일(수정·추가·삭제, 저장소 기준 상대 경로 `/` 구분). 이름이 바뀐 것은 새 이름. */
   async changedFiles(dir: string): Promise<string[]> {
     this.verifyWorktree(dir);
+    return this.#changed(dir);
+  }
+
+  /** `changedFiles` 의 본문(확인 없음) — 차례(`#serial`) 안에서 부른다. */
+  async #changed(dir: string): Promise<string[]> {
     const out: string[] = [];
     // `-z`: 항목을 NUL 로 나누고 이름을 그대로 준다. 줄 단위 출력은 한글 같은 이름을 `"\355\231\224…"` 로 바꿔 적어
     // (core.quotepath) 그 글자로는 파일을 찾을 수 없다 — 검사 대상에서 빠진다.
@@ -280,7 +315,7 @@ export class GitRunner {
     await this.#run(dir, 'clean', '-fdq');
   }
 
-  /** 지금 작업트리의 변경을 새 브랜치로 커밋·푸시한다. 돌려주는 값: 커밋 SHA(짧은 것). */
+  /** 지금 작업트리의 변경을 새 브랜치로 커밋·푸시한다. 돌려주는 값: 커밋 SHA(전체 40자 — 병합 API 의 sha 로 보낸다). */
   async commitAndPush(dir: string, branch: string, message: string): Promise<string> {
     if (!this.isPushable(branch)) {
       throw new Error(`허용되지 않은 브랜치 이름(컨벤션 접두어 [${this.#issue.prefixes.join(', ')}]/… 만, 기준 브랜치 금지): ${branch}`);
@@ -315,7 +350,183 @@ export class GitRunner {
       });
       throw e;
     }
-    return (await this.#run(dir, 'rev-parse', '--short', 'HEAD')).trim();
+    return (await this.#run(dir, 'rev-parse', 'HEAD')).trim();
+  }
+
+  /** PR 브랜치에 커밋을 더해 푸시한다(PR_FIXING). 강제 푸시 없음. 실패하면 커밋을 풀어 변경을 작업트리에 돌려놓는다. 돌려주는 값: 전체 SHA. */
+  async commitAndPushFollowUp(dir: string, branch: string, message: string): Promise<string> {
+    if (!this.isPushable(branch)) {
+      throw new Error(`허용되지 않은 브랜치 이름(컨벤션 접두어 [${this.#issue.prefixes.join(', ')}]/… 만, 기준 브랜치 금지): ${branch}`);
+    }
+    return this.#serial(queueKey(dir), async () => {
+      this.verifyWorktree(dir);
+      await this.#run(dir, 'add', '-A');
+      await this.#run(
+        dir,
+        '-c',
+        `user.name=${orDefault(this.#issue.gitUserName, 'dev-agent')}`,
+        '-c',
+        `user.email=${orDefault(this.#issue.gitUserEmail, 'dev-agent@localhost')}`,
+        'commit',
+        '--quiet',
+        '-m',
+        message,
+      );
+      try {
+        await this.#runRemote(dir, 'push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`);
+      } catch (e) {
+        // `#commitAndPush` 와 같은 까닭: 커밋이 남으면 작업트리가 깨끗해 보여 다시 시도할 수 없다
+        await this.#run(dir, 'reset', '--quiet', '--mixed', 'HEAD~1').catch((undo: unknown) => {
+          log.warn(`푸시 실패 뒤 커밋 되돌리기 실패 ${dir}: ${(undo as Error).message}`);
+        });
+        throw e;
+      }
+      return (await this.#run(dir, 'rev-parse', 'HEAD')).trim();
+    });
+  }
+
+  /**
+   * 원격 PR 브랜치와 맞춘다(§1-3 의 2): fetch → 안 올린 변경이 없으면 `merge --ff-only`.
+   * 안 올린 변경(작업트리 변경·안 올린 커밋)이 있거나 갈라졌으면(누가 강제 푸시) `hard` 일 때만 `reset --hard` + `clean`, 아니면 failed.
+   * `local` 은 버린(또는 버려야 할) 것의 목록이다.
+   */
+  syncToRemote(dir: string, branch: string, hard: boolean): Promise<SyncResult> {
+    return this.#serial(queueKey(dir), async () => {
+      this.verifyWorktree(dir);
+      await this.#runRemote(dir, 'fetch', '--quiet', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`);
+      const dirty = await this.#changed(dir);
+      const ahead = (await this.#run(dir, 'rev-list', '--count', `origin/${branch}..HEAD`)).trim() !== '0';
+      const local = ahead ? [...dirty, '(올리지 않은 커밋)'] : dirty;
+      if (local.length === 0) {
+        try {
+          await this.#run(dir, 'merge', '--ff-only', '--quiet', `origin/${branch}`);
+          return { result: 'ff', local: [] };
+        } catch {
+          // 갈라졌다(누가 강제 푸시) — 아래로
+        }
+      }
+      if (!hard) {
+        return { result: 'failed', local };
+      }
+      await this.#run(dir, 'reset', '--hard', '--quiet', `origin/${branch}`);
+      await this.#run(dir, 'clean', '-fdq');
+      return { result: 'reset', local };
+    });
+  }
+
+  /** PR 브랜치에서 세션 작업트리를 다시 만든다(작업트리가 지워진 PR 단계 세션). 로컬 브랜치를 원격에 맞춘다. 돌려주는 값: 세션 디렉터리. */
+  prepareFromBranch(projectPath: string, httpUrl: string, branch: string, iid: number): Promise<string> {
+    requireNoDotSegments(branch, '브랜치 이름');
+    return this.#serial(this.repoDir(projectPath), async () => {
+      const base = await this.#ensureClone(projectPath, httpUrl, 'git clone');
+      const dir = this.sessionDir(projectPath, iid);
+      await this.#cleanup(projectPath, iid);
+      mkdirs(dirname(dir), 'worktree 디렉터리 생성 실패');
+      await this.#run(base, 'worktree', 'add', '--force', '--quiet', '-B', branch, dir, `origin/${branch}`);
+      return dir;
+    });
+  }
+
+  /** 작업트리 HEAD 의 전체 SHA. */
+  async headSha(dir: string): Promise<string> {
+    this.verifyWorktree(dir);
+    return (await this.#run(dir, 'rev-parse', 'HEAD')).trim();
+  }
+
+  /** PR 이 바꾼 파일(`origin/<base>...HEAD`, 저장소 기준 상대 경로) — 워크플로 paths 거르기용. */
+  async changedSince(dir: string, base: string): Promise<string[]> {
+    this.verifyWorktree(dir);
+    return (await this.#run(dir, 'diff', ...DIFF_SAFE, '--name-only', '-z', `origin/${base}...HEAD`, '--')).split('\0').filter((f) => f !== '');
+  }
+
+  /** 범위 diff(화면 Diff 탭·병합 대기의 diff, `origin/<base>...<head>`, 통계 포함). 기준 clone 에서 부른다. `head` 는 SHA 만 받는다(옵션으로 읽히지 않게). */
+  async rangeDiff(dir: string, base: string, head: string, maxChars: number): Promise<string> {
+    if (!/^[0-9a-f]{7,40}$/.test(head)) {
+      throw new Error(`SHA 가 아닙니다: ${head}`);
+    }
+    return truncate(await this.#run(dir, 'diff', ...DIFF_SAFE, '--stat', '-p', `origin/${base}...${head}`, '--'), maxChars);
+  }
+
+  /**
+   * ref 의 폴더에 든 YAML(`.yml`·`.yaml`, 바로 아래만) — 워크플로 판정용. 앞 20개, 200KB 넘는 파일은 건너뛴다.
+   * ref 나 폴더가 없으면 빈 목록. 그 밖의 실패는 예외(「CI 가 있는지」 판정이 「있음」으로 본다 — 정한 것 (al)).
+   */
+  async filesAt(dir: string, ref: string, folder: string): Promise<{ path: string; text: string }[]> {
+    this.verifyWorktree(dir);
+    if ((await this.#execCode(dir, ['rev-parse', '--verify', '--quiet', `${ref}^{tree}`])).code !== 0) {
+      return []; // ref 가 없다(기준 브랜치를 아직 받지 않았다 등)
+    }
+    const out: { path: string; text: string }[] = [];
+    // `-l`: 크기를 함께 받아 큰 파일은 읽기 전에 거른다. 항목 = `<mode> <type> <oid> <size>\t<path>`
+    for (const entry of (await this.#run(dir, 'ls-tree', '-z', '-l', ref, '--', `${folder.replace(/\/+$/, '')}/`)).split('\0')) {
+      const tab = entry.indexOf('\t');
+      if (tab < 0) {
+        continue;
+      }
+      const [, type, oid, size] = entry.slice(0, tab).split(/\s+/);
+      const path = entry.slice(tab + 1);
+      if (type !== 'blob' || oid === undefined || !/\.ya?ml$/i.test(path)) {
+        continue;
+      }
+      if (out.length >= MAX_REF_FILES) {
+        break;
+      }
+      if (Number(size) > MAX_REF_FILE_BYTES) {
+        continue;
+      }
+      // cat-file 은 textconv·필터를 돌리지 않는다(저장소 설정이 정한 외부 프로그램이 실행되지 않게)
+      out.push({ path, text: await this.#run(dir, 'cat-file', 'blob', oid) });
+    }
+    return out;
+  }
+
+  /** `paths` 중 ref 에 있는 것(파일·폴더, `paths` 순서). 실패하면 예외. */
+  async pathsAt(dir: string, ref: string, paths: readonly string[]): Promise<string[]> {
+    this.verifyWorktree(dir);
+    if (paths.length === 0) {
+      return []; // 경로 없이 부르면 ls-tree 가 맨 위 전체를 보여 준다
+    }
+    if ((await this.#execCode(dir, ['rev-parse', '--verify', '--quiet', `${ref}^{tree}`])).code !== 0) {
+      return [];
+    }
+    const found = new Set((await this.#run(dir, 'ls-tree', '-z', '--name-only', ref, '--', ...paths)).split('\0'));
+    return paths.filter((p) => found.has(p));
+  }
+
+  /**
+   * PR head 와 `origin/<base>` 를 합치면 충돌하는지(작업트리를 건드리지 않는다). null = 이 git 이 `merge-tree --write-tree`(2.38+)를 모르거나
+   * 다른 까닭으로 판정하지 못함 — 부르는 쪽이 임시 작업트리(`checkTree`)로 본다.
+   */
+  async mergeTreeConflicts(dir: string, base: string): Promise<boolean | null> {
+    this.verifyWorktree(dir);
+    const r = await this.#execCode(dir, ['merge-tree', '--write-tree', '--name-only', 'HEAD', `origin/${base}`]);
+    return r.code === 0 ? false : r.code === 1 ? true : null;
+  }
+
+  /**
+   * 로컬 검사용 임시 작업트리(§2-3): PR head 에서 detached 로 만들고 `origin/<base>` 를 커밋 없이 합친다. PR 작업트리는 건드리지 않는다.
+   * 자리는 `<세션 작업트리>__check`(같은 `__wt` 폴더 — 정한 것 (s)). `dispose` 가 지운다(실패·재시작으로 남은 것은 `cleanup` 이 함께 지운다).
+   */
+  checkTree(dir: string, base: string): Promise<CheckTree> {
+    return this.#serial(queueKey(dir), async () => {
+      this.verifyWorktree(dir);
+      const root = queueKey(dir);
+      const path = checkDir(dir);
+      const remove = async (): Promise<void> => {
+        await this.#run(root, 'worktree', 'remove', '--force', path).catch(() => undefined);
+        rmSync(path, { recursive: true, force: true });
+        await this.#run(root, 'worktree', 'prune').catch(() => undefined);
+      };
+      await remove();
+      const head = (await this.#run(dir, 'rev-parse', 'HEAD')).trim();
+      await this.#run(root, 'worktree', 'add', '--force', '--detach', '--quiet', path, head);
+      const merged = await this.#execCode(path, ['-c', 'user.name=dev-agent', '-c', 'user.email=dev-agent@localhost', 'merge', '--no-commit', '--no-ff', '--quiet', `origin/${base}`]);
+      return {
+        dir: path,
+        conflicted: merged.code !== 0,
+        dispose: () => this.#serial(queueKey(dir), remove),
+      };
+    });
   }
 
   /**
@@ -439,6 +650,19 @@ export class GitRunner {
   }
 
   async #exec(cwd: string, remote: boolean, args: readonly string[]): Promise<string> {
+    const { code, out, err } = await this.#spawn(cwd, remote, args);
+    if (code !== 0) {
+      throw new Error(`git ${redact(args).join(' ')} 실패(exit=${code}): ${err.trim()}`);
+    }
+    return out;
+  }
+
+  /** 로컬 명령을 돌려 종료 코드와 출력을 돌려준다(0 이 아니어도 던지지 않는다 — 종료 코드가 답인 명령용). 실행 실패·상한은 예외. */
+  #execCode(cwd: string, args: readonly string[]): Promise<{ code: number; out: string }> {
+    return this.#spawn(cwd, false, args);
+  }
+
+  async #spawn(cwd: string, remote: boolean, args: readonly string[]): Promise<{ code: number; out: string; err: string }> {
     const { cmd, env } = this.command(remote, args);
     let child: ReturnType<typeof Bun.spawn<'ignore', 'pipe', 'pipe'>>;
     try {
@@ -456,10 +680,7 @@ export class GitRunner {
       if (timedOut) {
         throw new Error(`git 타임아웃: ${redact(args).join(' ')}`);
       }
-      if (code !== 0) {
-        throw new Error(`git ${redact(args).join(' ')} 실패(exit=${code}): ${err.trim()}`);
-      }
-      return out;
+      return { code, out, err };
     } finally {
       clearTimeout(timer);
     }
@@ -500,6 +721,11 @@ function redact(args: readonly string[]): string[] {
 
 function truncate(text: string, maxChars: number): string {
   return text.length > maxChars ? `${text.slice(0, maxChars)}\n... (생략)` : text;
+}
+
+/** 세션 작업트리의 로컬 검사용 임시 작업트리 자리(`<세션 작업트리>__check` — 같은 `__wt` 폴더라 기준 clone 이 같다). */
+export function checkDir(sessionDir: string): string {
+  return `${sessionDir}__check`;
 }
 
 /** worktree 작업의 `#serial` 열쇠: 그 기준 clone 경로(`repoDir` 과 같은 글자). worktree 가 아니면 그 경로 자체. */
