@@ -33,11 +33,11 @@
 | 리서치 (Alt+3) | `/research` | 소스 조사 리서치(프로젝트·브랜치 선택, 2차 검증, 이슈 초안), **루틴(예약 리서치)** |
 | 작업 공간 (Alt+4) | `/workspace` | 등록한 폴더에서 Claude 세션과 대화하며 파일 수정·명령 실행(이슈 없이 바로), 작업 공간별 대화 목록, 파일 패널(폴더 트리·마크다운 미리보기·변경분) |
 | 메신저 (Alt+5) | `/messenger` | 메신저 연결 상태, 알림 유형별 켜기/끄기, 명령 안내 |
-| 설정 (Alt+6) | `/settings` | 구획별: **시스템(설치 점검·재시작·구성 묶음, 연동 상태·테스트)** · 에이전트(모델·서브/팀 에이전트) · 대상 프로젝트 · 스킬 · MCP 서버 |
+| 설정 (Alt+6) | `/settings` | 구획별: **시스템(설치 점검·재시작·구성 묶음, 연동 상태·테스트)** · 에이전트(모델·서브/팀 에이전트) · 대상 프로젝트(프로젝트별 개발·배포 브랜치·검사 명령) · 이슈 자동화 · 스킬 · MCP 서버 |
 
 예전 주소(`/agent.html#…` 같은 즐겨찾기·알림 링크)도 같은 화면으로 열립니다(3.3.0 에 이름이 바뀐 「플랫폼」 탭의 `/platform` 은 「설정」 탭으로). 탭을 옮길 때 화면을 새로 읽지 않습니다 — 한 번 연 탭은 뒤에 그대로 두고 보이기만 바꾸므로 선택한 세션·스레드와 실시간 로그가 유지되고, 가려진 탭은 주기 조회를 쉽니다. 에이전트·리서치 탭은 왼쪽 목록과 본문 사이를 끌어 폭을 조절할 수 있고(더블클릭 = 기본 폭), 선택 상자는 항목이 많으면 검색칸이 붙습니다.
 
-상단바 오른쪽 배터리 옆의 `v3.0.0` 같은 표기가 실행 중인 버전입니다(major.minor.patch — 호환이 깨지는 변경 / 기능 추가 / 수정). 설정 탭은 왼쪽 구획 목록(시스템 · 에이전트 · 대상 프로젝트 · 스킬 · MCP)에서 고른 구획 하나를 오른쪽에 보여 줍니다. 고른 구획은 주소에 남습니다(`/settings#s=mcp`).
+상단바 오른쪽 배터리 옆의 `v3.0.0` 같은 표기가 실행 중인 버전입니다(major.minor.patch — 호환이 깨지는 변경 / 기능 추가 / 수정). 설정 탭은 왼쪽 구획 목록(시스템 · 에이전트 · 대상 프로젝트 · 이슈 자동화 · 스킬 · MCP)에서 고른 구획 하나를 오른쪽에 보여 줍니다. 고른 구획은 주소에 남습니다(`/settings#s=mcp`, 대상 프로젝트 칩의 톱니로 연 프로젝트 설정은 `/settings#s=projects&p=owner%2Frepo`).
 
 **알림함** — 모든 화면 상단의 종 버튼(Alt+N)을 누르면 작은 패널에 알림이 시간순으로 쌓여 있습니다. 메신저와 무관한 플랫폼 자체 알림입니다(메신저가 없어도 동작).
 
@@ -51,7 +51,7 @@
 
 ![홈](docs/images/home.png)
 
-**설정** — 시스템(설치 점검·구성 묶음·재시작, 메신저·코딩 에이전트 연동의 상태와 연결 테스트), 에이전트 모델(기획/개발/테스트)·서브/팀 에이전트, 대상 프로젝트, 스킬, MCP 서버를 구획별로 관리합니다(그림은 3.3.0 전의 세 열 배치).
+**설정** — 시스템(설치 점검·구성 묶음·재시작, 메신저·코딩 에이전트 연동의 상태와 연결 테스트), 에이전트 모델(기획/개발/테스트)·서브/팀 에이전트, 대상 프로젝트(프로젝트별 개발·배포 브랜치·검사 명령), 이슈 자동화(PR 전 두 확인의 자동 통과), 스킬, MCP 서버를 구획별로 관리합니다(그림은 3.3.0 전의 세 열 배치).
 
 ![플랫폼](docs/images/platform.png)
 
@@ -131,7 +131,7 @@
 대상 프로젝트의 **라벨(`ai-fix`) 붙은 열린 이슈**를 자동으로, 또는 자기방 `이슈 group/repo#12` 로 수동으로 집어 아래 흐름을 돕니다. 기본 비활성(`ISSUE_ENABLED=false`).
 
 ```
-이슈 스캔(2분) ─▶ NEW ─▶ ANALYZING   fetch → 기본 브랜치 기준 worktree → Claude(읽기 전용) 원인·설계·작업 유형
+이슈 스캔(2분) ─▶ NEW ─▶ ANALYZING   fetch → 개발 브랜치(설정, 없으면 기본) 기준 worktree → Claude(읽기 전용) 원인·설계·작업 유형
                             │  [이슈] 설계안 + 브랜치 계획  👉 진행 / 중단 / 피드백: …
                             ▼
                       DESIGN_WAIT ──피드백──▶ 같은 세션(--resume) 재설계 → DESIGN_WAIT
@@ -145,12 +145,12 @@
                       REVIEW_WAIT ──피드백──▶ 추가 수정 → 검증 → REVIEW_WAIT
                             │ 진행                 (diff 로 전체 diff)
                             ▼
-                        PUSHING     {유형}/{이슈 번호} 브랜치 커밋·푸시 → 이슈 코멘트 + Draft PR(→ 기본 브랜치)
+                        PUSHING     {유형}/{이슈 번호} 브랜치 커밋·푸시 → 이슈 코멘트 + Draft PR(→ 개발 브랜치, hotfix 는 배포 브랜치)
                             ▼
                          DONE       어느 단계든 「중단」→ ABORTED, 오류 → FAILED
 ```
 
-확인 대기 중 **다음 이슈 1건을 미리 분석**(`NEW → PREPARING → READY`)해 두었다가 자리가 나면 바로 설계안을 제시합니다. 세션마다 `git worktree`(`work/<owner__repo>__wt/issue-<번호>`)를 쓰고 종료 시 제거합니다.
+확인 대기 중 **다음 이슈 1건을 미리 분석**(`NEW → PREPARING → READY`)해 두었다가 자리가 나면 바로 설계안을 제시합니다. 세션마다 `git worktree`(`work/<owner__repo>__wt/issue-<번호>`)를 쓰고 종료 시 제거합니다. 설정 → 「이슈 자동화」를 켜면 조건이 맞을 때 두 확인(DESIGN_WAIT·REVIEW_WAIT)을 건너뜁니다(아래 「PR 전 확인 자동 · 프로젝트 설정」).
 
 ### 대화 방식
 
@@ -172,7 +172,7 @@
 
 ### 검증 단계(VERIFYING)
 
-- **봇 검사**(`issue/verify.ts`): 바뀐 `.js` → `node --check`(바뀐 `.jsp` 는 검사 도구가 없어 SKIP 으로 보고하고 리뷰어가 코드로 확인), 빌드(`ISSUE_VERIFY_COMMANDS` 의 `group/repo=명령`, 없으면 pom → `mvn -o -q compile`, gradle → `gradlew compileJava`). 코드를 쓴 모델의 보고와 무관하게 돕니다.
+- **봇 검사**(`issue/verify.ts`): 바뀐 `.js` → `node --check`(바뀐 `.jsp` 는 검사 도구가 없어 SKIP 으로 보고하고 리뷰어가 코드로 확인), 빌드(설정 → 대상 프로젝트의 「검사 명령」, 없으면 `ISSUE_VERIFY_COMMANDS` 의 `group/repo=명령`, 없으면 pom → `mvn -o -q compile`, gradle → `gradlew compileJava`). 코드를 쓴 모델의 보고와 무관하게 돕니다.
 - **독립 리뷰어**: 수정 세션과 분리된 새 Claude 세션(읽기 전용)이 이슈·설계·수정 보고·검사 결과·diff 를 보고 `## 판정 PASS|FAIL / ## 근거 / ## 수정 요청` 으로 답합니다. 모델/노력은 설정 탭 「에이전트」 구획에서 **기획(분석·설계) / 개발(수정) / 테스트(리뷰어)** 를 따로 고릅니다(fable·opus·sonnet·haiku × low·medium·high, DB 저장, 다음 실행부터 적용). 고른 모델을 쓸 수 없으면(권한 없음) 실행기가 **opus 로 대체**해 같은 세션을 이어 쓰고 활동 로그에 경고를 남깁니다. 대시보드 스테퍼에는 단계별로 실제 쓴 모델이 표시되고, 실행 중이면 모델명 꼬리표를 단 아바타가 현재 단계 위에서 통통 튀다가 단계가 바뀌면 그 자리로 뛰어갑니다(확인 대기 중엔 그 단계 위에 조용히 서 있음).
 - FAIL 이면 보고 전체를 피드백으로 **같은 수정 세션에 자동 재수정**(최대 `ISSUE_VERIFY_MAX_RETRIES`=2회). 그래도 FAIL 이면 실패 내역과 함께 리뷰 대기로 올려 사람이 판단합니다. 결과는 대시보드 "검증" 탭과 리뷰 확인 메시지에 붙습니다.
 
@@ -181,8 +181,27 @@
 아래 브랜치 규칙을 따릅니다(`issue.convention`).
 
 - 브랜치 `{feature|fix|refactor|doc|hotfix}/{이슈번호}`(예 `fix/12`) — 유형은 분석 결과의 `## 작업 유형`(피드백 `작업 유형: …` 로 변경 가능). 이슈 번호가 곧 브랜치 번호입니다.
-- 모든 유형이 저장소 기본 브랜치에서 분기해 기본 브랜치로 Draft PR 을 올립니다(hotfix 도 같음). 같은 이름이 원격에 있으면 `-ai`, 또 있으면 `-ai-r<MMddHHmm>`. 기본 브랜치 직접 푸시·강제 푸시는 없습니다.
+- 보통 작업은 **개발 브랜치**(설정 → 대상 프로젝트, 없으면 저장소 기본 브랜치)에서 분기해 개발 브랜치로, **hotfix 는 배포 브랜치**(설정, 없으면 `main` → `master` → 기본 브랜치)에서 분기해 배포 브랜치로 Draft PR 을 올립니다. 세션의 기준 브랜치는 분석을 시작할 때 정해 두고 끝까지 씁니다(진행 중에 설정을 바꿔도 그대로). hotfix 는 분석은 개발 브랜치 코드로 하고 수정 전에 배포 브랜치로 다시 받습니다. 3.4.0 부터 새로 추가한 프로젝트는 추가할 때 `develop` → `dev` 를 찾아 개발 브랜치로 적어 두고, 그 전부터 있던 프로젝트는 기본 브랜치 그대로입니다(설정 화면이 「develop 이 있습니다 [개발 브랜치로 쓰기]」를 제안). 같은 이름이 원격에 있으면 `-ai`, 또 있으면 `-ai-r<MMddHHmm>`. 기준 브랜치 직접 푸시·강제 푸시는 없습니다.
 - 커밋 첫 줄 `feat|fix|docs|style|refactor|test|chore: 제목`, PR 제목 `Draft: <커밋 제목>`. 같은 이름의 원격 브랜치가 있으면 `-ai`, 또 있으면 `-ai-r<MMddHHmm>`. 강제 푸시 없음. 커밋 작성자는 `ISSUE_GIT_USER_NAME/EMAIL`(기본 dev-agent).
+
+### PR 전 확인 자동 · 프로젝트 설정 (설정 탭)
+
+**이슈 자동화**(설정 → 「이슈 자동화」 구획). 둘 다 기본 꺼짐 — 꺼 두면 지금처럼 매번 확인을 기다립니다. `.env` 가 아니라 화면에서 바꾸고 `bot_setting` 에 저장합니다(재시작 불필요, 다음 판정부터).
+
+| `bot_setting` 키 | 뜻 | 기본 |
+|---|---|---|
+| `issue_auto_design` | 설계 확인 자동: 설계안의 `## 확인 필요` 가 비었거나 「없음」이면 묻지 않고 바로 수정을 시작합니다. 설계 확인 대기(DESIGN_WAIT)를 거치지 않으므로 설계안은 답변 버튼 없이 「설계안(자동 진행)」으로 알리고, 멈추려면 대시보드에서 「중단」합니다. hotfix 와 피드백으로 고친 설계는 늘 확인합니다 | 꺼짐 |
+| `issue_auto_review` | 리뷰 확인 자동: 봇 검사 통과 **그리고** 독립 리뷰어 PASS 일 때만 바로 커밋·푸시·Draft PR(요약은 「수정 완료(자동 진행)」). 판정을 읽지 못했거나 검증·리뷰어가 꺼져 있으면 사람이 확인합니다. 모든 검증에 같아서, 리뷰 확인에서 「검증」으로 다시 돌린 검증이나 사용량 한도가 풀려 자동으로 다시 돈 검증도 통과·PASS 면 묻지 않고 올립니다. 올릴 변경이 없으면 리뷰 확인을 기다립니다 | 꺼짐 |
+
+**프로젝트 설정**(설정 → 대상 프로젝트 칩의 톱니, 주소 `#s=projects&p=owner%2Frepo`, `bot_setting.project_settings`). 칸을 비워 저장하면 그 값을 지웁니다. 대상에서 빼도 남고 다시 넣으면 씁니다. 진행 중인 세션은 시작할 때의 기준 브랜치를 그대로 씁니다.
+
+| 키 | 뜻 | 비우면 |
+|---|---|---|
+| `devBranch` | 개발 브랜치 — 보통 작업이 갈라지고 Draft PR 을 올리는 곳(원격에 있는 브랜치만 저장) | 저장소 기본 브랜치 |
+| `deployBranch` | 배포 브랜치 — hotfix 가 갈라지고 PR 을 올리는 곳(원격에 있는 브랜치만 저장) | `main` → `master` → 기본 브랜치 |
+| `verifyCommand` | 검증 단계의 빌드 명령(한 줄, 500자까지) | `ISSUE_VERIFY_COMMANDS` 의 그 저장소 항목, 없으면 빌드 도구 자동 감지 |
+
+구성 묶음에는 `devBranch`·`deployBranch` 만 실립니다(검사 명령은 가져오기가 곧 셸 명령 실행이라 싣지 않음).
 
 ### 동시 처리 · 실행 상한
 
@@ -287,7 +306,7 @@
 
 ### MCP 서버 · 스킬 관리 (설정 탭)
 
-- **MCP 서버**: 내장 서버는 없고(예전의 opensearch · postgres · k3s-ops 내장 연동은 2.0.0 에서 제거), 설정 탭 MCP 구획에서 서버를 등록·수정·삭제합니다(http / sse / stdio). 저장하면 다음 실행부터 에이전트 세션에 실립니다(재시작 불필요 — 세션을 띄울 때마다 그 세션이 쓸 서버만 넘깁니다). **비밀값은 저장하지 않습니다** — 인증·토큰·키류 헤더는 `${ENV_NAME}` 자리표시자만 받고 실제 값은 `.env` 에 둡니다(없으면 화면에 "env 없음" 표시). 허용 도구를 비우면 서버의 모든 도구가 허용되므로, 변경 도구가 있는 서버는 조회 도구 이름만 적습니다.
+- **MCP 서버**: 내장 서버는 없고(예전의 opensearch · postgres · k3s-ops 내장 연동은 2.0.0 에서 제거), 설정 탭 MCP 구획에서 서버를 등록·수정·삭제합니다(http / sse / stdio). 저장하면 다음 실행부터 에이전트 세션에 실립니다(재시작 불필요 — 세션을 띄울 때마다 그 세션이 쓸 서버만 넘깁니다). **비밀값은 저장하지 않습니다** — 인증·토큰·키류 헤더는 `${ENV_NAME}` 자리표시자만 받고 실제 값은 `.env` 에 둡니다(없으면 화면에 "env 없음" 표시). 앱 자신의 비밀(GitHub 토큰 등)은 자리표시자로 쓸 수 없습니다 — 3.4.0 부터 `GH_TOKEN`·`GH_ENTERPRISE_TOKEN`·`GITHUB_ENTERPRISE_TOKEN` 도 여기에 들어가, `${GH_TOKEN}` 을 쓰는 서버는 새로 저장할 수 없고 이미 저장된 서버는 값을 받지 못해 "env 없음"으로 보입니다. GitHub MCP 의 토큰은 다른 이름(예 `${GITHUB_MCP_TOKEN}`)으로 `.env` 에 두세요. 허용 도구를 비우면 서버의 모든 도구가 허용되므로, 변경 도구가 있는 서버는 조회 도구 이름만 적습니다.
 - **스킬**: 팀 코딩 규칙·커밋 규칙·조사 문서 양식 같은 재사용 지침을 "스킬" 카드에서 등록·수정·삭제합니다(이름 · 언제 쓰는지 한 줄 · 적용 단계 · 본문). 해당 단계(분석·설계 / 코드 수정 / 검증 / 질의 / 플랫폼 관리)의 시스템 프롬프트에 실리며, 1,500자 이하는 본문 그대로, 넘으면 설명만 싣고 필요할 때 `work/skills/<이름>/SKILL.md` 를 읽게 합니다. Claude Code 의 네이티브 스킬 대신 플랫폼이 관리하므로 다른 LLM 구현체로 바꿔도 유지됩니다. 처음 기동할 때 **기본 스킬** 두 개가 들어 있습니다 — `regression-test`(버그 수정이면 설계에 재현 테스트를 넣고 추가·확인), `new-dependency`(라이브러리 추가·버전 변경은 설계의 「확인 필요」로 승인받기). 한 번 넣은 뒤로는 일반 스킬과 같아서 고치거나 끄거나 지워도 플랫폼이 되돌리지 않으며, 지운 것은 「기본 스킬 다시 넣기」로 다시 받을 수 있습니다(있는 스킬은 덮어쓰지 않음).
 
 | 스킬 | MCP 서버 |
@@ -308,6 +327,7 @@ git commit/push 는 Claude 가 아니라 봇이 합니다. PowerShell 도구는 
 
 - 확인은 **자기방과 localhost 대시보드에서만**.
 - 푸시는 컨벤션 접두어 브랜치에만(코드에서 강제), main/develop 직접 푸시·강제 푸시 불가. 토큰은 `.git/config` 에 남기지 않고 명령별 env(`http.extraheader`)로만 주입.
+- 이슈 에이전트·리서치 세션은 사용자의 git·gh 인증을 쓰지 못합니다(자격 도우미·askpass·ssh·gh 로그인을 끊은 환경, `GH_TOKEN` 류는 자식 환경에서 지움). 그래서 세션이나 세션이 돌린 빌드 스크립트가 사용자 계정으로 푸시·병합하지 못합니다. 작업 공간·플랫폼 관리 세션은 그대로 사용자의 도구를 씁니다(그 세션의 `gh` 는 자기 로그인을 씁니다). MCP 설정에서 `${GH_TOKEN}` 자리표시자는 받지 않습니다(다른 이름으로 `.env` 에 두세요).
 - 답변은 접수 시점의 대기 단계를 기억해 그 단계일 때만 적용(「진행」 두 번이 다음 단계 승인으로 번지지 않음). 대시보드 답변은 세션 id 동반.
 - 「중단」은 Claude 와 자식 프로세스(gradle/node, 리뷰어 세션)까지 즉시 종료. 푸시 실패는 리뷰 대기로 되돌려 재시도. 확인 대기 4시간마다 리마인더.
 - 봇 재기동 시 작업 중(ANALYZING/FIXING/VERIFYING/PUSHING) 세션은 FAILED(다시 시작은 `이슈 owner/repo#번호`), 확인 대기 세션은 유지되고 같은 Claude 세션으로 이어집니다. 그래서 **재시작은 세션이 대기 상태일 때만**.
@@ -395,7 +415,7 @@ bun run build          # dist/dev-agent (화면 포함). 교차 빌드: bun run 
 ### 설치 점검 · 구성 묶음 · 재시작 (설정 > 시스템)
 
 - **설치 점검**(`GET /api/system/doctor`, `ops/doctor.ts`): 실행 환경 · DB(옮기지 않은 옛 판 데이터 포함) · 코딩 에이전트(Claude Code) · Claude 로그인 · Git · 메신저 · GitHub(토큰 확인) · 옛 설정 키 · 작업 디렉터리 위치 · Node.js · Git Bash(Windows). 항목마다 정상/주의/필요와 **고치는 방법 한 줄**. LLM 토큰을 쓰지 않고 60초 캐시합니다.
-- **구성 묶음**(`GET /api/bundle/export`, `POST /api/bundle/import`): 스킬 · 사용자 정의 MCP 서버 · 루틴 · 에이전트 설정(모델·서브/팀) · 대상 프로젝트를 JSON 한 파일로 옮깁니다. **비밀값은 들어가지 않습니다**(MCP 인증 헤더는 저장 단계에서 `${ENV}` 자리표시자만 허용, 계정·토큰은 대상이 아님). 가져오기는 같은 이름을 덮어쓰고 지우지 않으며, 대상 프로젝트는 합칩니다.
+- **구성 묶음**(`GET /api/bundle/export`, `POST /api/bundle/import`): 스킬 · 사용자 정의 MCP 서버 · 루틴 · 에이전트 설정(모델·서브/팀) · 대상 프로젝트 · 프로젝트별 개발·배포 브랜치를 JSON 한 파일로 옮깁니다. **비밀값은 들어가지 않습니다**(MCP 인증 헤더는 저장 단계에서 `${ENV}` 자리표시자만 허용, 계정·토큰은 대상이 아님). 가져오기는 같은 이름을 덮어쓰고 지우지 않으며, 대상 프로젝트는 합칩니다. 개발·배포 브랜치는 대상 프로젝트를 합친 뒤 대상이고 원격에 있는 브랜치만 받습니다(검사 명령은 싣지 않음).
 - **재시작 · 종료**(`POST /api/system/restart|shutdown`): 감시자(systemd)가 다시 띄웁니다(감시자 없이 직접 실행한 경우 재시작은 거부). 작업 중인 세션이 있으면 거부하고(`force=true` 로 강행 — 그 세션은 실패 처리), 다른 사이트의 페이지가 브라우저를 통해 보낸 요청(Origin 불일치)은 거부합니다.
 - **상태**(`GET /api/system/status`): 버전 · 실행 방식(systemd / direct) · DB(embedded — 홈의 SQLite 파일) · 작업 중 건수 · 아직 안 채운 설정. 홈 화면 맨 위 안내가 이것을 씁니다.
 
@@ -415,7 +435,7 @@ bun run build          # dist/dev-agent (화면 포함). 교차 빌드: bun run 
 | `ISSUE_GIT_USER_NAME` / `ISSUE_GIT_USER_EMAIL` / `ISSUE_COMMENT_ON_ISSUE` / `ISSUE_CREATE_PR` / `ISSUE_BRANCH_PREFIXES` | 커밋 작성자 · 이슈 코멘트 · Draft PR · 브랜치 접두어(작업 유형, 기본 feature,fix,refactor,doc,hotfix) |
 | `ISSUE_AGENT_MODEL` / `ISSUE_AGENT_EFFORT` / `ISSUE_AGENT_FIX_TOOLS` / `ISSUE_AGENT_ANALYZE_TOOLS` / `ISSUE_AGENT_TEST_HINT` | 모델·노력 초기값(화면 「에이전트 설정」이 앞섬) · 단계별 허용 도구 · 시험 명령 안내 |
 | `ISSUE_AGENT_TIMEOUT_MS` / `ISSUE_AGENT_MAX_TURNS` / `ISSUE_AGENT_FIX_TIMEOUT_MS` / `ISSUE_AGENT_FIX_MAX_TURNS` / `ISSUE_AGENT_IDLE_TIMEOUT_MS` | 분석 60분/80턴 · 개발 4시간/600턴 · 무응답 45분 |
-| `ISSUE_VERIFY_ENABLED` / `ISSUE_VERIFY_MAX_RETRIES` / `ISSUE_VERIFY_REVIEWER` / `ISSUE_VERIFY_MODEL` / `ISSUE_VERIFY_EFFORT` / `ISSUE_VERIFY_COMMANDS` / `ISSUE_VERIFY_COMMAND_TIMEOUT_MS` / `ISSUE_VERIFY_REVIEWER_TIMEOUT_MS` | 검증 단계 · 자동 재수정 2회 · 독립 리뷰어 · 리뷰어 모델/노력 · 저장소별 빌드 명령(`owner/repo=명령;…`) · 검사 상한 15분 · 리뷰어 상한 60분 |
+| `ISSUE_VERIFY_ENABLED` / `ISSUE_VERIFY_MAX_RETRIES` / `ISSUE_VERIFY_REVIEWER` / `ISSUE_VERIFY_MODEL` / `ISSUE_VERIFY_EFFORT` / `ISSUE_VERIFY_COMMANDS` / `ISSUE_VERIFY_COMMAND_TIMEOUT_MS` / `ISSUE_VERIFY_REVIEWER_TIMEOUT_MS` | 검증 단계 · 자동 재수정 2회 · 독립 리뷰어 · 리뷰어 모델/노력 · 저장소별 빌드 명령(`owner/repo=명령;…` — 설정 → 대상 프로젝트의 「검사 명령」이 있으면 그것이 먼저) · 검사 상한 15분 · 리뷰어 상한 60분 |
 | `RESEARCH_ENABLED` / `RESEARCH_TIMEOUT_MS` / `RESEARCH_MAX_TURNS` / `RESEARCH_MODEL` / `RESEARCH_EFFORT` / `RESEARCH_VERIFY` / `RESEARCH_ATTACHMENT_KEEP_DAYS` | 질의 · 질문 1건 상한 30분/60턴 · 기본 모델/노력(비우면 기획 모델) · 2차 검증 기본값 · 첨부 이미지 보관 일수(7) |
 | `WORKSPACE_ENABLED` / `WORKSPACE_BASE_DIR` / `WORKSPACE_MODEL` / `WORKSPACE_EFFORT` / `WORKSPACE_TIMEOUT_MS` / `WORKSPACE_MAX_TURNS` / `WORKSPACE_CONCURRENCY` / `WORKSPACE_MAX_ANSWER_CHARS` | 작업 공간 · 폴더 찾아보기 시작 위치(비우면 사용자 홈) · 기본 모델/노력(비우면 「개발」) · 요청 1건 상한 2시간/300턴 · 동시 요청 2 · 답변 저장 상한 40,000자 |
 | `MAINTAIN_ENABLED` / `MAINTAIN_REPO_DIR` / `MAINTAIN_MODEL` / `MAINTAIN_EFFORT` / `MAINTAIN_TIMEOUT_MS` / `MAINTAIN_MAX_TURNS` / `MAINTAIN_TOOLS` | 플랫폼 관리(렌치 버튼) · 소스 저장소 경로(비우면 홈과 그 위 폴더에서 찾음 — 실행 파일로 받은 설치에서는 꺼짐) · 기본 모델/노력 · 요청 1건 상한 2시간/300턴 · 허용 도구(`git push` 는 넣어도 금지) |
