@@ -320,7 +320,7 @@ export class GitRunner {
 
   /**
    * 컨벤션 브랜치 이름 `{유형}/{이슈 번호}`. 유형은 허용 접두어 중 하나여야 하고, 아니면 fix.
-   * 모든 유형이 저장소 기본 브랜치에서 갈라진다(hotfix 도 같다). 예: `fix/12`, `hotfix/12`.
+   * 보통 작업은 프로젝트의 개발 브랜치, hotfix 는 배포 브랜치에서 갈라진다(기준은 `IssueAgentService` 가 정한다). 예: `fix/12`, `hotfix/12`.
    */
   branchName(workType: string | null | undefined, issueNumber: number): string {
     const allowed = this.#issue.prefixes;

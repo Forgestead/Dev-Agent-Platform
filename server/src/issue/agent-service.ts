@@ -1081,8 +1081,9 @@ export class IssueAgentService {
     if (untrusted !== null) {
       throw new Error(`신뢰할 수 없는 작성자의 이슈라 분석하지 않습니다: ${untrusted}`);
     }
-    // 컨벤션: 작업 유형과 관계없이 항상 저장소 기본 브랜치 기준으로 작업트리를 만든다(브랜치 {유형}/{이슈 번호}, PR 대상도 기본 브랜치)
-    const base = p.defaultBranch;
+    // 세션 기준 브랜치: 시작할 때 프로젝트의 개발 브랜치(설정, 없으면 기본 브랜치)로 정해 두고 끝까지 쓴다.
+    // hotfix 는 유형이 정해진 뒤 수정 전에 배포 브랜치로 다시 받는다(#fix). 한도로 되돌아와 다시 분석할 때는 정한 값을 그대로 쓴다
+    const base = s.baseBranch ?? (await projects.devBranch(p.path));
     s.baseBranch = base;
     this.#saveIfStateUnchanged(s);
     events.emit(id, GIT, `소스 준비: fetch → origin/${base} 기준 세션 worktree 생성 (이슈 #${s.issueNumber})`);
@@ -1118,21 +1119,52 @@ export class IssueAgentService {
   async #applyWorkType(s: IssueSession, design: string, forcedType: string | null): Promise<void> {
     const type = forcedType ?? parseWorkType(design, this.#config.prefixes) ?? s.workType ?? 'fix';
     s.workType = type;
-    const base = (await this.#d.projects.project(s.projectPath)).defaultBranch;
+    const base = await this.#baseLabel(s);
     this.#d.events.emit(s.id, INFO, `작업 유형 ${type} → 브랜치 ${this.#d.git.branchName(type, s.issueNumber)} (${base} 기준, PR → 같은 브랜치)`);
   }
 
-  async #designMessage(s: IssueSession, design: string): Promise<string> {
-    return `${PFX}설계안 ${sessionRef(s)} — ${s.issueTitle}\n${s.issueUrl}\n\n${design}\n\n${await this.#branchPlan(s)}\n\n${askDesign()}`;
+  /** 설계안 알림. `auto` 면 확인을 묻지 않고 바로 수정한다는 안내(설계 확인 자동). */
+  async #designMessage(s: IssueSession, design: string, auto = false): Promise<string> {
+    const head = `${PFX}${auto ? '설계안(자동 진행)' : '설계안'} ${sessionRef(s)} — ${s.issueTitle}\n${s.issueUrl}`;
+    const tail = auto ? `확인할 점이 없어 바로 수정을 시작합니다(설정 → 이슈 자동화). 멈추려면 ${this.#dashboardUrl(s)} 에서 「중단」.` : askDesign();
+    return `${head}\n\n${design}\n\n${await this.#branchPlan(s, auto)}\n\n${tail}`;
   }
 
-  /** 승인할 때 확인할 브랜치 계획 한 줄(컨벤션). */
-  async #branchPlan(s: IssueSession): Promise<string> {
-    const p = await this.#d.projects.project(s.projectPath);
+  /** 승인할 때 확인할 브랜치 계획(컨벤션). hotfix 는 배포 브랜치 기준과, 분석과 기준이 다르면 다시 받는다는 것을 적는다. */
+  async #branchPlan(s: IssueSession, auto = false): Promise<string> {
     const branch = this.#d.git.branchName(s.workType ?? 'fix', s.issueNumber);
-    return (
-      `## 브랜치 계획\n${branch} ← ${p.defaultBranch} 기준, PR → ${p.defaultBranch}` + "\n유형을 바꾸려면 피드백으로 '작업 유형: refactor' 처럼 알려 주세요."
-    );
+    const base = await this.#baseLabel(s);
+    let out = `## 브랜치 계획\n${branch} ← ${base} 기준, PR → ${base}`;
+    if (s.workType === 'hotfix') {
+      out += `\nhotfix 는 배포 브랜치(${base}) 기준으로 고칩니다.`;
+      if (s.baseBranch !== null && s.baseBranch !== base) {
+        out += ` 분석은 ${s.baseBranch} 코드로 했으니 수정 전에 작업트리를 origin/${base} 로 다시 받습니다.`;
+      }
+    }
+    if (!auto) {
+      out += "\n유형을 바꾸려면 피드백으로 '작업 유형: refactor' 처럼 알려 주세요.";
+    }
+    return out;
+  }
+
+  /**
+   * 이 세션이 갈라질(그리고 PR 을 올릴) 브랜치: hotfix 는 배포 브랜치,
+   * 그 밖은 세션을 시작할 때 정한 기준(없으면 지금의 개발 브랜치).
+   */
+  async #plannedBase(s: IssueSession): Promise<string> {
+    if (s.workType === 'hotfix') {
+      return this.#d.projects.deployBranch(s.projectPath);
+    }
+    return s.baseBranch ?? this.#d.projects.devBranch(s.projectPath);
+  }
+
+  /** 안내문에 쓸 기준 브랜치 — 저장소 조회가 실패해도 던지지 않는다(안내 때문에 세션이 실패로 닫히지 않게). */
+  async #baseLabel(s: IssueSession): Promise<string> {
+    try {
+      return await this.#plannedBase(s);
+    } catch {
+      return s.workType === 'hotfix' ? '배포 브랜치(확인 실패)' : (s.baseBranch ?? '개발 브랜치(확인 실패)');
+    }
   }
 
   #dashboardUrl(s: IssueSession): string {
@@ -1379,9 +1411,9 @@ export class IssueAgentService {
 
     let rebased: string | null = null;
     if (first) {
-      // 기준 브랜치(저장소 기본 브랜치)가 분석 때와 달라졌으면 작업트리를 그 기준으로 다시 받는다
+      // 기준 브랜치: 보통 작업은 세션을 시작할 때 정한 것 그대로, hotfix 는 배포 브랜치 — 다르면 작업트리를 그 기준으로 다시 받는다
       const p = await projects.project(s.projectPath);
-      const want = p.defaultBranch;
+      const want = await this.#plannedBase(s);
       if (s.baseBranch === null || want !== s.baseBranch) {
         events.emit(s.id, GIT, `기준 브랜치 변경 ${s.baseBranch} → ${want} (작업 유형 ${s.workType}): 작업트리 재생성`);
         await git.prepare(p.path, p.httpUrl, want, s.issueNumber);
@@ -1416,6 +1448,10 @@ export class IssueAgentService {
         }
         // 아직 아무것도 못 고쳤으면 설계 확인 대기로 되돌려 리셋 뒤 「진행」으로 다시 시작할 수 있게
         events.emit(s.id, ERROR, `${e.message} — 변경 없음, 설계 확인 대기로 되돌립니다`, errorText(e));
+        if (rebased !== null) {
+          // 이번에 다시 받은 기준(hotfix 의 배포 브랜치)을 비운다 — 유형을 바꿔 다시 진행하면 그 유형의 기준에서 다시 받게
+          s.baseBranch = null;
+        }
         this.#toWait(s, DESIGN_WAIT);
         this.#notifyWait(
           s,
@@ -1670,9 +1706,10 @@ export class IssueAgentService {
     this.#transition(s, PUSHING);
     const p = await projects.project(s.projectPath);
     let branch = git.branchName(s.workType ?? 'fix', s.issueNumber); // 컨벤션: {유형}/{이슈 번호}
-    const prBase = p.defaultBranch; // PR 대상 = 기본 브랜치(작업트리 기준과 같다)
+    // PR 대상 = 세션 기준 브랜치(작업트리를 받은 곳)
+    const prBase = s.baseBranch ?? (await this.#plannedBase(s));
     if (s.baseBranch === null) {
-      s.baseBranch = p.defaultBranch;
+      s.baseBranch = prBase;
     }
     await this.#ensureChangeSummary(s); // 중단·한도로 보고가 없으면 diff 로 요약·커밋 메시지를 새로 만든다
     const commitMsg = this.#commitMessage(s);
