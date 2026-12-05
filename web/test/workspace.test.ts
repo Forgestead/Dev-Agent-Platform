@@ -13,6 +13,7 @@ import {
   emptyConv,
   fileModes,
   finderList,
+  followThread,
   hashOf,
   initialMode,
   insertPath,
@@ -427,6 +428,15 @@ describe('넘겨받은 글 · 창 사이 신호', () => {
     expect(readPopOpen({ ws: '1', path: 'a.md' })).toBeNull();
     expect(readQuote({ ws: 2, text: 'q', inline: true })).toEqual({ ws: 2, text: 'q', inline: true });
     expect(readQuote({ ws: 2, text: '' })).toBeNull();
+  });
+
+  test('파일 창이 따라갈 대화: 돌고 있는 대화, 없으면 대화 창이 마지막으로 연 대화', () => {
+    expect(followThread(7, '3')).toBe(7);
+    expect(followThread(null, '3')).toBe(3);
+    expect(followThread(null, null)).toBeNull();
+    expect(followThread(null, '')).toBeNull();
+    expect(followThread(null, 'x')).toBeNull();
+    expect(followThread(null, '-2')).toBeNull();
   });
 });
 

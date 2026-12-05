@@ -425,6 +425,18 @@ export function readPopOpen(raw: unknown): PopOpen | null {
   };
 }
 
+/**
+ * 파일 창이 따라갈 대화: 작업 공간에서 돌고 있는 대화, 없으면 대화 창이 마지막으로 연 대화(`ws.thread.<id>` — 두 창이 함께 본다).
+ * 이 대화의 마지막 차례가 작업 중인 동안 파일 창은 펼친 폴더를 다시 읽고, 끝나면 트리와 연 파일을 새로 읽고, 바뀐 파일 표시를 단다.
+ */
+export function followThread(running: number | null, saved: string | null): number | null {
+  if (running !== null) {
+    return running;
+  }
+  const n = Number(saved);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
 /** 파일 창 → 대화 창: 긁은 인용·경로(`ws.quote`) */
 export function readQuote(raw: unknown): { readonly ws: number; readonly text: string; readonly inline: boolean } | null {
   if (raw === null || typeof raw !== 'object') {

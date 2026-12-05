@@ -363,3 +363,37 @@ test('TC-044 작업 공간: 파일 보기를 별도 창으로 떼고 창 사이�
   expect(popErrors).toEqual([]);
   expect(errors).toEqual([]);
 });
+
+test('TC-044 작업 공간: 별도 파일 창이 작업 중인 대화를 따라간다(바뀐 파일 표시·끝나면 새로 읽기)', { tag: ['@core'] }, async ({ page }) => {
+  // The pop-out polls by itself (no chat window here): the overview says conversation 9001 is running,
+  // its turns carry the changed files. Routes are set on the context so the pop-out page gets them too.
+  let live = true;
+  const ctx = page.context();
+  await ctx.route(/\/api\/workspaces$/, async (route) => {
+    const res = await route.fetch();
+    const d = await res.json();
+    for (const w of d.workspaces ?? []) if (w.id === wsId) w.runningThread = live ? 9001 : null;
+    await route.fulfill({ response: res, json: d });
+  });
+  await ctx.route('**/api/workspaces/threads/9001**', (route) => route.fulfill({ json: { ...conversation(live), pending: [] } }));
+  const made = join(dir, 'made-by-turn.md');
+  try {
+    const pop = await ctx.newPage();
+    const popErrors = collectErrors(pop);
+    await pop.goto(`/workspace#w=${wsId}&pop=1`);
+    // the chat window would have remembered the conversation it ran (ws.thread.<id>) — after the turn the pop-out keeps it
+    await pop.evaluate((id) => localStorage.setItem(`ws.thread.${id}`, '9001'), wsId);
+    const tree = pop.locator('.scr-workspace.pop .ftree');
+    await expect(tree.locator('[data-file="README.md"] .chd.M')).toBeVisible();
+    // A file the turn wrote shows up once the turn ends (the pop-out re-reads the tree), the change dots stay
+    writeFileSync(made, '# made\n');
+    live = false;
+    await expect(tree.locator('[data-file="made-by-turn.md"]')).toBeVisible({ timeout: 8000 });
+    await expect(tree.locator('[data-file="README.md"] .chd.M')).toBeVisible();
+    await pop.close();
+    expect(popErrors).toEqual([]);
+  } finally {
+    rmSync(made, { force: true });
+    await ctx.unrouteAll({ behavior: 'ignoreErrors' });
+  }
+});
