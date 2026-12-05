@@ -137,6 +137,9 @@ describe('경로', () => {
   });
 });
 
+/** 실제 git 을 여러 번 부르는 시험의 상한 — Windows 실행기에서는 git 호출마다 1초 안팎이라 기본 상한(5초)을 넘긴다(CI 실측). */
+const REAL_GIT_MS = 60_000;
+
 describe('실제 git 으로', () => {
   test('준비 → 변경 확인 → 커밋·푸시 → 정리', async () => {
     const bare = origin();
@@ -166,7 +169,7 @@ describe('실제 git 으로', () => {
     // 다시 준비하면 기본 브랜치의 깨끗한 작업트리다
     const again = await git.prepare('own/repo', bare, 'main', 12);
     expect(await git.hasChanges(again)).toBe(false);
-  });
+  }, REAL_GIT_MS);
 
   test('푸시가 실패하면 커밋을 풀어 변경을 작업트리에 돌려놓는다 — 다시 시도할 수 있다', async () => {
     const bare = origin();
@@ -187,14 +190,14 @@ describe('실제 git 으로', () => {
     const sha = await git.commitAndPush(dir, 'fix/12', 'fix: 제목');
     expect(sh(tmp, 'git', '--git-dir', bare, 'log', '-1', '--format=%h %s', 'fix/12').trim()).toBe(`${sha} fix: 제목`);
     expect(sh(tmp, 'git', '--git-dir', bare, 'show', '--stat', '--format=', 'fix/12')).toContain('new.txt');
-  });
+  }, REAL_GIT_MS);
 
   test('바뀐 파일: 이름을 바꾼 것은 새 이름만', async () => {
     const dir = await git.prepare('own/repo', origin(), 'main', 12);
     sh(dir, 'git', 'mv', 'a.txt', '옮긴 것.txt');
     writeFileSync(join(dir, 'b.txt'), 'b\n');
     expect((await git.changedFiles(dir)).sort()).toEqual(['b.txt', '옮긴 것.txt']);
-  });
+  }, REAL_GIT_MS);
 
   test('변경 버리기', async () => {
     const dir = await git.prepare('own/repo', origin(), 'main', 3);
@@ -203,7 +206,7 @@ describe('실제 git 으로', () => {
     await git.discard(dir);
     expect(await git.hasChanges(dir)).toBe(false);
     expect(existsSync(join(dir, 'b.txt'))).toBe(false);
-  });
+  }, REAL_GIT_MS);
 
   test('참고 저장소: 브랜치의 worktree 를 만들고, 변경을 찾아 되돌린다', async () => {
     const bare = origin();
@@ -219,7 +222,7 @@ describe('실제 git 으로', () => {
     writeFileSync(join(dir, 'extra.txt'), 'x\n');
     expect(await git.prepareReference('own/ref', bare, 'release/1.0')).toBe(dir);
     expect(existsSync(join(dir, 'extra.txt'))).toBe(false);
-  });
+  }, REAL_GIT_MS);
 
   test('같은 저장소를 함께 준비해도 겹치지 않는다(이슈 세션 여럿·질의가 기준 clone 을 함께 쓴다)', async () => {
     const bare = origin();
@@ -247,7 +250,7 @@ describe('실제 git 으로', () => {
     expect(await git.hasChanges(dirs[0]!)).toBe(false);
     expect(await git.referenceChanges(dirs[2]!)).toBe('');
     // git 을 열 번 남짓 차례로 돌려 기본 상한(5초)에 닿는다(macOS 실측 5.06초)
-  }, 30_000);
+  }, REAL_GIT_MS);
 
   test('저장소의 훅이 커밋·푸시에서 실행되지 않는다', async () => {
     const bare = origin();
@@ -264,14 +267,14 @@ describe('실제 git 으로', () => {
     await git.commitAndPush(dir, 'fix/12', 'fix: x');
     expect(existsSync(marker)).toBe(false);
     expect(sh(tmp, 'git', '--git-dir', bare, 'branch', '--list', 'fix/12').trim()).not.toBe('');
-  });
+  }, REAL_GIT_MS);
 
   test('손대지 않은 worktree 는 확인을 통과한다', async () => {
     const dir = await git.prepare('own/repo', origin(), 'main', 12);
     expect(() => git.verifyWorktree(dir)).not.toThrow();
     // worktree 가 아닌 곳(기준 clone)은 확인하지 않는다
     expect(() => git.verifyWorktree(git.repoDir('own/repo'))).not.toThrow();
-  });
+  }, REAL_GIT_MS);
 
   test('.git 파일이 다른 곳을 가리키면 커밋·조회를 거부한다', async () => {
     const dir = await git.prepare('own/repo', origin(), 'main', 12);
@@ -281,7 +284,7 @@ describe('실제 git 으로', () => {
     await expect(git.commitAndPush(dir, 'fix/12', 'fix: x')).rejects.toThrow('worktree');
     await expect(git.hasChanges(dir)).rejects.toThrow('worktree');
     await expect(git.diff(dir, 1000)).rejects.toThrow('worktree');
-  });
+  }, REAL_GIT_MS);
 
   test('.git 파일이 다른 worktree 의 것을 가리키면 거부한다', async () => {
     const bare = origin();
@@ -290,14 +293,14 @@ describe('실제 git 으로', () => {
     const other = join(git.repoDir('own/repo'), '.git', 'worktrees', 'issue-13');
     writeFileSync(join(dir, '.git'), `gitdir: ${other.replaceAll('\\', '/')}\n`);
     expect(() => git.verifyWorktree(dir)).toThrow('다른 worktree');
-  });
+  }, REAL_GIT_MS);
 
   test('.git 이 디렉터리로 바뀌면 거부한다', async () => {
     const dir = await git.prepare('own/repo', origin(), 'main', 12);
     rmSync(join(dir, '.git'));
     mkdirSync(join(dir, '.git'));
     expect(() => git.verifyWorktree(dir)).toThrow('.git 이 파일이 아님');
-  });
+  }, REAL_GIT_MS);
 
   test('실패한 명령의 오류 글에 인증 정보가 든 주소를 싣지 않는다', async () => {
     const error = await git.prepare('own/none', 'https://user:secret@127.0.0.1:1/none.git', 'main', 1).then(
@@ -307,5 +310,5 @@ describe('실제 git 으로', () => {
     expect(error).not.toBeNull();
     expect(error!.message).toContain('<url>');
     expect(error!.message).not.toContain('secret');
-  });
+  }, REAL_GIT_MS);
 });

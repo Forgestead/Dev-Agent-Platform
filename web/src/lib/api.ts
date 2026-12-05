@@ -1,8 +1,9 @@
-import type { AgentOverview } from '@api/agent.ts';
-import type { ActionResult, MessengerNotify, NotificationList, SystemStatus } from '@api/common.ts';
+import type { AgentOverview, CreateIssueResult } from '@api/agent.ts';
+import type { ActionResult, IssueEventView, MessengerNotify, NotificationList, SystemStatus } from '@api/common.ts';
 import type { ResearchOverview, RoutineList, WorkspaceOverview, WorkspaceThreadRow } from '@api/lists.ts';
 import type { MaintainOverview, MaintainStatus, MaintainSubmit, MaintainThread } from '@api/maintain.ts';
 import type { PlatformInfo, TestResult } from '@api/platform.ts';
+import type { AttachResult, ResearchBranches, ResearchOptions, ResearchSubmitResult, ResearchThread, RoutineRunResult } from '@api/research.ts';
 import type {
   AgentModels,
   AgentModelsInfo,
@@ -59,6 +60,11 @@ export async function postForm<T>(url: string, body: Readonly<Record<string, For
   return readResult<T>(url, await fetch(url, { method: 'POST', body: form }));
 }
 
+/** POST(파일 바이트 그대로) — 리서치 첨부 이미지 올리기. */
+export async function postBytes<T>(url: string, body: Blob): Promise<T> {
+  return readResult<T>(url, await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body }));
+}
+
 /** POST(JSON 본문) — 구성 묶음 가져오기. */
 export async function postJson<T>(url: string, body: unknown): Promise<T> {
   return readResult<T>(url, await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
@@ -85,9 +91,48 @@ export const api = {
     abort: (sessionId: number) => postForm<ResultText>(`/api/agent/sessions/${sessionId}/abort`),
     /** 수동 시작·스캔 등 메신저 `이슈 …` 명령과 같은 글 */
     command: (cmd: string) => postForm<ResultText>('/api/issues-command', { cmd }),
+    /** 이슈 등록(`start` 면 스캔 라벨을 붙여 만들고 바로 시작) */
+    create: (project: string, title: string, description: string, start: boolean) =>
+      postForm<CreateIssueResult>('/api/issues-create', { project, title, description, start }),
   },
-  research: (limit: number) => getJson<ResearchOverview>(`/api/research?limit=${limit}`),
-  routines: () => getJson<RoutineList>('/api/routines'),
+  /** 활동 로그 한 줄의 본문(목록에는 본문이 없다). 없으면 null. */
+  agentEvent: (id: number) => getJson<IssueEventView | null>(`/api/agent/events/${id}`),
+  research: {
+    overview: (limit: number) => getJson<ResearchOverview>(`/api/research?limit=${limit}`),
+    options: () => getJson<ResearchOptions>('/api/research/options'),
+    branches: (project: string) => getJson<ResearchBranches>(`/api/research/branches?project=${encodeURIComponent(project)}`),
+    /** 스레드 상세(어느 항목 id 로 불러도 스레드 전체). `afterId` 다음 이벤트만. 없는 스레드면 null(404). */
+    thread: async (id: number, afterId: number, limit: number): Promise<ResearchThread | null> => {
+      try {
+        return await getJson<ResearchThread>(`/api/research/${id}?afterId=${afterId}&limit=${limit}`);
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404) {
+          return null;
+        }
+        throw e;
+      }
+    },
+    /** 질문 접수. `parentId` 가 있으면 후속 질문(프로젝트·모델은 첫 질문의 것). 프로젝트·첨부는 쉼표 구분. */
+    submit: (form: {
+      readonly question: string;
+      readonly projects?: string;
+      readonly model?: string;
+      readonly effort?: string;
+      readonly verify?: boolean;
+      readonly kind?: 'doc' | 'issue';
+      readonly parentId?: number;
+      readonly attachments?: string;
+    }) => postForm<ResearchSubmitResult>('/api/research', form),
+    attach: (file: Blob) => postBytes<AttachResult>('/api/research/attach', file),
+    abort: (id: number) => postForm<ResultText>(`/api/research/${id}/abort`),
+  },
+  routines: {
+    list: () => getJson<RoutineList>('/api/routines'),
+    /** 등록(id 없음)·수정. 프로젝트·요일은 쉼표 구분. 비운 모델·노력은 기본값, 검증을 빼면 기본값. */
+    save: (form: Readonly<Record<string, string | number | boolean | undefined>>) => postForm<ActionResult>('/api/routines', form),
+    remove: (id: number) => postForm<ActionResult>('/api/routines/delete', { id }),
+    run: (id: number) => postForm<RoutineRunResult>('/api/routines/run', { id }),
+  },
   workspaces: () => getJson<WorkspaceOverview>('/api/workspaces'),
   workspacesRecent: (limit: number) => getJson<WorkspaceThreadRow[]>(`/api/workspaces/recent?limit=${limit}`),
   platform: () => getJson<PlatformInfo>('/api/platform'),

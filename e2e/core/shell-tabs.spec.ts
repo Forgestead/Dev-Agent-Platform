@@ -106,11 +106,14 @@ test('TC-006 옛 화면의 틀이 화면 앱 주소로 이동해도 셸이 겹�
   await expect(page).toHaveURL(/\/research#r=1$/);
   const research = await screenFrame(page, '/research');
   await expect(research.getByText('아직 스레드가 없습니다').first()).toBeVisible();
-  // Direct navigation of the frame (not a caught link) to an app address: no shell inside the shell.
-  await research.evaluate(() => location.assign('/agent'));
-  await expect(page).toHaveURL(/\/agent$/);
-  const back = await screenFrame(page, '/agent');
-  await expect(back.getByText('세션을 선택하세요').first()).toBeVisible();
-  expect(await page.locator('iframe.tabframe').evaluateAll((fs) => fs.map((f) => new URL((f as HTMLIFrameElement).contentWindow!.location.href).pathname))).not.toContain('/agent');
+  // Direct navigation of an old screen's frame (not a caught link) to an app address: no shell inside the shell —
+  // the app opens that tab and the frame goes back to its own document (the agent frame is hidden behind research now).
+  await agent.evaluate(() => location.assign('/workspace'));
+  await expect(page).toHaveURL(/\/workspace$/);
+  const ws = await screenFrame(page, '/workspace');
+  await expect(ws.getByText(/폴더를 등록하면|작업 공간이 꺼져/).first()).toBeVisible();
+  const framePaths = () => page.locator('iframe.tabframe').evaluateAll((fs) => fs.map((f) => new URL((f as HTMLIFrameElement).contentWindow!.location.href).pathname));
+  await expect.poll(framePaths).toContain('/agent.html');
+  expect(await framePaths()).not.toContain('/workspace');
   expect(errors).toEqual([]);
 });

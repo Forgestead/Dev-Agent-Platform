@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 
-import type { AgentOverview } from '../api/agent.ts';
+import type { AgentOverview, CreateIssueResult } from '../api/agent.ts';
+import type { IssueEventView } from '../api/common.ts';
 import type { ProjectList, RepoListResult, ResultText, SetProjectsResult } from '../api/settings.ts';
 import type { IssueAgentService } from '../issue/agent-service.ts';
 import type { IssueEventBus } from '../issue/event-bus.ts';
@@ -70,7 +71,7 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
     });
 
     /** 이벤트 한 건 전체(본문 포함) — 목록은 본문 없이 내려가고 눌렀을 때 조회한다. */
-    app.get('/api/agent/events/:id', (c) => c.json(service.event(pathId(c.req.param('id')))));
+    app.get('/api/agent/events/:id', (c) => c.json(service.event(pathId(c.req.param('id'))) satisfies IssueEventView | null));
 
     /** 세션의 변경 내용(작업트리 또는 푸시된 커밋). 없으면 available=false. */
     app.get('/api/agent/sessions/:id/diff', async (c) => {
@@ -144,7 +145,7 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
     app.post('/api/issues-create', async (c) => {
       const params = await Params.of(c.req.raw);
       return c.json(
-        await service.createIssue(params.required('project'), params.required('title'), params.text('description') ?? '', params.bool('start', true)),
+        (await service.createIssue(params.required('project'), params.required('title'), params.text('description') ?? '', params.bool('start', true))) satisfies CreateIssueResult,
       );
     });
   };

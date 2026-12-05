@@ -4,7 +4,7 @@ import type { Frame, Page } from '@playwright/test';
 // the others are the old documents loaded as full-size frames (iframe.tabframe, title = old document path).
 // Specs open a screen with openScreen() and work on the returned Frame, so they do not care which kind it is.
 // When a screen moves to React, add its path here (and the frame becomes the main document).
-export const REACT_SCREENS: ReadonlySet<string> = new Set(['/home', '/messenger', '/platform']);
+export const REACT_SCREENS: ReadonlySet<string> = new Set(['/home', '/research', '/messenger', '/platform']);
 
 /** Screen address (`/agent`) of a screen or old document path (`/agent.html`, `/` = home). */
 export function screenPath(url: string): string {

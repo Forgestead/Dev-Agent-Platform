@@ -2,7 +2,7 @@ import { HOME_PATH, screenOf } from '@api/screens.ts';
 import { useSyncExternalStore } from 'react';
 
 import { notices } from '../lib/notices.ts';
-import { type Target, targetOf, titleOf } from './routes.ts';
+import { screenById, type Target, targetOf, titleOf } from './routes.ts';
 
 /**
  * 탭 전환 셸. 이 앱이 한 창의 바탕 문서다:
@@ -21,7 +21,7 @@ export interface ShellState {
   readonly srcs: Readonly<Record<string, string>>;
   /** 다 읽은 틀 */
   readonly ready: Readonly<Record<string, boolean>>;
-  /** React 화면의 주소 `#…` */
+  /** React 화면의 주소 `#…`(화면이 고른 것 — `shell.setHash`) */
   readonly hashes: Readonly<Record<string, string>>;
 }
 
@@ -98,13 +98,14 @@ function open(t: Target, pop: boolean): void {
       // 다른 출처로 넘어간 틀 — 손대지 않는다
     }
   }
-  if (!t.screen.legacy) {
+  if (!t.screen.legacy && t.hash !== '') {
+    // # 없는 주소(탭 링크·단축키)로 오면 그 화면이 고른 # 를 그대로 둔다(옛 화면의 틀이 자기 # 를 지키는 것과 같다)
     set({ hashes: { ...state.hashes, [id]: t.hash } });
   }
   if (id === state.current) {
     cancelPending();
     if (!t.screen.legacy) {
-      history.replaceState(null, '', t.screen.path + t.hash);
+      history.replaceState(null, '', t.screen.path + (state.hashes[id] ?? ''));
     }
     return;
   }
@@ -140,7 +141,7 @@ function show(t: Target, pop: boolean): void {
     }
   }
   document.documentElement.classList.toggle('covered', t.screen.legacy);
-  let url = t.screen.path + t.hash;
+  let url = t.screen.path + (t.screen.legacy ? t.hash : (state.hashes[id] ?? ''));
   let title = titleOf(t.screen);
   if (t.screen.legacy) {
     try {
@@ -197,6 +198,19 @@ export const shell = {
   /** 화면 주소로 바로(목적지를 이미 안다). */
   open(t: Target): void {
     open(t, false);
+  },
+  /**
+   * React 화면이 자기 주소의 # 를 바꿨다(리서치의 스레드 선택 `#r=12`). 기억해 두었다가 그 탭으로 돌아올 때 쓰고,
+   * 보이는 탭이면 주소에도 바로(기록을 남기지 않는다). 화면은 바뀐 값을 `hash` 로 다시 받는다.
+   */
+  setHash(id: string, hash: string): void {
+    if (state.hashes[id] !== hash) {
+      set({ hashes: { ...state.hashes, [id]: hash } });
+    }
+    const s = screenById(id);
+    if (s !== null && !s.legacy && state.current === id) {
+      history.replaceState(null, '', s.path + hash);
+    }
   },
   /** 틀 안의 옛 문서가 주소의 # 를 바꿨다 — 보이는 탭이면 바깥 주소에도. */
   sync(page: string, hash: string): void {

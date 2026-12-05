@@ -8,6 +8,7 @@ import { useEvery } from '../lib/awake.tsx';
 import { ago } from '../lib/format.ts';
 import { badgeOf, mergeNotices, notices, useNotices } from '../lib/notices.ts';
 import { KEYS, readJson, readText, writeJson, writeText } from '../lib/storage.ts';
+import { liveView, useLive } from '../lib/stream.ts';
 import { toggleTheme, useTheme } from '../lib/theme.ts';
 import { SUBTITLES } from '../shell/react-screens.tsx';
 import { linkTarget } from '../shell/routes.ts';
@@ -45,6 +46,7 @@ export function TopBar({ active }: { readonly active: string }) {
       </nav>
       <div className="strip" id="strip">
         <AgentChip />
+        <LiveChip screen={active} />
       </div>
       <div className="right" id="topRight">
         <Version />
@@ -85,6 +87,21 @@ function AgentChip() {
         <Arrow />
       </span>
     </a>
+  );
+}
+
+/** 실시간 이벤트를 받는 화면(리서치)의 연결 상태 — 그 화면이 보일 때만 */
+function LiveChip({ screen }: { readonly screen: string }) {
+  const st = useLive(screen);
+  if (st === null) {
+    return null;
+  }
+  const v = liveView(st);
+  return (
+    <span className={v.cls} id="live">
+      <span className="dot" />
+      <span>{v.text}</span>
+    </span>
   );
 }
 

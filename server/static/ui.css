@@ -273,13 +273,6 @@ select.in.open { border-color: color-mix(in srgb, var(--accent) 60%, transparent
 .selpop .so.dis { opacity: .45; cursor: default; }
 .selpop .se { padding: 10px; color: var(--muted); font-size: 12.5px; text-align: center; }
 
-/* ---------- 화면(탭) 전환: 문서 간 view transition — 상단바는 제자리에 두고 본문만 짧게 겹쳐 바꾼다(지원 브라우저만, 미지원이면 그냥 이동) ---------- */
-@view-transition { navigation: auto; }
-#topbar { view-transition-name: topbar; }
-::view-transition-old(root), ::view-transition-new(root) { animation-duration: .14s; }
-::view-transition-group(topbar), ::view-transition-old(topbar), ::view-transition-new(topbar) { animation-duration: .14s; }
-@media (prefers-reduced-motion: reduce) { ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; } }
-
 /* ---------- 가벼운 움직임 · 그리기 비용 줄이기 ----------
    상단바의 배경 흐림(backdrop-filter)은 스크롤할 때마다 GPU 가 다시 계산해서 뺐다(거의 불투명한 배경으로 대체).
    활동 로그 줄은 화면 밖이면 배치·그리기를 건너뛴다(수천 줄이 쌓여도 스크롤·추가가 가볍게). */
