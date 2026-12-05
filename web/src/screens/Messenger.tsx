@@ -4,7 +4,7 @@ import { useState } from 'react';
 
 import { api } from '../lib/api.ts';
 import { useEvery } from '../lib/awake.tsx';
-import type { ScreenProps } from '../shell/react-screens.tsx';
+import type { ScreenProps } from '../shell/screen-views.tsx';
 import { Bell, Branch, Terminal } from '../ui/icons.tsx';
 import { toast } from '../ui/toast.tsx';
 import './messenger.css';

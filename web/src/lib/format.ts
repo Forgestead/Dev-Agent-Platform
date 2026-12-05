@@ -1,4 +1,4 @@
-/** 화면에 보이는 글 만들기(옛 `ui.js` 의 같은 이름 함수와 같은 결과). */
+/** 화면에 보이는 글 만들기. */
 
 type When = string | number | Date | null | undefined;
 

@@ -6,7 +6,7 @@ import { KEYS, readJson, writeJson } from './storage.ts';
 
 /**
  * 알림함(상단 종 버튼). 두 가지를 시간순으로 합쳐 보인다(메신저와 무관한 플랫폼 자체 알림):
- *  ① 화면 알림 — 잠깐 떴다 사라지는 토스트(저장·실패 등). localStorage `da-notices` 에 최근 100건(옛 문서와 함께 쓴다).
+ *  ① 화면 알림 — 잠깐 떴다 사라지는 토스트(저장·실패 등). localStorage `da-notices` 에 최근 100건(다른 브라우저 탭·창과 함께 쓴다).
  *  ② 플랫폼 알림 — 이슈 에이전트·질의·시스템이 서버에 남긴 것(`GET /api/notifications`, 1분마다).
  * 읽음·비우기 시각도 브라우저가 기억한다(서버는 모른다). 저장소를 못 쓰면 이 화면의 메모리에만 남는다.
  */
@@ -119,7 +119,7 @@ let page = '';
 
 /**
  * 저장된 값(다른 문서가 쓴 것 포함). 저장소를 못 쓰거나 아직 값이 없으면 이 문서가 마지막으로 쓴 값(메모리) —
- * 저장소가 막힌 브라우저에서도 읽음 시각·화면 알림이 매번 빈 값으로 돌아가지 않게(옛 `ui.js` 의 `noticeMem` 과 같다).
+ * 저장소가 막힌 브라우저에서도 읽음 시각·화면 알림이 매번 빈 값으로 돌아가지 않게.
  */
 let mem: NoticeStore = EMPTY;
 function readLocal(): NoticeStore {
@@ -141,7 +141,7 @@ function set(next: Partial<State>, persist = false): void {
 
 if (typeof window !== 'undefined') {
   state = { ...state, local: readLocal() };
-  // 다른 문서(틀 안의 옛 화면)에서 쌓인 알림
+  // 다른 문서(다른 브라우저 탭·작업 공간의 별도 창)에서 쌓인 알림
   window.addEventListener('storage', (e) => {
     if (e.key === KEYS.notices) {
       set({ local: readLocal() });
