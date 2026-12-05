@@ -12,6 +12,7 @@ import {
   diffRows,
   emptyConv,
   fileModes,
+  folderMoved,
   finderList,
   followThread,
   hashOf,
@@ -433,6 +434,16 @@ describe('넘겨받은 글 · 창 사이 신호', () => {
     expect(readPopOpen({ ws: '1', path: 'a.md' })).toBeNull();
     expect(readQuote({ ws: 2, text: 'q', inline: true })).toEqual({ ws: 2, text: 'q', inline: true });
     expect(readQuote({ ws: 2, text: '' })).toBeNull();
+  });
+
+  test('파일 패널: 같은 작업 공간의 폴더가 바뀌었을 때만 처음부터', () => {
+    expect(folderMoved(1, '/a', 1, '/b')).toBe(true);
+    expect(folderMoved(1, '/a', 1, '/a')).toBe(false);
+    expect(folderMoved(1, '/a', 2, '/b')).toBe(false); // 작업 공간이 바뀐 것(따로 처음부터)
+    expect(folderMoved(1, null, 1, '/b')).toBe(false); // 처음 알게 됨
+    expect(folderMoved(1, '/a', 1, null)).toBe(false); // 잠깐 모름
+    expect(folderMoved(undefined, null, 1, '/a')).toBe(false);
+    expect(folderMoved(null, null, null, null)).toBe(false);
   });
 
   test('파일 창이 따라갈 대화: 돌고 있는 대화, 없으면 대화 창이 마지막으로 연 대화', () => {

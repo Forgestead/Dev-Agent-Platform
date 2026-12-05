@@ -32,7 +32,9 @@ export function WorkspacePop({ hash }: { readonly hash: string }) {
   const [follow, setFollow] = useState<Follow>({ live: false, changed: NO_CHANGES });
   const followRef = useRef(follow);
   const polling = useRef(false);
-  const panel = useFilePanel(ws, true, follow.live);
+  /** 작업 공간의 폴더(조회로 안다 — 등록 창에서 바꾸면 패널이 처음부터 읽는다) */
+  const [root, setRoot] = useState<string | null>(null);
+  const panel = useFilePanel(ws, true, follow.live, root);
   const panelRef = useRef(panel);
   panelRef.current = panel;
 
@@ -58,6 +60,9 @@ export function WorkspacePop({ hash }: { readonly hash: string }) {
     try {
       const o = await api.workspaces();
       const row = o.enabled ? o.workspaces.find((x) => x.id === ws) : undefined;
+      if (row !== undefined) {
+        setRoot(row.path);
+      }
       const t = followThread(row?.runningThread ?? null, readText(KEYS.wsThreadPrefix + ws));
       const d = t === null ? null : await api.workspace.thread(t, NO_EVENTS);
       if (d === null || d.workspaceId !== ws) {

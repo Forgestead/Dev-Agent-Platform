@@ -139,7 +139,7 @@ export function Workspace({ hash }: ScreenProps) {
   const cur: WorkspaceRow | null = list.find((w) => w.id === sel) ?? null;
   const live = isLiveTurn(conv.turns.at(-1));
   const changed = useMemo(() => changedMap(conv.turns), [conv.turns]);
-  const panel = useFilePanel(sel, filesOpen, live);
+  const panel = useFilePanel(sel, filesOpen, live, cur?.path ?? null);
   const panelRef = useRef(panel);
   panelRef.current = panel;
   const asleep = useAsleep();

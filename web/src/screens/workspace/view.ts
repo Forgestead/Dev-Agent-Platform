@@ -432,6 +432,13 @@ export function readPopOpen(raw: unknown): PopOpen | null {
 }
 
 /**
+ * 파일 패널이 보던 작업 공간의 폴더가 바뀌었나(같은 작업 공간인데 두 폴더를 다 알고, 다르다). 처음 알게 된 것·잠깐 모르는 것은 바뀐 것이 아니다.
+ */
+export function folderMoved(shownWs: number | null | undefined, shownRoot: string | null, ws: number | null, root: string | null): boolean {
+  return ws !== null && shownWs === ws && shownRoot !== null && root !== null && shownRoot !== root;
+}
+
+/**
  * 파일 창이 따라갈 대화: 작업 공간에서 돌고 있는 대화, 없으면 대화 창이 마지막으로 연 대화(`ws.thread.<id>` — 두 창이 함께 본다).
  * 이 대화의 마지막 차례가 작업 중인 동안 파일 창은 펼친 폴더를 다시 읽고, 끝나면 트리와 연 파일을 새로 읽고, 바뀐 파일 표시를 단다.
  */

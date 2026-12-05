@@ -386,6 +386,40 @@ test('TC-044 작업 공간: 파일 보기를 별도 창으로 떼고 창 사이�
   expect(errors).toEqual([]);
 });
 
+test('TC-044 작업 공간: 등록 창에서 폴더를 바꾸면 파일 패널이 새 폴더를 처음부터 읽는다', { tag: ['@core'] }, async ({ page, request }) => {
+  const errors = collectErrors(page);
+  const dirA = mkdtempSync(join(tmpdir(), 'qa-ws-a-'));
+  const dirB = mkdtempSync(join(tmpdir(), 'qa-ws-b-'));
+  writeFileSync(join(dirA, 'only-in-a.md'), '# A\n');
+  writeFileSync(join(dirB, 'only-in-b.md'), '# B\n');
+  const r = await request.post('/api/workspaces', { form: { path: dirA, name: 'qa-move', mode: 'ask' } });
+  const id: number = (await r.json()).id;
+  try {
+    await page.setViewportSize({ width: 1600, height: 900 });
+    const ui = await openScreen(page, `/workspace#w=${id}`);
+    const root = ui.locator('.scr-workspace');
+    await expect(root.locator('.whead .wname')).toHaveText('qa-move');
+    const tree = root.locator('.ftree');
+    await tree.locator('[data-file="only-in-a.md"]').click();
+    await expect(root.locator('.fbar .fp')).toHaveText('only-in-a.md');
+    // Change the folder in the settings dialog
+    await root.locator('.wsp.sel .wgear').click();
+    await root.locator('#wsDlgPath').fill(dirB);
+    await root.locator('#wsDlg .btn.primary', { hasText: '저장' }).click();
+    await expect(root.locator('#wsDlg')).not.toBeVisible();
+    // The panel starts over in the new folder: the old file is closed, the tree lists the new folder
+    await expect(tree.locator('[data-file="only-in-b.md"]')).toBeVisible();
+    await expect(tree.locator('[data-file="only-in-a.md"]')).toHaveCount(0);
+    await expect(root.locator('.fbar .fp')).not.toHaveText('only-in-a.md');
+    expect(await page.evaluate((k) => localStorage.getItem(k), `ws.file.${id}`)).toBeNull();
+    expect(errors).toEqual([]);
+  } finally {
+    await request.post(`/api/workspaces/${id}/delete`);
+    rmSync(dirA, { recursive: true, force: true });
+    rmSync(dirB, { recursive: true, force: true });
+  }
+});
+
 test('TC-044 작업 공간: 별도 파일 창이 작업 중인 대화를 따라간다(바뀐 파일 표시·끝나면 새로 읽기)', { tag: ['@core'] }, async ({ page }) => {
   // The pop-out polls by itself (no chat window here): the overview says conversation 9001 is running,
   // its turns carry the changed files. Routes are set on the context so the pop-out page gets them too.
