@@ -1,4 +1,4 @@
-/* dev-agent 공통 디자인 시스템 — 화면 앱(web/ — 빌드에 그대로 묶는다)과 옛 화면(workspace.html)이 함께 사용 */
+/* dev-agent 공통 디자인 시스템 — 화면 앱(web/)의 모든 화면이 함께 쓴다(화면 공통은 screens.css, 화면 전용은 그 화면 폴더의 CSS) */
 :root {
   --font: "Pretendard Variable", Pretendard, Inter, -apple-system, "Segoe UI", Roboto, "Malgun Gothic", sans-serif;
   --mono: "JetBrains Mono", "Cascadia Code", "D2Coding", ui-monospace, Consolas, monospace;
@@ -291,12 +291,7 @@ dialog[open]::backdrop { animation: dim .13s ease-out; }
 .slist, .tlist { scrollbar-gutter: stable; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }
 
-/* ---------- 탭 전환(셸, ui.js): 다른 탭은 화면 전체를 덮는 iframe. 숨길 때도 배치는 유지한다(visibility) — display:none 이면 로그 따라가기 등 크기 계산이 깨진다 ---------- */
-.tabframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; z-index: 900; background: var(--bg); visibility: hidden; }
-.tabframe[data-on="1"] { visibility: visible; }
-html.covered { overflow: hidden; }
-
-/* ---------- 플랫폼 관리 채팅 창(ui.js mt*): 상단 렌치 버튼 → dialog.maint ---------- */
+/* ---------- 플랫폼 관리 채팅 창(ui/Maintain.tsx): 상단 렌치 버튼 → dialog.maint ---------- */
 .icon-btn[hidden] { display: none; }
 #maintBtn { position: relative; }
 #maintBtn.run { color: var(--run); border-color: color-mix(in srgb, var(--run) 40%, transparent); }

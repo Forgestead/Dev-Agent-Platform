@@ -1,4 +1,4 @@
-import '../../server/static/ui.css';
+import './styles/ui.css';
 import './styles/screens.css';
 
 import { screenOf } from '@api/screens.ts';
