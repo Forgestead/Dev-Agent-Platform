@@ -1,0 +1,45 @@
+# 새 백엔드(server/)를 세 OS 에서 확인한다: 타입 검사, 단위 테스트, 실행 파일 빌드와 기동.
+name: server
+
+on:
+  pull_request:
+    paths:
+      - 'server/**'
+      - '.github/workflows/server.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - '.github/workflows/server.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: server
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      # Bun 버전은 server/.bun-version 한 곳에서 정한다(타입 패키지 @types/bun 도 같은 번호로 맞춘다)
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: server/.bun-version
+      - name: 의존성 설치
+        run: bun install --frozen-lockfile
+      - name: 타입 검사
+        run: bun run typecheck
+      - name: 단위 테스트
+        run: bun test
+      - name: 실행 파일 빌드
+        run: bun run build
+      - name: 실행 파일 기동 확인
+        run: ./dist/dev-agent --check
