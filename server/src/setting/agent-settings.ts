@@ -21,7 +21,15 @@ export interface AgentSettings {
   subagents(): boolean;
   /** 팀 에이전트 허용(기본 켜짐). */
   teams(): boolean;
+  /** 단계별 모델·노력 저장(다음 실행부터). 값은 부르는 쪽이 검증한다. */
+  setModels(m: AgentModels): void;
+  setSubagents(on: boolean): void;
+  setTeams(on: boolean): void;
 }
+
+/** 고를 수 있는 모델·노력(화면·구성 묶음이 검증에 쓴다). */
+export const AGENT_MODELS: readonly string[] = ['fable', 'opus', 'sonnet', 'haiku'];
+export const AGENT_EFFORTS: readonly string[] = ['low', 'medium', 'high'];
 
 export function agentSettings(settings: Settings, config: AgentConfig): AgentSettings {
   const text = (key: string, fallback: string) => {
@@ -46,5 +54,15 @@ export function agentSettings(settings: Settings, config: AgentConfig): AgentSet
     },
     subagents: () => on('agent_subagents'),
     teams: () => on('agent_teams'),
+    setModels: (m) => {
+      settings.set('agent_design_model', m.designModel.trim());
+      settings.set('agent_design_effort', m.designEffort.trim());
+      settings.set('agent_dev_model', m.devModel.trim());
+      settings.set('agent_dev_effort', m.devEffort.trim());
+      settings.set('agent_verify_model', m.verifyModel.trim());
+      settings.set('agent_verify_effort', m.verifyEffort.trim());
+    },
+    setSubagents: (v) => settings.set('agent_subagents', String(v)),
+    setTeams: (v) => settings.set('agent_teams', String(v)),
   };
 }

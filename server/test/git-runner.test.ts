@@ -246,7 +246,8 @@ describe('실제 git 으로', () => {
     expect(existsSync(dirs[1]!)).toBe(false);
     expect(await git.hasChanges(dirs[0]!)).toBe(false);
     expect(await git.referenceChanges(dirs[2]!)).toBe('');
-  });
+    // git 을 열 번 남짓 차례로 돌려 기본 상한(5초)에 닿는다(macOS 실측 5.06초)
+  }, 30_000);
 
   test('저장소의 훅이 커밋·푸시에서 실행되지 않는다', async () => {
     const bare = origin();

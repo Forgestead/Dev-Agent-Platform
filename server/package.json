@@ -13,6 +13,7 @@
     "engine:smoke": "bun --no-env-file scripts/engine-smoke.ts",
     "issue:smoke": "bun --no-env-file scripts/issue-smoke.ts",
     "research:smoke": "bun --no-env-file scripts/research-smoke.ts",
+    "maintain:smoke": "bun --no-env-file scripts/maintain-smoke.ts",
     "workspace:smoke": "bun --no-env-file scripts/workspace-smoke.ts"
   },
   "dependencies": {

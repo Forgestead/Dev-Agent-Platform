@@ -25,6 +25,8 @@ const MAINTAIN_DENIED_APIS: readonly string[] = [
   'api/issues-repos',
   'api/issues-start',
   'api/issues-list',
+  // 구성 묶음 가져오기: 한 번에 MCP 서버 등록·서브/팀 에이전트·모델·대상 프로젝트를 바꾼다(위의 것들을 한꺼번에)
+  'api/bundle',
   // 작업 공간 전체: Origin 을 붙여 화면인 척할 수 있고, 등록 수정으로 확인 후 → 바로 실행·MCP 추가도 된다
   'api/workspaces',
 ];

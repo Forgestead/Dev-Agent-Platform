@@ -4,9 +4,14 @@ import { resolve } from 'node:path';
 import { ClaudeSdkAgent } from '../agent/claude/sdk-agent.ts';
 import type { AppConfig } from '../config/config.ts';
 import type { AppDatabase } from '../db/database.ts';
+import { bundleRoutes } from '../http/bundle-routes.ts';
+import { agentSettingsRoutes } from '../http/agent-settings-routes.ts';
 import { issueRoutes } from '../http/issue-routes.ts';
+import { maintainRoutes } from '../http/maintain-routes.ts';
+import { mcpRoutes } from '../http/mcp-routes.ts';
 import { researchRoutes } from '../http/research-routes.ts';
 import { routineRoutes } from '../http/routine-routes.ts';
+import { skillRoutes } from '../http/skill-routes.ts';
 import { workspaceRoutes } from '../http/workspace-routes.ts';
 import { IssueAgentService } from '../issue/agent-service.ts';
 import { IssueEventBus } from '../issue/event-bus.ts';
@@ -19,6 +24,10 @@ import { IssueReferences } from '../issue/references.ts';
 import { IssueScheduler } from '../issue/scheduler.ts';
 import { IssueSessionStore } from '../issue/session-store.ts';
 import { VerifyService } from '../issue/verify.ts';
+import { MaintainService } from '../maintain/service.ts';
+import { MaintainStore } from '../maintain/store.ts';
+import { McpService } from '../mcp/mcp-service.ts';
+import { McpServerStore } from '../mcp/mcp-store.ts';
 import { Notifications } from '../notify/notifications.ts';
 import { AlertService } from '../ops/alerts.ts';
 import { ResearchAttachments } from '../research/attachments.ts';
@@ -29,6 +38,9 @@ import { RoutineService } from '../routine/routine-service.ts';
 import { RoutineStore } from '../routine/routine-store.ts';
 import { agentSettings } from '../setting/agent-settings.ts';
 import { Settings } from '../setting/settings.ts';
+import { SkillService } from '../skill/skill-service.ts';
+import { SkillStore } from '../skill/skill-store.ts';
+import { appliesTo } from '../skill/skill.ts';
 import type { StatusSources } from '../system/status.ts';
 import { UsageLog } from '../usage/usage-log.ts';
 import { WorkspaceApprovals } from '../workspace/approvals.ts';
@@ -58,7 +70,18 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
   const notifications = new Notifications(db);
   const alerts = new AlertService(notifications);
   const agentConfig = agentSettings(settings, config.agent);
-  const agent = new ClaudeSdkAgent({ config: config.agent, settings: agentConfig, usage, port: config.port });
+  // 플랫폼 스킬: 엔진이 실행마다 단계에 맞는 안내를 시스템 프롬프트에 붙인다. 긴 본문은 작업 디렉터리 아래 skills/ 의 파일로
+  const skills = new SkillService(new SkillStore(db), settings, resolve(config.home, config.issue.workDir, 'skills'));
+  // 사용자 정의 MCP 서버: 엔진이 실행마다 고른 서버(작업 공간) 또는 사용 중인 서버 전부(그 밖)를 싣는다
+  const mcp = new McpService(new McpServerStore(db), config.mcp);
+  const agent = new ClaudeSdkAgent({
+    config: config.agent,
+    settings: agentConfig,
+    usage,
+    port: config.port,
+    skillNote: (stage, extra) => skills.promptNote(stage, extra),
+    mcpFor: (picked) => mcp.forSession(picked),
+  });
 
   // ── 이슈 에이전트
   const github = new GitHubClient(config.github);
@@ -110,7 +133,7 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
   const researchScheduler = new ResearchScheduler(research, routines);
 
   // ── 작업 공간: 사용자가 등록한 폴더에서 바로 일한다(저장소·GitHub 불필요). 이벤트 버스만 함께 쓴다.
-  // MCP·스킬 선택지(catalog)와 메신저(channel)는 그 기능을 옮길 때 끼운다 — 그때까지 저장한 선택은 그대로 둔다.
+  // 메신저(channel)는 그 기능을 옮길 때 끼운다(지금은 알림함에만 남는다).
   const workspaces = new WorkspaceService({
     config: config.workspace,
     port: config.port,
@@ -123,21 +146,53 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     checkpoints: new WorkspaceCheckpoints(resolve(config.home, config.issue.workDir, 'workspace-ckpt')),
     models: () => agentConfig.models(),
     usage,
+    // 작업 공간마다 고르는 MCP 서버·플랫폼 스킬. auto = 적용 단계가 「작업 공간」이라 모든 작업 공간에 실리는 스킬
+    catalog: {
+      mcpServers: () => mcp.choices(),
+      mcpNames: () => mcp.serverNames(),
+      skills: () => skills.list().map((s) => ({ name: s.name, description: s.description, auto: appliesTo(s, 'workspace') })),
+    },
+  });
+
+  // ── 플랫폼 관리: 이 플랫폼의 소스 저장소에서 도는 세션(실행 파일만 받은 설치에서는 꺼진다)
+  const maintain = new MaintainService({
+    config: config.maintain,
+    home: config.home,
+    port: config.port,
+    store: new MaintainStore(db),
+    agent,
+    events,
+    notifications,
+    models: () => agentConfig.models(),
+    usage,
   });
 
   return {
-    routes: [issueRoutes({ service: issues, events, usage }), researchRoutes(research), routineRoutes(routines), workspaceRoutes(workspaces)],
+    routes: [
+      issueRoutes({ service: issues, events, usage }),
+      researchRoutes(research),
+      routineRoutes(routines),
+      workspaceRoutes(workspaces),
+      skillRoutes(skills),
+      mcpRoutes(mcp),
+      maintainRoutes(maintain),
+      agentSettingsRoutes(agentConfig),
+      // 구성 묶음: 계정·토큰은 넣지 않는다. MCP 서버는 저장 검증을 그대로 타 비밀 헤더가 든 묶음은 거부된다
+      bundleRoutes({ skills, mcp, routines, agent: agentConfig, projects }),
+    ],
     status: {
-      // 작업 중인 세션 수. 0 이 아니면 재시작을 막는다(플랫폼 관리는 옮길 때 더한다). 작업 공간은 줄 선 요청도 센다
-      busy: () => issues.busySessionIds().length + (research.busy() ? 1 : 0) + workspaces.busy(),
+      // 작업 중인 세션 수. 0 이 아니면 재시작을 막는다. 작업 공간은 줄 선 요청도 센다
+      busy: () => issues.busySessionIds().length + (research.busy() ? 1 : 0) + workspaces.busy() + (maintain.busy() ? 1 : 0),
       // 첫 실행 길잡이(메신저 연결은 메신저를 옮길 때 더한다)
       setup: () => (config.issue.enabled ? [] : ['GitHub 연결(이슈 에이전트·질의)']),
       db: () => 'embedded',
     },
     async start() {
+      skills.start();
       await issues.start();
       research.start();
       workspaces.start();
+      maintain.start();
       issueScheduler.start();
       researchScheduler.start();
     },

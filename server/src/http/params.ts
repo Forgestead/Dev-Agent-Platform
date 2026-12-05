@@ -85,6 +85,15 @@ export class Params {
     return value;
   }
 
+  /** 반드시 있어야 하는 참·거짓. 없거나 빈 값이면 오류(Java `@RequestParam boolean` 과 같다 — 빈 값을 거짓으로 읽지 않는다). */
+  requiredBool(name: string): boolean {
+    const value = this.#values.get(name);
+    if (value === null || value.trim() === '') {
+      throw new ParamError(`필수 값이 없습니다: ${name}`);
+    }
+    return this.bool(name, false);
+  }
+
   bool(name: string, fallback: boolean): boolean {
     const value = this.#values.get(name);
     if (value === null || value.trim() === '') {
