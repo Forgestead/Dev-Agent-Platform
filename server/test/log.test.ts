@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, type Mock, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 import { LOG_DIR, LOG_FILE, fileLogPath, log, startFileLog, stopFileLog } from '../src/log.ts';
 
@@ -26,6 +26,14 @@ function printed(): string[] {
 }
 
 const warnings = () => printed().filter((l) => l.includes('파일 로그를 끕니다'));
+const rotateWarnings = () => printed().filter((l) => l.includes('돌려 쓰지 못했습니다'));
+
+/** 파일에 남은 INFO 줄의 글만(경고 줄은 뺀다). */
+function infos(path: string): string[] {
+  return read(path)
+    .filter((l) => l.includes(' INFO '))
+    .map((l) => l.slice(l.indexOf(' INFO ') + 6));
+}
 
 beforeEach(() => {
   out = spyOn(console, 'log').mockImplementation(() => {});
@@ -172,18 +180,126 @@ describe('파일 로그(log.ts)', () => {
     expect(printed().filter((l) => / INFO (둘째|셋째) 줄$/.test(l))).toHaveLength(2);
   });
 
-  test('돌려 쓰다 실패하면 경고 한 번을 내고 파일 로그를 끈다', () => {
+  test('돌려 쓰다 실패하면 끄지 않고 지금 파일에 이어 쓰며 60초 뒤에 다시 해 본다(경고는 한 번)', () => {
     const home = newHome();
-    const path = startFileLog(home, { maxBytes: LINE_BYTES, keep: 1 })!;
+    let t = 1_000;
+    const path = startFileLog(home, { maxBytes: LINE_BYTES, keep: 1, now: () => t })!;
     log.info(msg(1));
-    // 지워야 할 가장 오래된 자리(.1)를 빈 폴더가 아닌 폴더로 막는다
+    // 지워야 할 가장 오래된 자리(.1)를 비지 않은 폴더로 막는다 — Windows 에서 다른 프로그램이 파일을 쥐고 있을 때와 같다
     mkdirSync(`${path}.1`);
     writeFileSync(join(`${path}.1`, 'x'), 'x');
     log.info(msg(2));
+    t += 30_000;
     log.info(msg(3));
-    expect(fileLogPath()).toBeNull();
-    expect(warnings()).toHaveLength(1);
+    expect(fileLogPath()).toBe(path);
+    expect(warnings()).toEqual([]);
+    expect(rotateWarnings()).toHaveLength(1);
+    expect(infos(path)).toEqual([msg(1), msg(2), msg(3)]);
+
+    // 막힌 것이 풀려도 60초가 차기 전에는 다시 해 보지 않는다
+    rmSync(`${path}.1`, { recursive: true });
+    t += 29_999;
+    log.info(msg(4));
+    expect(existsSync(`${path}.1`)).toBe(false);
+
+    // 60초가 차면 다시 해 보고 성공한다 — 그동안 이어 쓴 줄은 모두 .1 로 간다
+    t += 1;
+    log.info(msg(5));
+    expect(infos(`${path}.1`)).toEqual([msg(1), msg(2), msg(3), msg(4)]);
     expect(read(path)).toHaveLength(1);
+    expect(infos(path)).toEqual([msg(5)]);
+    expect(rotateWarnings()).toHaveLength(1);
+  });
+
+  test('앞 단계가 된 뒤 지금 파일을 옮기다 실패해도 지금 파일은 그대로 이어 쓰고, 다시 할 때 옛 파일을 더 밀거나 지우지 않는다', () => {
+    const home = newHome();
+    const path = join(home, LOG_DIR, LOG_FILE);
+    let t = 0;
+    let locked = true;
+    const renames: string[] = [];
+    const rename = (from: string, to: string) => {
+      renames.push(`${basename(from)} > ${basename(to)}`);
+      if (locked && from === path) {
+        throw new Error('EBUSY: resource busy or locked');
+      }
+      renameSync(from, to);
+    };
+    mkdirSync(join(home, LOG_DIR));
+    writeFileSync(`${path}.1`, 'old 1\n');
+    writeFileSync(`${path}.2`, 'old 2\n');
+    startFileLog(home, { maxBytes: 2 * LINE_BYTES, keep: 3, now: () => t, rename });
+    log.info(msg(1));
+    log.info(msg(2));
+    // .2 → .3, .1 → .2 는 되고 지금 파일 → .1 이 실패한다
+    log.info(msg(3));
+    expect(renames).toEqual(['dev-agent.log.2 > dev-agent.log.3', 'dev-agent.log.1 > dev-agent.log.2', 'dev-agent.log > dev-agent.log.1']);
+    expect(infos(path)).toEqual([msg(1), msg(2), msg(3)]);
+    expect(existsSync(`${path}.1`)).toBe(false);
+    expect(read(`${path}.2`)).toEqual(['old 1']);
+    expect(read(`${path}.3`)).toEqual(['old 2']);
+    expect(rotateWarnings()).toHaveLength(1);
+
+    // 60초 뒤 다시 해 볼 때는 빈자리(.1)까지만 — 지금 파일만 옮겨 본다. 또 실패해도 경고를 다시 내지 않는다
+    t += 60_000;
+    renames.length = 0;
+    log.info(msg(4));
+    expect(renames).toEqual(['dev-agent.log > dev-agent.log.1']);
+    expect(read(`${path}.2`)).toEqual(['old 1']);
+    expect(read(`${path}.3`)).toEqual(['old 2']);
+    expect(rotateWarnings()).toHaveLength(1);
+
+    // 풀리면 지금 파일이 .1 이 되고 옛 파일은 그대로다
+    locked = false;
+    t += 60_000;
+    log.info(msg(5));
+    expect(infos(`${path}.1`)).toEqual([msg(1), msg(2), msg(3), msg(4)]);
+    expect(infos(path)).toEqual([msg(5)]);
+    expect(read(`${path}.2`)).toEqual(['old 1']);
+    expect(read(`${path}.3`)).toEqual(['old 2']);
+    expect(existsSync(`${path}.4`)).toBe(false);
+    expect(warnings()).toEqual([]);
+  });
+
+  test('돌려 쓰기가 한 번 성공하면 다음 실패에 다시 경고한다', () => {
+    const home = newHome();
+    let t = 0;
+    let locked = true;
+    const rename = (from: string, to: string) => {
+      if (locked) {
+        throw new Error('EBUSY: resource busy or locked');
+      }
+      renameSync(from, to);
+    };
+    const path = startFileLog(home, { maxBytes: LINE_BYTES, keep: 2, now: () => t, rename })!;
+    log.info(msg(1));
+    log.info(msg(2));
+    expect(rotateWarnings()).toHaveLength(1);
+    locked = false;
+    t += 60_000;
+    log.info(msg(3));
+    expect(infos(`${path}.1`)).toEqual([msg(1), msg(2)]);
+    locked = true;
+    log.info(msg(4));
+    expect(rotateWarnings()).toHaveLength(2);
+    expect(infos(path)).toEqual([msg(3), msg(4)]);
+    expect(infos(`${path}.1`)).toEqual([msg(1), msg(2)]);
+  });
+
+  test('기동 때 돌려 쓰다 실패해도 파일 로그를 켜고 이어 쓴다', () => {
+    const home = newHome();
+    const dir = join(home, LOG_DIR);
+    mkdirSync(dir);
+    const path = join(dir, LOG_FILE);
+    writeFileSync(path, `${'x'.repeat(100)}\n`);
+    const rename = () => {
+      throw new Error('EBUSY: resource busy or locked');
+    };
+    expect(startFileLog(home, { maxBytes: 100, rename })).toBe(path);
+    log.info('이어 쓴 줄');
+    expect(rotateWarnings()).toHaveLength(1);
+    expect(read(path)[0]).toBe('x'.repeat(100));
+    expect(infos(path)).toEqual(['이어 쓴 줄']);
+    expect(existsSync(`${path}.1`)).toBe(false);
   });
 
   test('끄면(stopFileLog) 더 쓰지 않는다 — 임시 홈을 지운 뒤의 줄이 폴더를 되살리거나 경고를 내지 않는다', () => {
