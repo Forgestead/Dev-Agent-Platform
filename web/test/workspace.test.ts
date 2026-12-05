@@ -12,7 +12,9 @@ import {
   diffRows,
   emptyConv,
   fileModes,
+  folderMoved,
   finderList,
+  followThread,
   hashOf,
   initialMode,
   insertPath,
@@ -28,6 +30,7 @@ import {
   readDraft,
   readPopOpen,
   readQuote,
+  revertWhat,
   splitPct,
 } from '../src/screens/workspace/view.ts';
 
@@ -180,7 +183,18 @@ describe('작업 공간 문서 미리보기(mdDoc) — 스크립트를 끼워 �
     doc(`${'*a '.repeat(50_000)}`);
     doc(`${'`'.repeat(100_001)}`);
     doc(`x ${'https://a.b/'.repeat(20_000)}`);
+    doc(`http://x${'.'.repeat(80_000)}b`); // 맨 주소 끝의 문장 부호 떼기(리뷰: 8만 자에 6.7초)
+    doc(`# a${' '.repeat(80_000)}b`); // 제목 끝의 공백·# 떼기(리뷰: 4만 자에 2.2초)
     expect(performance.now() - t0).toBeLessThan(2000);
+  });
+
+  test('제목 끝의 닫는 #·공백과 맨 주소 끝의 문장 부호는 뺀다, 0 부터 세는 목록', () => {
+    expect(doc('## 제목 ##  ')).toBe('<h2>제목</h2>');
+    expect(doc('# C#')).toBe('<h1>C#</h1>'); // 닫는 # 는 앞이 공백일 때만
+    expect(doc('# ###')).toBe('<h1></h1>');
+    expect(doc('보기 https://a.com/x. 끝')).toBe('<p>보기 <a href="https://a.com/x" target="_blank" rel="noopener noreferrer">https://a.com/x</a>. 끝</p>');
+    expect(doc('https://a.com/x?!.;')).toBe('<p><a href="https://a.com/x" target="_blank" rel="noopener noreferrer">https://a.com/x</a>?!.;</p>');
+    expect(doc('0. init\n1. run')).toBe('<ol start="0"><li>init</li><li>run</li></ol>');
   });
 
   test('끝없이 깊은 인용도 스택을 넘기지 않는다', () => {
@@ -300,6 +314,10 @@ describe('바뀐 파일', () => {
       more: true,
     });
     expect(changedFiles(null)).toEqual({ files: [], more: false });
+    // 되돌리기 확인 창: 잘린 목록의 안내 줄은 파일로 세지 않는다
+    expect(revertWhat('A a.md\nM b/c.ts')).toBe('파일 2개를');
+    expect(revertWhat('M a\nM b\n… 그 밖에 더 있음')).toBe('2개가 넘는 파일을');
+    expect(revertWhat(null)).toBe('파일 0개를');
   });
 
   test('가장 최근에 바꾼 차례(되돌린 것은 건너뜀)의 변경과 그 폴더', () => {
@@ -416,6 +434,25 @@ describe('넘겨받은 글 · 창 사이 신호', () => {
     expect(readPopOpen({ ws: '1', path: 'a.md' })).toBeNull();
     expect(readQuote({ ws: 2, text: 'q', inline: true })).toEqual({ ws: 2, text: 'q', inline: true });
     expect(readQuote({ ws: 2, text: '' })).toBeNull();
+  });
+
+  test('파일 패널: 같은 작업 공간의 폴더가 바뀌었을 때만 처음부터', () => {
+    expect(folderMoved(1, '/a', 1, '/b')).toBe(true);
+    expect(folderMoved(1, '/a', 1, '/a')).toBe(false);
+    expect(folderMoved(1, '/a', 2, '/b')).toBe(false); // 작업 공간이 바뀐 것(따로 처음부터)
+    expect(folderMoved(1, null, 1, '/b')).toBe(false); // 처음 알게 됨
+    expect(folderMoved(1, '/a', 1, null)).toBe(false); // 잠깐 모름
+    expect(folderMoved(undefined, null, 1, '/a')).toBe(false);
+    expect(folderMoved(null, null, null, null)).toBe(false);
+  });
+
+  test('파일 창이 따라갈 대화: 돌고 있는 대화, 없으면 대화 창이 마지막으로 연 대화', () => {
+    expect(followThread(7, '3')).toBe(7);
+    expect(followThread(null, '3')).toBe(3);
+    expect(followThread(null, null)).toBeNull();
+    expect(followThread(null, '')).toBeNull();
+    expect(followThread(null, 'x')).toBeNull();
+    expect(followThread(null, '-2')).toBeNull();
   });
 });
 

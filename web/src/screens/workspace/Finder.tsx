@@ -11,6 +11,11 @@ import { type ChangeKind, finderList, recentList, splitPath } from './view.ts';
 const CACHE_MS = 30_000;
 const cache = new Map<number, { readonly files: readonly string[]; readonly more: boolean; readonly at: number }>();
 
+/** 기억해 둔 파일 목록을 버린다(작업 공간의 폴더가 바뀌었을 때). */
+export function forgetNames(ws: number): void {
+  cache.delete(ws);
+}
+
 export function Finder({
   ws,
   mention,

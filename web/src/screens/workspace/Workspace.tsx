@@ -37,6 +37,7 @@ import {
   pickWorkspace,
   readDraft,
   readQuote,
+  revertWhat,
   splitPct,
   threadDot,
   type ViewMode,
@@ -110,6 +111,15 @@ export function Workspace({ hash }: ScreenProps) {
   const toldMissing = useRef<number | null>(null);
   const hashRef = useRef(hash);
   hashRef.current = hash;
+  /** 이 화면이 마지막으로 주소에 쓴 #(아래 「처음 읽는 동안 바뀐 주소」에서 자기가 쓴 것을 빼려고) */
+  const ownHash = useRef<string | null>(null);
+  /** 처음 읽는 동안 밖에서 바뀐 주소(알림 링크 등) — 처음 읽기가 끝나면 그것으로 옮긴다 */
+  const pendingHash = useRef<string | null>(null);
+  const mountHash = useRef(hash);
+  const setOwnHash = (h: string) => {
+    ownHash.current = h;
+    shell.setHash(SCREEN, h);
+  };
 
   // ── 배치
   const [sideOff, setSideOff] = useState(() => {
@@ -138,7 +148,7 @@ export function Workspace({ hash }: ScreenProps) {
   const cur: WorkspaceRow | null = list.find((w) => w.id === sel) ?? null;
   const live = isLiveTurn(conv.turns.at(-1));
   const changed = useMemo(() => changedMap(conv.turns), [conv.turns]);
-  const panel = useFilePanel(sel, filesOpen, live);
+  const panel = useFilePanel(sel, filesOpen, live, cur?.path ?? null);
   const panelRef = useRef(panel);
   panelRef.current = panel;
   const asleep = useAsleep();
@@ -262,7 +272,7 @@ export function Workspace({ hash }: ScreenProps) {
     if (ws !== null) {
       writeText(KEYS.wsThreadPrefix + ws, id === null ? null : String(id));
     }
-    shell.setHash(SCREEN, hashOf(ws, id));
+    setOwnHash(hashOf(ws, id));
     if (id !== null) {
       void loadThread(false).then(scrollBottom);
     }
@@ -320,7 +330,8 @@ export function Workspace({ hash }: ScreenProps) {
       putSel(null);
       setThreadsState([]);
       putConv(emptyConv(null));
-      shell.setHash(SCREEN, '');
+      setOwnHash('');
+      hashRef.current = ''; // 아래에서 옛 주소(#w=그 작업 공간)를 보고 「찾을 수 없습니다」를 띄우지 않게(다음 그리기 전이다)
     }
     if (selRef.current === null && all.length > 0) {
       const h = parseHash(hashRef.current);
@@ -376,6 +387,11 @@ export function Workspace({ hash }: ScreenProps) {
     void (async () => {
       await ready.current?.promise;
       firstLoaded.current = true;
+      const p = pendingHash.current;
+      pendingHash.current = null;
+      if (p !== null) {
+        followHash(p);
+      }
       takeDraft();
     })();
     void loadProjects();
@@ -395,16 +411,16 @@ export function Workspace({ hash }: ScreenProps) {
     }
   }, 15_000);
   useEvery(() => {
-    if (isLiveTurn(convRef.current.turns.at(-1))) {
+    const c = convRef.current;
+    if (isLiveTurn(c.turns.at(-1))) {
       void loadThread(true);
+    } else if (c.thread !== null && !c.loaded && fullPending.current === null) {
+      void loadThread(false); // 처음 읽기가 실패했다(연결 오류) — 「불러오는 중…」에 머물지 않게 다시
     }
   }, 2000);
 
   // 주소의 #w=…&t=… 가 바뀌면(알림 링크·뒤로 가기) 그것으로. 목록에 없으면 목록을 새로 받아 한 번 더 보고, 그래도 없으면 알린다
-  useEffect(() => {
-    if (!firstLoaded.current) {
-      return;
-    }
+  const followHash = (hash: string) => {
     const h = parseHash(hash);
     if (h.w === null || (h.w === selRef.current && h.t === convRef.current.thread)) {
       return;
@@ -424,34 +440,43 @@ export function Workspace({ hash }: ScreenProps) {
         toast(`작업 공간 #${w} 을(를) 찾을 수 없습니다.`, 'err');
       }
     })();
+  };
+  useEffect(() => {
+    if (firstLoaded.current) {
+      followHash(hash);
+    } else if (hash !== mountHash.current && hash !== ownHash.current) {
+      pendingHash.current = hash; // 처음 읽기가 끝나면 이것으로(처음 읽기가 고른 것이 주소를 덮어써도)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 주소가 바뀔 때만
   }, [hash]);
 
-  // 다른 브라우저 탭이 넘겨준 글 · 떼어 낸 파일 창에서 긁은 인용
-  useEffect(() => {
-    const onStorage = (e: StorageEvent) => {
-      if (e.newValue === null) {
+  // 다른 브라우저 탭이 넘겨준 글 · 떼어 낸 파일 창에서 긁은 인용. 듣는 것은 처음 한 번 걸고, 부르는 함수는 지금 그린 것을 쓴다
+  // (처음 그린 addQuote 는 처음의 배치 — 파일만 크게·좁은 폭 — 를 보아 인용이 숨은 입력칸에 들어갔다)
+  const storageRef = useRef<(e: StorageEvent) => void>(() => {});
+  storageRef.current = (e: StorageEvent) => {
+    if (e.newValue === null) {
+      return;
+    }
+    if (e.key === KEYS.wsDraft && !asleepRef.current && firstLoaded.current) {
+      takeDraft();
+    } else if (e.key === KEYS.wsQuote && !asleepRef.current) {
+      let raw: unknown = null;
+      try {
+        raw = JSON.parse(e.newValue);
+      } catch {
         return;
       }
-      if (e.key === KEYS.wsDraft && !asleepRef.current && firstLoaded.current) {
-        takeDraft();
-      } else if (e.key === KEYS.wsQuote && !asleepRef.current) {
-        let raw: unknown = null;
-        try {
-          raw = JSON.parse(e.newValue);
-        } catch {
-          return;
-        }
-        const q = readQuote(raw);
-        if (q !== null && q.ws === selRef.current) {
-          writeText(KEYS.wsQuote, null);
-          addQuote(q.text, q.inline);
-        }
+      const q = readQuote(raw);
+      if (q !== null && q.ws === selRef.current) {
+        writeText(KEYS.wsQuote, null);
+        addQuote(q.text, q.inline);
       }
-    };
+    }
+  };
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => storageRef.current(e);
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 처음 한 번(함수는 ref 로 지금 값을 본다)
   }, []);
 
   // ── 입력칸 ─────────────────────────────
@@ -544,7 +569,7 @@ export function Workspace({ hash }: ScreenProps) {
         putConv(emptyConv(r.threadId));
       }
       writeText(KEYS.wsThreadPrefix + w.id, String(r.threadId));
-      shell.setHash(SCREEN, hashOf(w.id, r.threadId));
+      setOwnHash(hashOf(w.id, r.threadId));
       await loadThread(false);
       scrollBottom();
       void loadOverview();
@@ -594,10 +619,9 @@ export function Workspace({ hash }: ScreenProps) {
     if (t === undefined) {
       return;
     }
-    const n = (t.changed ?? '').split('\n').filter((l) => l[1] === ' ').length;
     if (
       !confirm(
-        `이 요청이 바꾼 파일 ${n}개를 요청 전 상태로 되돌릴까요?\n\n· 새로 만든 파일은 지우고, 고치거나 지운 파일은 요청 전 내용으로 돌려놓습니다.\n· 이 요청 뒤에 다시 바뀐 파일은 건드리지 않고 건너뜁니다.\n· 셸 명령이 폴더 밖에 한 일(설치·서버 변경 등)은 되돌리지 못합니다.`,
+        `이 요청이 바꾼 ${revertWhat(t.changed)} 요청 전 상태로 되돌릴까요?\n\n· 새로 만든 파일은 지우고, 고치거나 지운 파일은 요청 전 내용으로 돌려놓습니다.\n· 이 요청 뒤에 다시 바뀐 파일은 건드리지 않고 건너뜁니다.\n· 셸 명령이 폴더 밖에 한 일(설치·서버 변경 등)은 되돌리지 못합니다.`,
       )
     ) {
       return;
@@ -621,13 +645,19 @@ export function Workspace({ hash }: ScreenProps) {
     }
     decided.current.add(id);
     putConv({ ...convRef.current, pending: convRef.current.pending.filter((p) => p.id !== id) });
+    let sent = false;
     try {
       const r = await api.workspace.decide(id, act !== 'deny', act === 'always', act === 'deny' && message !== '' ? message : null);
+      sent = r.ok;
       if (!r.ok) {
         toast(r.result, 'warn');
       }
     } catch {
-      toast('확인을 보내지 못했습니다', 'err');
+      toast('확인을 보내지 못했습니다 — 카드가 다시 뜨면 다시 답하세요', 'err');
+    }
+    if (!sent) {
+      // 서버가 아직 기다리고 있으면 다음 조회에 카드가 다시 뜬다(이미 끝난 확인은 서버 목록에 없어 뜨지 않는다)
+      decided.current.delete(id);
     }
     void loadThread(true);
     void loadOverview();
@@ -1175,7 +1205,7 @@ export function Workspace({ hash }: ScreenProps) {
               putSel(null);
               setThreadsState([]);
               putConv(emptyConv(null));
-              shell.setHash(SCREEN, '');
+              setOwnHash('');
             }
             void loadOverview();
           }}

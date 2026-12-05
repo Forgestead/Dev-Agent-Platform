@@ -141,6 +141,12 @@ export function changedFiles(changed: string | null | undefined): { readonly fil
   return { files, more: rows.length > files.length };
 }
 
+/** 되돌리기 확인 창의 대상(`파일 3개를`, 서버가 목록을 잘랐으면 `200개가 넘는 파일을`) */
+export function revertWhat(changed: string | null | undefined): string {
+  const { files, more } = changedFiles(changed);
+  return more ? `${files.length}개가 넘는 파일을` : `파일 ${files.length}개를`;
+}
+
 /** 대화에서 가장 최근에 파일을 바꾼 차례의 변경(경로 → A/M/D) — 트리의 점·파일 찾기의 표시. 되돌린 차례는 건너뛴다. */
 export function changedMap(turns: readonly Pick<WorkspaceTurnView, 'changed' | 'revertedAt'>[]): ReadonlyMap<string, ChangeKind> {
   const m = new Map<string, ChangeKind>();
@@ -423,6 +429,25 @@ export function readPopOpen(raw: unknown): PopOpen | null {
     mode: typeof d.mode === 'string' && MODES.includes(d.mode) ? (d.mode as ViewMode) : null,
     turn: typeof d.turn === 'number' ? d.turn : null,
   };
+}
+
+/**
+ * 파일 패널이 보던 작업 공간의 폴더가 바뀌었나(같은 작업 공간인데 두 폴더를 다 알고, 다르다). 처음 알게 된 것·잠깐 모르는 것은 바뀐 것이 아니다.
+ */
+export function folderMoved(shownWs: number | null | undefined, shownRoot: string | null, ws: number | null, root: string | null): boolean {
+  return ws !== null && shownWs === ws && shownRoot !== null && root !== null && shownRoot !== root;
+}
+
+/**
+ * 파일 창이 따라갈 대화: 작업 공간에서 돌고 있는 대화, 없으면 대화 창이 마지막으로 연 대화(`ws.thread.<id>` — 두 창이 함께 본다).
+ * 이 대화의 마지막 차례가 작업 중인 동안 파일 창은 펼친 폴더를 다시 읽고, 끝나면 트리와 연 파일을 새로 읽고, 바뀐 파일 표시를 단다.
+ */
+export function followThread(running: number | null, saved: string | null): number | null {
+  if (running !== null) {
+    return running;
+  }
+  const n = Number(saved);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
 /** 파일 창 → 대화 창: 긁은 인용·경로(`ws.quote`) */

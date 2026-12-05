@@ -233,7 +233,12 @@ test('TC-044 작업 공간: 대화 카드·확인 후 실행 허용/거부·바�
   await page.route(`**/api/workspaces/${wsId}/threads**`, (route) =>
     route.fulfill({ json: [{ workspaceId: wsId, workspace: 'qa-folder', id: 9001, turns: 3, title: '요청 9001', state: live ? 'RUNNING' : 'DONE', updatedAt: new Date().toISOString() }] }),
   );
+  let refuseNext = true; // the first answer is refused (as a request without Origin would be) — the card must come back
   await page.route('**/api/workspaces/approvals/*', (route) => {
+    if (refuseNext) {
+      refuseNext = false;
+      return route.fulfill({ json: { ok: false, result: '화면에서 보낸 요청이 아닙니다.' } });
+    }
     keep(route.request());
     return route.fulfill({ json: { ok: true, result: '처리했습니다.' } });
   });
@@ -263,6 +268,11 @@ test('TC-044 작업 공간: 대화 카드·확인 후 실행 허용/거부·바�
   await expect(cards).toHaveCount(2);
   await expect(cards.first()).toContainText('rm -rf build');
   await shot(page, testInfo, 'approvals');
+  // A refused answer: the card leaves, then the next poll (2 s while live) brings it back since the session still waits
+  await cards.first().locator('[data-act="allow"]').click();
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toHaveCount(2, { timeout: 6000 });
+  await expect(cards.first()).toContainText('rm -rf build');
   await cards.first().locator('[data-act="allow"]').click();
   await expect(cards).toHaveCount(1);
   await cards.first().locator('input').fill('그 파일은 건드리지 마');
@@ -346,20 +356,180 @@ test('TC-044 작업 공간: 파일 보기를 별도 창으로 떼고 창 사이�
   await expect(pop.locator('.fview pre.cd')).toContainText('line3');
   await expect(root.locator('.wmain')).not.toHaveClass(/files/);
   // Select lines 2–3 in the pop-out and quote them into the chat window's input (ws.quote)
-  await pop.locator('.fview pre.cd').evaluate((cd) => {
-    const t = cd.firstChild!;
-    const r = document.createRange();
-    r.setStart(t, 6);
-    r.setEnd(t, 17);
-    const s = getSelection()!;
-    s.removeAllRanges();
-    s.addRange(r);
-    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-  });
-  await pop.locator('.selask').click();
+  const quoteFromPop = async () => {
+    await pop.locator('.fview pre.cd').evaluate((cd) => {
+      const t = cd.firstChild!;
+      const r = document.createRange();
+      r.setStart(t, 6);
+      r.setEnd(t, 17);
+      const s = getSelection()!;
+      s.removeAllRanges();
+      s.addRange(r);
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    await pop.locator('.selask').click();
+  };
+  await quoteFromPop();
   await expect(root.locator('#wsIn')).toHaveValue('`src/app.ts` 2–3줄 의 이 부분:\n> line2\n> line3\n\n');
+  // The chat window in "files only" (Alt+Shift+P): a quote from the pop-out brings the chat back so the input shows
+  await page.bringToFront();
+  await page.keyboard.press('Alt+Shift+P');
+  await expect(root.locator('.wmain')).toHaveClass(/fmax/);
+  await expect(root.locator('#wsIn')).toBeHidden();
+  await quoteFromPop();
+  await expect(root.locator('.wmain')).not.toHaveClass(/fmax/);
+  await expect(root.locator('#wsIn')).toBeVisible();
+  await expect(root.locator('#wsIn')).toHaveValue(/line3\n\n`src\/app\.ts` 2–3줄 의 이 부분:\n> line2\n> line3\n\n$/);
   await shot(pop, testInfo, 'pop-out');
   await pop.close();
   expect(popErrors).toEqual([]);
   expect(errors).toEqual([]);
+});
+
+test('TC-044 작업 공간: 한 번 실패한 대화·파일 읽기는 다음 주기에 다시 읽는다', { tag: ['@core'] }, async ({ page }) => {
+  const errors = collectErrors(page);
+  let threadFails = 1;
+  let fileFails = 1;
+  await page.route('**/api/workspaces/threads/9001**', (route) => {
+    if (threadFails-- > 0) return route.fulfill({ status: 503, body: 'busy' });
+    return route.fulfill({ json: conversation(false) });
+  });
+  await page.route(`**/api/workspaces/${wsId}/file?path=README.md**`, (route) => {
+    if (fileFails-- > 0) return route.fulfill({ status: 503, body: 'busy' });
+    return route.fallback();
+  });
+  await page.setViewportSize({ width: 1600, height: 900 });
+  const ui = await openScreen(page, `/workspace#w=${wsId}&t=9001`);
+  const root = ui.locator('.scr-workspace');
+  // The finished conversation is not polled, yet the failed first read is retried (2 s tick)
+  await expect(root.locator('.wq .bub')).toHaveText(['요청 9001', '요청 9002', '요청 9003'], { timeout: 6000 });
+  // The opened file's failed read is retried (3 s tick) instead of staying on 「불러오는 중…」
+  await root.locator('.ftree [data-file="README.md"]').click();
+  await expect(root.locator('.fbar .fp')).toHaveText('README.md');
+  await expect(root.locator('.fview')).toContainText('hello', { timeout: 7000 });
+  expect(threadFails).toBeLessThan(0);
+  expect(fileFails).toBeLessThan(0);
+  // the two 503s are the point of this test
+  expect(errors.filter((e) => !/status of 503/.test(e))).toEqual([]);
+});
+
+test('TC-044 작업 공간: 처음 읽는 동안 바뀐 주소(알림 링크)는 처음 읽기가 끝난 뒤 그것으로 옮긴다', { tag: ['@core'] }, async ({ page, request }) => {
+  const errors = collectErrors(page);
+  const dirT = mkdtempSync(join(tmpdir(), 'qa-ws-t-'));
+  const r = await request.post('/api/workspaces', { form: { path: dirT, name: 'qa-two', mode: 'ask' } });
+  const id: number = (await r.json()).id;
+  try {
+    // Hold the first load (the thread list of the workspace in the address) until the address has changed
+    let release = () => {};
+    const held = new Promise<void>((res) => (release = res));
+    let first = true;
+    await page.route(`**/api/workspaces/${wsId}/threads**`, async (route) => {
+      if (first) {
+        first = false;
+        await held;
+      }
+      await route.fallback();
+    });
+    const ui = await openScreen(page, `/workspace#w=${wsId}`);
+    const root = ui.locator('.scr-workspace');
+    await expect.poll(() => first).toBe(false);
+    await page.evaluate((h) => (location.hash = h), `#w=${id}`);
+    release();
+    await expect(root.locator('.whead .wname')).toHaveText('qa-two');
+    await expect(page).toHaveURL(new RegExp(`/workspace#w=${id}(&|$)`));
+    expect(errors).toEqual([]);
+  } finally {
+    await request.post(`/api/workspaces/${id}/delete`);
+    rmSync(dirT, { recursive: true, force: true });
+  }
+});
+
+test('TC-044 작업 공간: 고른 작업 공간을 다른 창에서 해제하면 다른 것으로 옮기고 오류를 띄우지 않는다', { tag: ['@core'] }, async ({ page, request }) => {
+  const errors = collectErrors(page);
+  const dirX = mkdtempSync(join(tmpdir(), 'qa-ws-x-'));
+  const r = await request.post('/api/workspaces', { form: { path: dirX, name: 'qa-gone', mode: 'ask' } });
+  const id: number = (await r.json()).id;
+  try {
+    await page.clock.install(); // the list is re-read every 15 s — move the clock instead of waiting
+    const ui = await openScreen(page, `/workspace#w=${id}`);
+    const root = ui.locator('.scr-workspace');
+    await expect(root.locator('.whead .wname')).toHaveText('qa-gone');
+    await request.post(`/api/workspaces/${id}/delete`);
+    await page.clock.fastForward(16_000);
+    await expect(root.locator('.whead .wname')).toHaveText('qa-folder');
+    // counted once (a retrying toHaveCount(0) would just wait for a wrong toast to fade); the toast would come before the switch
+    expect(await page.locator('.toast.err').count()).toBe(0);
+    expect(errors).toEqual([]);
+  } finally {
+    await request.post(`/api/workspaces/${id}/delete`);
+    rmSync(dirX, { recursive: true, force: true });
+  }
+});
+
+test('TC-044 작업 공간: 등록 창에서 폴더를 바꾸면 파일 패널이 새 폴더를 처음부터 읽는다', { tag: ['@core'] }, async ({ page, request }) => {
+  const errors = collectErrors(page);
+  const dirA = mkdtempSync(join(tmpdir(), 'qa-ws-a-'));
+  const dirB = mkdtempSync(join(tmpdir(), 'qa-ws-b-'));
+  writeFileSync(join(dirA, 'only-in-a.md'), '# A\n');
+  writeFileSync(join(dirB, 'only-in-b.md'), '# B\n');
+  const r = await request.post('/api/workspaces', { form: { path: dirA, name: 'qa-move', mode: 'ask' } });
+  const id: number = (await r.json()).id;
+  try {
+    await page.setViewportSize({ width: 1600, height: 900 });
+    const ui = await openScreen(page, `/workspace#w=${id}`);
+    const root = ui.locator('.scr-workspace');
+    await expect(root.locator('.whead .wname')).toHaveText('qa-move');
+    const tree = root.locator('.ftree');
+    await tree.locator('[data-file="only-in-a.md"]').click();
+    await expect(root.locator('.fbar .fp')).toHaveText('only-in-a.md');
+    // Change the folder in the settings dialog
+    await root.locator('.wsp.sel .wgear').click();
+    await root.locator('#wsDlgPath').fill(dirB);
+    await root.locator('#wsDlg .btn.primary', { hasText: '저장' }).click();
+    await expect(root.locator('#wsDlg')).not.toBeVisible();
+    // The panel starts over in the new folder: the old file is closed, the tree lists the new folder
+    await expect(tree.locator('[data-file="only-in-b.md"]')).toBeVisible();
+    await expect(tree.locator('[data-file="only-in-a.md"]')).toHaveCount(0);
+    await expect(root.locator('.fbar .fp')).not.toHaveText('only-in-a.md');
+    expect(await page.evaluate((k) => localStorage.getItem(k), `ws.file.${id}`)).toBeNull();
+    expect(errors).toEqual([]);
+  } finally {
+    await request.post(`/api/workspaces/${id}/delete`);
+    rmSync(dirA, { recursive: true, force: true });
+    rmSync(dirB, { recursive: true, force: true });
+  }
+});
+
+test('TC-044 작업 공간: 별도 파일 창이 작업 중인 대화를 따라간다(바뀐 파일 표시·끝나면 새로 읽기)', { tag: ['@core'] }, async ({ page }) => {
+  // The pop-out polls by itself (no chat window here): the overview says conversation 9001 is running,
+  // its turns carry the changed files. Routes are set on the context so the pop-out page gets them too.
+  let live = true;
+  const ctx = page.context();
+  await ctx.route(/\/api\/workspaces$/, async (route) => {
+    const res = await route.fetch();
+    const d = await res.json();
+    for (const w of d.workspaces ?? []) if (w.id === wsId) w.runningThread = live ? 9001 : null;
+    await route.fulfill({ response: res, json: d });
+  });
+  await ctx.route('**/api/workspaces/threads/9001**', (route) => route.fulfill({ json: { ...conversation(live), pending: [] } }));
+  const made = join(dir, 'made-by-turn.md');
+  try {
+    const pop = await ctx.newPage();
+    const popErrors = collectErrors(pop);
+    await pop.goto(`/workspace#w=${wsId}&pop=1`);
+    // the chat window would have remembered the conversation it ran (ws.thread.<id>) — after the turn the pop-out keeps it
+    await pop.evaluate((id) => localStorage.setItem(`ws.thread.${id}`, '9001'), wsId);
+    const tree = pop.locator('.scr-workspace.pop .ftree');
+    await expect(tree.locator('[data-file="README.md"] .chd.M')).toBeVisible();
+    // A file the turn wrote shows up once the turn ends (the pop-out re-reads the tree), the change dots stay
+    writeFileSync(made, '# made\n');
+    live = false;
+    await expect(tree.locator('[data-file="made-by-turn.md"]')).toBeVisible({ timeout: 8000 });
+    await expect(tree.locator('[data-file="README.md"] .chd.M')).toBeVisible();
+    await pop.close();
+    expect(popErrors).toEqual([]);
+  } finally {
+    rmSync(made, { force: true });
+    await ctx.unrouteAll({ behavior: 'ignoreErrors' });
+  }
 });

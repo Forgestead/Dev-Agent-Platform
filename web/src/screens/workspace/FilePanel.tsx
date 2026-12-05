@@ -6,8 +6,21 @@ import { useEvery } from '../../lib/awake.tsx';
 import { fmt } from '../../lib/format.ts';
 import { KEYS, readJson, readText, writeJson, writeText } from '../../lib/storage.ts';
 import { Ext, ListTree, Maximize, Pin, Refresh, Search, X } from '../../ui/icons.tsx';
+import { forgetNames } from './Finder.tsx';
 import { isMarkdown, mdDocCached } from './md-doc.ts';
-import { ancestors, type ChangeKind, changedDirs, diffRows, dirOf, fileModes, initialMode, pushRecent, splitPath, type ViewMode } from './view.ts';
+import {
+  ancestors,
+  type ChangeKind,
+  changedDirs,
+  diffRows,
+  dirOf,
+  fileModes,
+  folderMoved,
+  initialMode,
+  pushRecent,
+  splitPath,
+  type ViewMode,
+} from './view.ts';
 
 /**
  * 파일 패널: 폴더 트리 | 파일 보기(원문·마크다운 미리보기·git 변경분·그 요청의 변경). 대화 창과 별도 창(`#…&pop=1`)이 함께 쓴다.
@@ -69,9 +82,10 @@ export interface FilePanelApi {
 
 /**
  * 파일 패널 상태. `ws` 가 바뀌면 처음부터(마지막으로 연 파일을 다시 연다), `open` 이 켜지면 아직 읽지 않은 것을 읽는다.
- * `live`(작업 중) 이면 펼친 폴더를 주기적으로 다시 읽는다.
+ * `live`(작업 중) 이면 펼친 폴더를 주기적으로 다시 읽는다. `root`(작업 공간의 폴더 — 모르면 null)가 바뀌면 그 폴더 기준의
+ * 기억(마지막으로 연 파일·최근 파일·파일 찾기 목록)을 버리고 처음부터 읽는다(등록 창에서 폴더를 바꾼 경우).
  */
-export function useFilePanel(ws: number | null, open: boolean, live: boolean): FilePanelApi {
+export function useFilePanel(ws: number | null, open: boolean, live: boolean, root: string | null = null): FilePanelApi {
   const [st, setSt] = useState<PanelState>(() => fresh(readText(KEYS.wsTree) === 'pin'));
   const stRef = useRef(st);
   const wsRef = useRef(ws);
@@ -85,6 +99,7 @@ export function useFilePanel(ws: number | null, open: boolean, live: boolean): F
   const tdiffSeq = useRef(0);
   const tick = useRef(0);
   const shownWs = useRef<number | null | undefined>(undefined);
+  const shownRoot = useRef<string | null>(null);
 
   const update = (f: (s: PanelState) => PanelState) => {
     stRef.current = f(stRef.current);
@@ -302,7 +317,16 @@ export function useFilePanel(ws: number | null, open: boolean, live: boolean): F
 
   // 작업 공간이 바뀌면 처음부터(마지막으로 연 파일을 다시 연다). 패널이 열리면 아직 읽지 않은 것을 읽는다
   useEffect(() => {
-    if (shownWs.current !== ws) {
+    const moved = folderMoved(shownWs.current, shownRoot.current, ws, root);
+    if (root !== null || shownWs.current !== ws) {
+      shownRoot.current = root; // 같은 작업 공간에서 폴더를 잠깐 모를 때(목록 조회 실패)는 앞의 것을 둔다
+    }
+    if (moved && ws !== null) {
+      writeText(KEYS.wsFilePrefix + ws, null);
+      writeText(KEYS.wsRecentPrefix + ws, null);
+      forgetNames(ws);
+    }
+    if (shownWs.current !== ws || moved) {
       shownWs.current = ws;
       dirSeq.current = new Map();
       fileSeq.current++;
@@ -336,8 +360,8 @@ export function useFilePanel(ws: number | null, open: boolean, live: boolean): F
         openFile(s.file, s.mode === 'turn' ? null : s.mode, s.turn);
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 작업 공간·열림이 바뀔 때만
-  }, [ws, open]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 작업 공간·폴더·열림이 바뀔 때만
+  }, [ws, open, root]);
 
   // 열어 둔 파일은 3초마다 수정 시각만 확인, 작업 중이면 펼친 폴더도 6초마다(가려지면 쉰다)
   useEvery(
@@ -346,6 +370,8 @@ export function useFilePanel(ws: number | null, open: boolean, live: boolean): F
       const s = stRef.current;
       if (s.file !== null && s.data !== null) {
         void loadFile(false);
+      } else if (s.file !== null && s.data === null && s.err === null && !fileBusy.current) {
+        void loadFile(true); // 연 파일 읽기가 실패했다(연결 오류) — 「불러오는 중…」에 머물지 않게 다시
       }
       if (liveRef.current && tick.current % 2 === 0) {
         reloadDirs();
