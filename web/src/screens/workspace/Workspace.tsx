@@ -427,31 +427,33 @@ export function Workspace({ hash }: ScreenProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 주소가 바뀔 때만
   }, [hash]);
 
-  // 다른 브라우저 탭이 넘겨준 글 · 떼어 낸 파일 창에서 긁은 인용
-  useEffect(() => {
-    const onStorage = (e: StorageEvent) => {
-      if (e.newValue === null) {
+  // 다른 브라우저 탭이 넘겨준 글 · 떼어 낸 파일 창에서 긁은 인용. 듣는 것은 처음 한 번 걸고, 부르는 함수는 지금 그린 것을 쓴다
+  // (처음 그린 addQuote 는 처음의 배치 — 파일만 크게·좁은 폭 — 를 보아 인용이 숨은 입력칸에 들어갔다)
+  const storageRef = useRef<(e: StorageEvent) => void>(() => {});
+  storageRef.current = (e: StorageEvent) => {
+    if (e.newValue === null) {
+      return;
+    }
+    if (e.key === KEYS.wsDraft && !asleepRef.current && firstLoaded.current) {
+      takeDraft();
+    } else if (e.key === KEYS.wsQuote && !asleepRef.current) {
+      let raw: unknown = null;
+      try {
+        raw = JSON.parse(e.newValue);
+      } catch {
         return;
       }
-      if (e.key === KEYS.wsDraft && !asleepRef.current && firstLoaded.current) {
-        takeDraft();
-      } else if (e.key === KEYS.wsQuote && !asleepRef.current) {
-        let raw: unknown = null;
-        try {
-          raw = JSON.parse(e.newValue);
-        } catch {
-          return;
-        }
-        const q = readQuote(raw);
-        if (q !== null && q.ws === selRef.current) {
-          writeText(KEYS.wsQuote, null);
-          addQuote(q.text, q.inline);
-        }
+      const q = readQuote(raw);
+      if (q !== null && q.ws === selRef.current) {
+        writeText(KEYS.wsQuote, null);
+        addQuote(q.text, q.inline);
       }
-    };
+    }
+  };
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => storageRef.current(e);
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 처음 한 번(함수는 ref 로 지금 값을 본다)
   }, []);
 
   // ── 입력칸 ─────────────────────────────

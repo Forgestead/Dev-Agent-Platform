@@ -346,18 +346,30 @@ test('TC-044 작업 공간: 파일 보기를 별도 창으로 떼고 창 사이�
   await expect(pop.locator('.fview pre.cd')).toContainText('line3');
   await expect(root.locator('.wmain')).not.toHaveClass(/files/);
   // Select lines 2–3 in the pop-out and quote them into the chat window's input (ws.quote)
-  await pop.locator('.fview pre.cd').evaluate((cd) => {
-    const t = cd.firstChild!;
-    const r = document.createRange();
-    r.setStart(t, 6);
-    r.setEnd(t, 17);
-    const s = getSelection()!;
-    s.removeAllRanges();
-    s.addRange(r);
-    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-  });
-  await pop.locator('.selask').click();
+  const quoteFromPop = async () => {
+    await pop.locator('.fview pre.cd').evaluate((cd) => {
+      const t = cd.firstChild!;
+      const r = document.createRange();
+      r.setStart(t, 6);
+      r.setEnd(t, 17);
+      const s = getSelection()!;
+      s.removeAllRanges();
+      s.addRange(r);
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    await pop.locator('.selask').click();
+  };
+  await quoteFromPop();
   await expect(root.locator('#wsIn')).toHaveValue('`src/app.ts` 2–3줄 의 이 부분:\n> line2\n> line3\n\n');
+  // The chat window in "files only" (Alt+Shift+P): a quote from the pop-out brings the chat back so the input shows
+  await page.bringToFront();
+  await page.keyboard.press('Alt+Shift+P');
+  await expect(root.locator('.wmain')).toHaveClass(/fmax/);
+  await expect(root.locator('#wsIn')).toBeHidden();
+  await quoteFromPop();
+  await expect(root.locator('.wmain')).not.toHaveClass(/fmax/);
+  await expect(root.locator('#wsIn')).toBeVisible();
+  await expect(root.locator('#wsIn')).toHaveValue(/line3\n\n`src\/app\.ts` 2–3줄 의 이 부분:\n> line2\n> line3\n\n$/);
   await shot(pop, testInfo, 'pop-out');
   await pop.close();
   expect(popErrors).toEqual([]);
