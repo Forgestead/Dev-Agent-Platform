@@ -233,10 +233,16 @@ test('TC-044 작업 공간: 대화 카드·확인 후 실행 허용/거부·바�
   await page.route(`**/api/workspaces/${wsId}/threads**`, (route) =>
     route.fulfill({ json: [{ workspaceId: wsId, workspace: 'qa-folder', id: 9001, turns: 3, title: '요청 9001', state: live ? 'RUNNING' : 'DONE', updatedAt: new Date().toISOString() }] }),
   );
-  let refuseNext = true; // the first answer is refused (as a request without Origin would be) — the card must come back
-  await page.route('**/api/workspaces/approvals/*', (route) => {
+  // The first answer is refused (as a request without Origin would be) — the card must come back. The refusal is held until
+  // the test has seen the card leave: the screen reads the thread again right after the answer, so the gap is otherwise a
+  // few milliseconds (CI missed it).
+  let refuseNext = true;
+  let releaseRefusal = () => {};
+  const refusalHeld = new Promise<void>((res) => (releaseRefusal = res));
+  await page.route('**/api/workspaces/approvals/*', async (route) => {
     if (refuseNext) {
       refuseNext = false;
+      await refusalHeld;
       return route.fulfill({ json: { ok: false, result: '화면에서 보낸 요청이 아닙니다.' } });
     }
     keep(route.request());
@@ -268,10 +274,14 @@ test('TC-044 작업 공간: 대화 카드·확인 후 실행 허용/거부·바�
   await expect(cards).toHaveCount(2);
   await expect(cards.first()).toContainText('rm -rf build');
   await shot(page, testInfo, 'approvals');
-  // A refused answer: the card leaves, then the next poll (2 s while live) brings it back since the session still waits
+  // A refused answer: the card leaves (polls while the answer is on its way keep it out), then comes back since the session
+  // still waits
   await cards.first().locator('[data-act="allow"]').click();
   await expect(cards).toHaveCount(1);
-  await expect(cards).toHaveCount(2, { timeout: 6000 });
+  await page.waitForTimeout(2500); // one 2 s poll (live) passes while the answer is held
+  await expect(cards).toHaveCount(1);
+  releaseRefusal();
+  await expect(cards).toHaveCount(2);
   await expect(cards.first()).toContainText('rm -rf build');
   await cards.first().locator('[data-act="allow"]').click();
   await expect(cards).toHaveCount(1);
