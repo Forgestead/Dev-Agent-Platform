@@ -7,6 +7,7 @@ import type { IssueConfig } from '../config/issue.ts';
 import { log } from '../log.ts';
 import { type Alerts, errorText } from '../ops/alerts.ts';
 import type { AgentModels } from '../setting/agent-settings.ts';
+import type { IssueAutomation } from './automation.ts';
 import { CLAUDE, ERROR, GIT, INFO, type IssueEventBus, type IssueEventView, REMOTE, REPLY, STATE } from './event-bus.ts';
 import type { GitRunner } from './git-runner.ts';
 import { type GitHubClient, type Issue, isClosed, isTrustedAssociation, ownerRepo, type Project } from './github-client.ts';
@@ -43,6 +44,7 @@ import {
   closesIssue,
   commitTypeFor,
   conventionalTitle,
+  designNeedsNoConfirm,
   DIFF,
   feedbackTypeLine,
   firstLine,
@@ -164,6 +166,8 @@ export interface IssueAgentDeps {
   readonly usage: { isLimited(): boolean; limitUntilText(): string | null };
   readonly models: () => AgentModels;
   readonly alerts: Alerts;
+  /** 설정 → 이슈 자동화: PR 전 두 확인의 자동 통과(판정할 때마다 읽는다). */
+  readonly automation: Pick<IssueAutomation, 'autoDesign' | 'autoReview'>;
   readonly now?: () => number;
   /** 에이전트 세션 id(UUID)를 만든다. */
   readonly newId?: () => string;
@@ -968,11 +972,20 @@ export class IssueAgentService {
     }
     events.emit(id, STATE, `${NEW} → ${ANALYZING}`, ANALYZING);
     notifier.sendSelf(`${PFX}분석 시작: ${sessionRef(s)} — ${s.issueTitle}\n소스를 받아 원인/설계를 정리합니다. (수 분 소요)`);
+    let auto = false;
     try {
       const r = await this.#analyzeCore(s, '분석');
       s.designText = r.text;
-      this.#toWait(s, DESIGN_WAIT);
-      this.#notifyWait(s, await this.#designMessage(s, r.text));
+      auto = this.#autoDesign(s, r.text);
+      if (auto) {
+        // 설계 확인 자동: 기다리는 상태(DESIGN_WAIT)를 거치지 않는다 — 설계안은 알리기만 하고(답변 버튼 없음) 바로 수정한다.
+        // 대기 세대도 오르지 않는다(답변을 받는 상태가 아니다)
+        this.#saveIfStateUnchanged(s);
+        notifier.sendSelf(await this.#designMessage(s, r.text, true));
+      } else {
+        this.#toWait(s, DESIGN_WAIT);
+        this.#notifyWait(s, await this.#designMessage(s, r.text));
+      }
     } catch (e) {
       if (e instanceof UsageLimitError) {
         // 한도: 실패가 아니라 큐로 되돌려 리셋 뒤 다시 분석한다
@@ -982,6 +995,14 @@ export class IssueAgentService {
         return;
       }
       await this.#fail(s, '분석 단계', e);
+      return;
+    }
+    if (auto) {
+      // 설계안을 알리는 동안(await) DB 의 상태가 바뀌었으면 잇지 않는다(중단 요청은 #proceedDesignAuto 가 본다)
+      if (sessions.find(id)?.state !== ANALYZING) {
+        return;
+      }
+      await this.#proceedDesignAuto(s);
     }
   }
 
@@ -1054,9 +1075,14 @@ export class IssueAgentService {
     return false;
   }
 
-  /** READY 세션을 사용자에게 보여 준다(DESIGN_WAIT). */
+  /** READY 세션을 사용자에게 보여 준다(DESIGN_WAIT). 설계 확인 자동이 맞으면 알리기만 하고 바로 수정한다. */
   async #present(id: number): Promise<void> {
     const { sessions, events } = this.#d;
+    const ready = sessions.find(id);
+    if (ready !== null && ready.state === READY && this.#autoDesign(ready, ready.designText ?? '')) {
+      await this.#presentAuto(id, await this.#designMessage(ready, ready.designText ?? '', true));
+      return;
+    }
     if (this.#activeCount() >= this.#concurrency || !sessions.claimState(id, READY, DESIGN_WAIT)) {
       return;
     }
@@ -1069,6 +1095,45 @@ export class IssueAgentService {
     events.emit(id, INFO, '선분석 결과 제시 — 사용자 확인 대기');
     this.#notifyWait(s, await this.#designMessage(s, s.designText ?? ''));
     this.#prefetchIfPossible();
+  }
+
+  /**
+   * 선분석 결과를 설계 확인 없이 수정으로 잇는다. 안내문은 먼저 만들어 왔다 — 자리를 잡은(READY → FIXING 조건부 쓰기) 뒤에는
+   * 기다리지 않고 바로 수정으로 간다(그 사이 대기열 즉시 중단이 끼어들 틈이 없게).
+   */
+  async #presentAuto(id: number, text: string): Promise<void> {
+    const { sessions, events, notifier } = this.#d;
+    if (this.#activeCount() >= this.#concurrency || !sessions.claimState(id, READY, FIXING)) {
+      return; // 자리가 없거나 그 사이 중단됐다
+    }
+    const s = sessions.find(id);
+    if (s === null) {
+      return;
+    }
+    s.state = READY; // 전이 기록의 from 상태(#fix 가 READY → FIXING 으로 남긴다)
+    events.emit(id, INFO, '선분석 결과 — 확인할 점이 없어 바로 수정합니다');
+    notifier.sendSelf(text);
+    this.#prefetchIfPossible();
+    await this.#proceedDesignAuto(s);
+  }
+
+  /** 설계 확인 자동인지: 켜져 있고 hotfix 가 아니며 설계안의 「## 확인 필요」가 비었거나 「없음」. 재설계(#reviseDesign)는 부르지 않는다. */
+  #autoDesign(s: IssueSession, design: string): boolean {
+    return this.#d.automation.autoDesign() && s.workType !== 'hotfix' && designNeedsNoConfirm(design);
+  }
+
+  /** 설계 확인을 자동으로 넘긴다. 그 사이 중단을 눌렀으면 중단하고, 아니면 설계 승인과 같은 첫 수정을 한다. */
+  async #proceedDesignAuto(s: IssueSession): Promise<void> {
+    if (this.#abortRequested.has(s.id)) {
+      await this.#abort(s.id, '사용자 요청');
+      return;
+    }
+    this.#d.events.emit(s.id, REPLY, '자동 진행: 설계 확인 — 확인 필요 없음(설정 → 이슈 자동화)');
+    try {
+      await this.#fix(s, null, null, true);
+    } catch (e) {
+      await this.#fail(s, `${s.state} 단계`, e);
+    }
   }
 
   /** 분석 공통: 세션 worktree 준비 → 이슈·코멘트 수집 → 에이전트 분석. */
@@ -1398,15 +1463,17 @@ export class IssueAgentService {
   /**
    * 코드 수정. `feedback` 이 null 이면 설계 승인 뒤의 첫 수정이다.
    * `approveNote`: 설계 승인과 함께 온 코멘트 — 설계안에 더해 따를 추가 지시로 프롬프트에 붙인다.
+   * `auto`: 설계 확인 자동으로 시작했다(알림 문구만 다르다).
    */
-  async #fix(s: IssueSession, feedback: string | null, approveNote: string | null): Promise<void> {
+  async #fix(s: IssueSession, feedback: string | null, approveNote: string | null, auto = false): Promise<void> {
     const { notifier, refs, projects, events, git, sessions, prompts, usage } = this.#d;
     const first = feedback === null;
     if (!first) {
       s.feedbackRounds += 1;
     }
     this.#transition(s, FIXING);
-    notifier.sendSelf(PFX + (first ? '설계 승인 — 코드 수정을 시작합니다. (수 분 소요)' : '피드백 반영해 코드를 추가 수정합니다…'));
+    const start = first ? `${auto ? '설계 확인 자동' : '설계 승인'} — 코드 수정을 시작합니다. (수 분 소요)` : '피드백 반영해 코드를 추가 수정합니다…';
+    notifier.sendSelf(PFX + start);
     await refs.ensureReferences(s, null); // 다시 띄운 뒤의 피드백 회차여도 참고 저장소 worktree·안내를 되살린다
 
     let rebased: string | null = null;
