@@ -5,19 +5,19 @@ import { shot } from '../support/shot.ts';
 import { openScreen, screenFrame } from '../support/screen.ts';
 
 // TC-032: tab return re-read of the target project list (06 section 3.7, T-034).
-// The target list and the repo list are faked at the context level (frames and a second page
-// included). The real target list of the app is never changed.
+// The target list and the repo list are faked at the context level (a second page included). The real target list
+// of the app is never changed.
 const TAG = { tag: ['@task:T-034'] };
 const REPO_ROOT = path.resolve(process.cwd(), '..');
 const FIVE = ['demo-user/alpha', 'demo-user/bravo', 'demo-user/charlie', 'demo-user/delta', 'demo-user/echo'];
 const EMPTY_TEXT = '대상 프로젝트가 없습니다';
-// Home, agent, research, platform and messenger are React screens drawn in the page itself (agent: .scr-agent,
-// research: .scr-research). The page's address follows the shown tab, so requests are counted by API, not by frame.
+// Every screen is drawn in the page itself (agent: .scr-agent, research: .scr-research). The page's address follows
+// the shown tab, so requests are counted by API.
 // The wait below gives a stray timer time to fire before the hidden-screen counts are taken.
 const PAST_INITIAL_MS = 3300;
 
 // hold: while set, a read answers with the targets as they were when it was sent, only once hold settles (a late response)
-type Mock = { targets: string[]; failRead: boolean; hold: Promise<void> | null; sets: string[][]; log: { frame: string; api: string }[] };
+type Mock = { targets: string[]; failRead: boolean; hold: Promise<void> | null; sets: string[][]; log: { api: string }[] };
 type Scope = Page | Frame | Locator;
 
 async function maskSystemPaths(ctx: BrowserContext): Promise<void> {
@@ -39,8 +39,7 @@ async function mockTargets(ctx: BrowserContext, initial: string[]): Promise<Mock
   await ctx.route(/\/api\/(issues-projects|issues-repos|research\/options|research\/branches)(\/set)?(\?|$)/, async (route) => {
     const req = route.request();
     const url = new URL(req.url());
-    const frameUrl = (() => { try { return new URL(req.frame().url()).pathname; } catch { return ''; } })();
-    m.log.push({ frame: frameUrl, api: url.pathname });
+    m.log.push({ api: url.pathname });
     if (url.pathname === '/api/issues-projects/set') {
       const paths = new URLSearchParams(req.postData() ?? '').getAll('path');
       m.sets.push(paths); m.targets = paths;

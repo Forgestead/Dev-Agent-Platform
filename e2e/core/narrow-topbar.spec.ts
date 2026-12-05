@@ -1,4 +1,4 @@
-import { test, expect, type Frame, type Page } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { shot } from '../support/shot.ts';
 import { collectConsoleErrors } from '../support/console.ts';
 import { openScreen, screenFrame } from '../support/screen.ts';
@@ -16,10 +16,9 @@ const SCREENS = [
 const MIN_TOUCH = 44;
 const NARROW = 390;
 
-// Width of the window's document and of the shown screen's document (a screen not moved to React would be a frame of the web app).
-async function scrollWidth(page: Page, ui: Frame): Promise<number> {
-  const top = await page.evaluate(() => document.documentElement.scrollWidth);
-  return Math.max(top, await ui.evaluate(() => document.documentElement.scrollWidth));
+// Width of the window's document (every screen is drawn in it).
+async function scrollWidth(page: Page): Promise<number> {
+  return page.evaluate(() => document.documentElement.scrollWidth);
 }
 
 test('TC-024 390px: 여섯 화면 가로 넘침 없음, 탭 아이콘 이동, 종 버튼 알림함', { tag: ['@core'] }, async ({ page }, testInfo) => {
@@ -31,7 +30,7 @@ test('TC-024 390px: 여섯 화면 가로 넘침 없음, 탭 아이콘 이동, �
     const ui = await openScreen(page, s.path);
     const marker = ui.getByText(s.marker).filter({ visible: true }).first();
     await expect(marker).toBeVisible();
-    expect(await scrollWidth(page, ui), `${s.path} scrollWidth`).toBeLessThanOrEqual(NARROW);
+    expect(await scrollWidth(page), `${s.path} scrollWidth`).toBeLessThanOrEqual(NARROW);
     const tabs = ui.locator('nav.nav a');
     await expect(tabs).toHaveCount(6);
     for (let i = 0; i < 6; i++) {
@@ -62,11 +61,11 @@ test('TC-024 390px: 여섯 화면 가로 넘침 없음, 탭 아이콘 이동, �
     await scope.locator(`nav.nav a[aria-label="${s.name}"]`).click();
     scope = await screenFrame(page);
     await expect(scope.getByText(s.marker).filter({ visible: true }).first()).toBeVisible();
-    expect(await scrollWidth(page, scope), `shell after ${s.name}`).toBeLessThanOrEqual(NARROW);
+    expect(await scrollWidth(page), `shell after ${s.name}`).toBeLessThanOrEqual(NARROW);
     await shot(page, testInfo, `tab-${s.path.replace(/\W/g, '')}`);
   }
 
-  // Bell opens the notice panel inside the viewport (on the last screen, and on the React screen).
+  // Bell opens the notice panel inside the viewport (on the last screen of the tour, and on a screen opened directly).
   for (const path of ['/platform', '/messenger']) {
     if (path !== '/platform') scope = await openScreen(page, path);
     await scope.locator('#noticeBtn').click();
@@ -76,7 +75,7 @@ test('TC-024 390px: 여섯 화면 가로 넘침 없음, 탭 아이콘 이동, �
     const pbox = await panel.boundingBox();
     expect(pbox!.x, path).toBeGreaterThanOrEqual(0);
     expect(pbox!.x + pbox!.width, path).toBeLessThanOrEqual(NARROW + 1);
-    expect(await scrollWidth(page, scope), `${path} with notice panel`).toBeLessThanOrEqual(NARROW);
+    expect(await scrollWidth(page), `${path} with notice panel`).toBeLessThanOrEqual(NARROW);
     await shot(page, testInfo, `notice-panel-open-${path.slice(1)}`);
   }
   expect(errors).toEqual([]);

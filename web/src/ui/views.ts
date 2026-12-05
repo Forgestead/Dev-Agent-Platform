@@ -6,7 +6,7 @@ import { kfmt, STATE_NAMES, stateClass } from '../lib/format.ts';
 /** 상단바 조각의 보이는 모양(순수 함수 — 시험한다). */
 
 /**
- * 사용량 응답의 모양인가. 저장해 둔 값(sessionStorage `da-usage` — 옛 화면도 쓴다)은 오류 응답(`{ok:false, result}`)일 수 있다 —
+ * 사용량 응답의 모양인가. 저장해 둔 값(sessionStorage `da-usage`)은 오류 응답(`{ok:false, result}`)일 수 있다 —
  * 모양을 보지 않고 그리면 그리기 중 예외로 화면 앱 전체가 내려간다.
  */
 export function isUsageSummary(v: unknown): v is UsageSummary {

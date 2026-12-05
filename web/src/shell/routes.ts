@@ -51,7 +51,7 @@ export function screenById(id: string): Screen | null {
   return SCREENS.find((s) => s.id === id) ?? null;
 }
 
-/** React 로 옮긴 화면의 문서 제목 */
+/** 화면의 문서 제목 */
 export function titleOf(screen: Screen): string {
   return `${screen.label} · Dev Agent`;
 }

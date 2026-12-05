@@ -61,7 +61,7 @@ export function useOnShow(fn: () => unknown): void {
 }
 
 /**
- * 다시 보일 때 한 번 + 보이는 동안 받은 변경 신호마다 다시 읽는다(옛 `UI.onShow` + `UI.onChange` 를 함께 건 것과 같다).
+ * 다시 보일 때 한 번 + 보이는 동안 받은 변경 신호마다 다시 읽는다(`useOnShow` 에 신호 구독을 더한 것).
  * 가려진 동안 받은 신호는 따로 세지 않는다 — 다시 보일 때 어차피 한 번 읽으므로 두 번 읽지 않는다.
  */
 export function useRefresh(kinds: readonly string[], fn: () => unknown): void {
