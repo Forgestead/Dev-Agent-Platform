@@ -118,6 +118,8 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
   const refs = new IssueReferences({ github, git, events, projects });
   const prompts = new IssuePrompts(config.issue, (id) => refs.referenceNote(id));
   const notifier = new IssueNotifier({ issue: config.issue, notifications, alerts, usage, channel: issueChannel(messenger, choices) });
+  // 검사 명령: 설정 → 대상 프로젝트의 「검사 명령」이 `.env` 의 ISSUE_VERIFY_COMMANDS 보다 먼저
+  const verifier = new VerifyService(config.issue.verify, { projectCommand: (p) => projects.verifyCommand(p) });
   const issues = new IssueAgentService({
     config: config.issue,
     port: config.port,
@@ -126,7 +128,7 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     agent,
     sessions,
     events,
-    verifier: new VerifyService(config.issue.verify),
+    verifier,
     refs,
     projects,
     notifier,

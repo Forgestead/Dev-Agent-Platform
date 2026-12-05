@@ -127,6 +127,18 @@ describe('빌드 명령 선택', () => {
     expect(svc('repo=a=b').configuredCommand('grp/repo')).toBe('a=b'); // 첫 = 에서만 나눈다
   });
 
+  test('프로젝트 설정의 검사 명령이 .env 보다 먼저다(빈 값이면 .env)', () => {
+    const own = new Map([['grp/repo', 'npm test']]);
+    const v = svc('grp/repo=npm run lint', {}, { projectCommand: (p) => own.get(p) ?? null });
+    expect(v.configuredCommand('grp/repo')).toBe('npm test');
+    expect(v.envCommand('grp/repo')).toBe('npm run lint');
+    expect(v.buildCommand(wt, 'grp/repo')).toEqual(shellLine('npm test'));
+    own.set('grp/repo', '  ');
+    expect(v.configuredCommand('grp/repo')).toBe('npm run lint');
+    expect(v.configuredCommand('grp/other')).toBeNull();
+    expect(v.configuredCommand(null)).toBeNull();
+  });
+
   test('설정 접근자', () => {
     const v = svc('', { enabled: false, maxRetries: 0 });
     expect(v.enabled()).toBe(false);
@@ -269,11 +281,11 @@ describe('바뀐 파일에 따른 검사', () => {
     const checks = await svc('').runChecks(wt, 'grp/repo', changed, () => false);
     expect(checks).toEqual([
       { name: 'JSP 컴파일 2개', ok: true, skipped: true, output: 'JSP 컴파일 검사는 제공하지 않아 건너뜀 — 리뷰어가 코드로 확인', elapsedMs: 0 },
-      { name: '빌드', ok: true, skipped: true, output: '빌드 명령을 정하지 못해 건너뜀(.env 의 ISSUE_VERIFY_COMMANDS 에 지정 가능)', elapsedMs: 0 },
+      { name: '빌드', ok: true, skipped: true, output: '빌드 명령을 정하지 못해 건너뜀(설정 → 대상 프로젝트의 검사 명령 또는 .env 의 ISSUE_VERIFY_COMMANDS 에 지정 가능)', elapsedMs: 0 },
     ]);
     expect(allOk(checks)).toBe(true);
     expect(report(checks)).toBe(
-      '- [SKIP] JSP 컴파일 2개\n    JSP 컴파일 검사는 제공하지 않아 건너뜀 — 리뷰어가 코드로 확인\n- [SKIP] 빌드\n    빌드 명령을 정하지 못해 건너뜀(.env 의 ISSUE_VERIFY_COMMANDS 에 지정 가능)',
+      '- [SKIP] JSP 컴파일 2개\n    JSP 컴파일 검사는 제공하지 않아 건너뜀 — 리뷰어가 코드로 확인\n- [SKIP] 빌드\n    빌드 명령을 정하지 못해 건너뜀(설정 → 대상 프로젝트의 검사 명령 또는 .env 의 ISSUE_VERIFY_COMMANDS 에 지정 가능)',
     );
   });
 

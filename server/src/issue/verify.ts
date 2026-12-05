@@ -40,6 +40,8 @@ export interface VerifyServiceOptions {
   readonly now?: () => number;
   /** 검사 명령이 도는 동안 중단 요청을 확인하는 주기. */
   readonly abortPollMs?: number;
+  /** 프로젝트 설정(설정 → 대상 프로젝트)의 검사 명령. 있으면 `.env` 의 `ISSUE_VERIFY_COMMANDS` 보다 먼저다. */
+  readonly projectCommand?: (projectPath: string) => string | null;
 }
 
 /** 리뷰어 프롬프트에 쓰는 세션 필드. */
@@ -63,11 +65,13 @@ export class VerifyService {
   readonly #verify: VerifyConfig;
   readonly #now: () => number;
   readonly #abortPollMs: number;
+  readonly #projectCommand: ((projectPath: string) => string | null) | null;
 
   constructor(verify: VerifyConfig, options: VerifyServiceOptions = {}) {
     this.#verify = verify;
     this.#now = options.now ?? Date.now;
     this.#abortPollMs = options.abortPollMs ?? ABORT_POLL_MS;
+    this.#projectCommand = options.projectCommand ?? null;
   }
 
   cfg(): VerifyConfig {
@@ -134,7 +138,7 @@ export class VerifyService {
     if (!aborted()) {
       const build = this.buildCommand(worktree, projectPath);
       if (build === null) {
-        out.push({ name: '빌드', ok: true, skipped: true, output: '빌드 명령을 정하지 못해 건너뜀(.env 의 ISSUE_VERIFY_COMMANDS 에 지정 가능)', elapsedMs: 0 });
+        out.push({ name: '빌드', ok: true, skipped: true, output: '빌드 명령을 정하지 못해 건너뜀(설정 → 대상 프로젝트의 검사 명령 또는 .env 의 ISSUE_VERIFY_COMMANDS 에 지정 가능)', elapsedMs: 0 });
       } else {
         out.push(await this.#exec(`빌드: ${displayCmd(build).join(' ')}`, worktree, build, this.#verify.commandTimeoutMs, aborted));
       }
@@ -142,7 +146,7 @@ export class VerifyService {
     return out;
   }
 
-  /** 프로젝트별 설정 명령 → 없으면 빌드 도구 자동 감지. null 이면 생략. */
+  /** 프로젝트 설정 → `.env` → 빌드 도구 자동 감지. null 이면 생략. */
   buildCommand(worktree: string, projectPath: string | null | undefined): string[] | null {
     const configured = this.configuredCommand(projectPath);
     if (configured !== null) {
@@ -163,8 +167,19 @@ export class VerifyService {
     return null;
   }
 
-  /** `group/repo=cmd;group/repo2=cmd` 에서 이 프로젝트의 명령. 대소문자 무시, 끝부분(repo) 일치도 받는다. */
+  /** 이 프로젝트의 검사 명령: 프로젝트 설정 → `.env` 의 `ISSUE_VERIFY_COMMANDS`. 없으면 null(빌드 도구 자동 감지로). */
   configuredCommand(projectPath: string | null | undefined): string | null {
+    if (projectPath != null && this.#projectCommand !== null) {
+      const own = (this.#projectCommand(projectPath) ?? '').trim();
+      if (own !== '') {
+        return own;
+      }
+    }
+    return this.envCommand(projectPath);
+  }
+
+  /** `group/repo=cmd;group/repo2=cmd` 에서 이 프로젝트의 명령. 대소문자 무시, 끝부분(repo) 일치도 받는다. */
+  envCommand(projectPath: string | null | undefined): string | null {
     const all = this.#verify.commands;
     if (all == null || all.trim() === '' || projectPath == null) {
       return null;
