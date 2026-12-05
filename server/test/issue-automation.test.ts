@@ -301,6 +301,22 @@ describe('리뷰 확인 자동', () => {
     expect(h.github.pulls).toHaveLength(1);
   });
 
+  test('리뷰 확인의 「진행」+ 코멘트: 고친 뒤 통과·PASS 면 다시 묻지 않고 올린다고 알린다', async () => {
+    const h = setup();
+    await toDesignWait(h);
+    h.agent.script.push(result(SUMMARY), PASS);
+    await reply(h, '진행');
+    expect(h.session(1).state).toBe('REVIEW_WAIT');
+
+    h.automation.setAutoReview(true);
+    h.agent.script.push(result(SUMMARY), PASS);
+    h.service.injectReply('진행', 1, '주석도 고쳐 줘');
+    await h.settle();
+    expect(h.log(1)).toContain('INFO 진행과 함께 온 코멘트 — 푸시 전에 반영합니다(수정·검증 뒤 통과·리뷰어 PASS 면 리뷰 확인 자동으로 바로 올림)');
+    expect(h.session(1).state).toBe('DONE');
+    expect(h.github.pulls).toHaveLength(1);
+  });
+
   test('검증 실패 → 자동 재수정 → 통과면 그때 자동으로 올린다', async () => {
     const h = setup();
     h.automation.setAutoReview(true);

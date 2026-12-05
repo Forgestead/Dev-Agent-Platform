@@ -1424,8 +1424,10 @@ export class IssueAgentService {
           await this.#reviseDesign(s, raw);
         }
       } else if (approve && note !== null) {
-        // 코멘트가 붙은 진행: 반영되지 않은 요청을 둔 채 푸시하지 않는다 → 추가 수정 뒤 다시 리뷰 확인
-        events.emit(id, INFO, '진행과 함께 온 코멘트 — 푸시 전에 반영합니다(수정·검증 뒤 다시 리뷰 확인)');
+        // 코멘트가 붙은 진행: 반영되지 않은 요청을 둔 채 푸시하지 않는다 → 추가 수정·검증 뒤 다시 리뷰 확인
+        // (리뷰 확인 자동이 켜져 있으면 그 검증이 통과·PASS 일 때 묻지 않고 올린다 — 모든 검증 회차에 같다)
+        const then = this.#d.automation.autoReview() ? '수정·검증 뒤 통과·리뷰어 PASS 면 리뷰 확인 자동으로 바로 올림' : '수정·검증 뒤 다시 리뷰 확인';
+        events.emit(id, INFO, `진행과 함께 온 코멘트 — 푸시 전에 반영합니다(${then})`);
         await this.#fix(s, note, null);
       } else if (approve) {
         await this.#push(s);
