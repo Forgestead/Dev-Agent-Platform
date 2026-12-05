@@ -72,6 +72,31 @@ test('앱과 개발 도구를 실행하는 스크립트는 Bun 의 자동 .env �
   expect(pkg.scripts.build).toContain('--no-compile-autoload-dotenv');
 });
 
+/**
+ * 코드를 실행하는 자식 Bun(`process.execPath -e …`·`process.execPath <파일>`)도 자동 .env 읽기를 꺼야 한다 — 환경에서 지운 토큰을
+ * 자식이 실행한 폴더의 `.env` 에서 다시 읽는다(실측: `bun test` 를 `server/` 에서 돌리면 시험이 실제 GITHUB_TOKEN 을 찍었다).
+ * 시험 코드도 본다(`server/` 에서 돌리면 그 폴더에 `bun run dev` 가 만든 `.env` 가 있다).
+ */
+test('코드를 실행하는 자식 Bun 은 --no-env-file 을 붙인다', () => {
+  const server = resolve(import.meta.dir, '..');
+  const offenders: string[] = [];
+  for (const dir of ['src', 'scripts', 'test']) {
+    for (const file of sourceFiles(join(server, dir))) {
+      readFileSync(file, 'utf8')
+        .split('\n')
+        .forEach((line, i) => {
+          // execPath 바로 다음 인자가 --no-env-file 이 아니면 걸린다(--version 은 .env 를 읽지 않는다)
+          for (const m of line.matchAll(/\[\s*process\.execPath\s*,\s*['"`]([^'"`]*)['"`]/g)) {
+            if (m[1] !== '--no-env-file' && m[1] !== '--version') {
+              offenders.push(`${relative(server, file)}:${i + 1}`);
+            }
+          }
+        });
+    }
+  }
+  expect(offenders).toEqual([]);
+});
+
 test('자식 프로세스를 띄우는 여러 표기를 알아본다', () => {
   const spawning = [
     'Bun.spawn(["git"])',

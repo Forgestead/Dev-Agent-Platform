@@ -5,12 +5,15 @@ import { join } from 'node:path';
 import { ENV_FILE, ensureEnvFile } from './boot/env-template.ts';
 import { findLegacyKeys, legacyHints } from './boot/legacy-env.ts';
 import { createServices } from './boot/services.ts';
+import { makeShutdown } from './boot/shutdown.ts';
 import { loadConfig } from './config/config.ts';
 import { readEnvFile } from './config/env.ts';
 import { type AppDatabase, openDatabase } from './db/database.ts';
 import { createHandler } from './http/app.ts';
 import { type Listener, PortInUseError, listen } from './http/listen.ts';
+import { systemRoutes } from './http/system-routes.ts';
 import { log } from './log.ts';
+import { supervised } from './platform/run-mode.ts';
 
 /**
  * 진입점. 작업 디렉터리(홈)는 실행한 현재 디렉터리다.
@@ -49,14 +52,19 @@ async function main(): Promise<void> {
   // 기동 정리(작업 중이던 세션 닫기)를 끝낸 뒤에 요청을 받는다 — 그 전의 요청은 503
   // --check 는 메신저를 받지도 보내지도 않는다(운영 중인 봇과 같은 토큰이 OS 환경에 있을 수 있다)
   await services.start({ messenger: !checkOnly });
-  listener.serve(createHandler(live, { status: services.status, routes: services.routes }));
 
-  const shutdown = async (code: number): Promise<never> => {
-    await services.stop();
-    await listener.server.stop(true);
-    database.close();
-    process.exit(code);
-  };
+  // 정리(수신 루프 → 서버 → DB)가 실패하거나 멈춰도 요청한 코드로 끝낸다(감시자가 코드로 다시 띄울지 정한다)
+  const shutdown = makeShutdown(
+    [
+      { name: '서비스', run: () => services.stop() },
+      { name: '서버', run: () => listener.server.stop(true) },
+      { name: 'DB', run: () => database.close() },
+    ],
+    (code) => process.exit(code),
+  );
+  // 재시작·종료 API: 정리한 뒤 종료 코드로 끝낸다(10 이면 감시자가 다시 띄운다)
+  const system = systemRoutes({ supervised: supervised(live.runMode), busy: () => services.status.busy(), exit: (code) => void shutdown(code) });
+  listener.serve(createHandler(live, { status: services.status, routes: [...services.routes, system] }));
 
   if (checkOnly) {
     await shutdown((await selfCheck(listener.port)) ? 0 : 1);

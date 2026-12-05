@@ -143,7 +143,8 @@ export class TelegramMessenger implements MessengerPort {
       summary = 'TELEGRAM_BOT_TOKEN 없음';
     } else if (allowed === null) {
       status = 'warn';
-      // 페어링 안내(코드 또는 찾은 대화 id)는 요약에 싣는다 — 연동 카드는 요약을 보여 준다(설치 점검은 아직 옮기지 않았다)
+      // 페어링 안내(코드 또는 찾은 대화 id)는 요약 끝에도 싣는다 — 연동 카드는 요약만 보여 준다
+      // (설치 점검은 요약 끝의 이 글을 떼고 details.fix 를 고치는 방법으로 보여 준다 — ops/doctor.ts 의 messengerCheck)
       summary = `허용 대화 미설정 — ${this.#fixText()}`;
       details.fix = this.#fixText(); // 미설정 안내가 API 주소 안내보다 먼저
     } else if (kind !== 'default') {

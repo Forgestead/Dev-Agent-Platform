@@ -414,7 +414,7 @@ describe('플랫폼 관리: 현황·저장소 상태·푸시', () => {
 
   test('명령이 상한을 넘기면 자손까지 죽이고, 자손이 출력을 붙잡고 있어도 기다리지 않고 끝낸다', async () => {
     // 자손(손자)이 부모의 출력 파이프를 물려받아 붙잡는다 — git 이 띄운 ssh 가 그런다
-    const script = "Bun.spawn([process.execPath, '-e', 'setTimeout(() => {}, 20000)'], { stdout: 'inherit', stderr: 'inherit' }); setTimeout(() => {}, 20000);";
+    const script = "Bun.spawn([process.execPath, '--no-env-file', '-e', 'setTimeout(() => {}, 20000)'], { stdout: 'inherit', stderr: 'inherit' }); setTimeout(() => {}, 20000);";
     const started = Date.now();
     await expect(runCommand([process.execPath, '--no-env-file', '-e', script], tmp(), cleanEnv(), 500, '시험 명령')).rejects.toThrow('시험 명령 타임아웃(0초)');
     expect(Date.now() - started).toBeLessThan(10_000);

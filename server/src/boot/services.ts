@@ -9,6 +9,7 @@ import { MessengerReceiver } from '../command/receiver.ts';
 import type { AppConfig } from '../config/config.ts';
 import type { AppDatabase } from '../db/database.ts';
 import { bundleRoutes } from '../http/bundle-routes.ts';
+import { doctorRoutes } from '../http/doctor-routes.ts';
 import { agentSettingsRoutes } from '../http/agent-settings-routes.ts';
 import { issueRoutes } from '../http/issue-routes.ts';
 import { maintainRoutes } from '../http/maintain-routes.ts';
@@ -42,6 +43,7 @@ import { NO_MESSENGER_PORT, type MessengerPort } from '../messenger/port.ts';
 import { TelegramMessenger } from '../messenger/telegram/adapter.ts';
 import { Notifications } from '../notify/notifications.ts';
 import { AlertService } from '../ops/alerts.ts';
+import { Doctor } from '../ops/doctor.ts';
 import { ResearchAttachments } from '../research/attachments.ts';
 import { ResearchJobStore } from '../research/job-store.ts';
 import { ResearchScheduler } from '../research/scheduler.ts';
@@ -201,6 +203,19 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     notifications,
   });
 
+  // ── 설치 점검(/api/system/doctor): 토큰 없음, 60초 캐시. 새 외부 의존(도구·서버)을 더하면 ops/doctor.ts 에 항목을 더한다
+  const doctor = new Doctor({
+    home: config.home,
+    issue: config.issue,
+    github: config.github,
+    githubClient: github,
+    projects: () => projects.projects(),
+    agent,
+    messenger,
+    database,
+    credentialsFile: config.usage.credentialsFile,
+  });
+
   return {
     routes: [
       issueRoutes({ service: issues, events, usage }),
@@ -210,6 +225,7 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
       skillRoutes(skills),
       mcpRoutes(mcp),
       notificationRoutes(notifications),
+      doctorRoutes(doctor),
       usageRoutes(usageService),
       // 연동 카드: 포트의 상태·연결 시험(메신저·코딩 에이전트)
       platformRoutes({ messenger, agent, models: () => agentConfig.models() }),

@@ -1,0 +1,363 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { githubConfig } from '../src/config/github.ts';
+import { type AppDatabase, openMemoryDatabase } from '../src/db/database.ts';
+import type { GitHubProbe } from '../src/ops/github-check.ts';
+import {
+  DOCTOR_TTL_MS,
+  Doctor,
+  type DoctorDeps,
+  databaseCheck,
+  firstLine,
+  gitBashCheck,
+  legacyEnvCheck,
+  loginCheck,
+  messengerCheck,
+  summarize,
+  toolCheck,
+  workDirCheck,
+} from '../src/ops/doctor.ts';
+import type { PortHealth } from '../src/platform/port-health.ts';
+
+const health = (provider: string, status: PortHealth['status'], summary: string, details: Record<string, unknown> = {}): PortHealth => ({ provider, status, summary, details });
+
+let root: string;
+let database: AppDatabase;
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'doctor-'));
+  database = openMemoryDatabase();
+});
+afterEach(() => {
+  database.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+/** 가짜 GitHub: 불리면 시험이 실패한다(꺼진 이슈 에이전트는 GitHub 를 부르지 않는다). */
+const NO_GITHUB: GitHubProbe = {
+  probe: () => Promise.reject(new Error('GitHub 를 부르면 안 된다')),
+  probeRepo: () => Promise.reject(new Error('GitHub 를 부르면 안 된다')),
+};
+
+/** 버전 확인 명령을 세고, 등록한 명령만 답하는 가짜 실행기. */
+function runner(answers: Record<string, string | null>) {
+  const calls: string[] = [];
+  const run = async (cmd: readonly string[]) => {
+    calls.push(cmd.join(' '));
+    return answers[cmd[0]!] ?? null;
+  };
+  return { run, calls };
+}
+
+function deps(over: Partial<DoctorDeps> = {}): DoctorDeps {
+  return {
+    home: root,
+    issue: { enabled: false, label: 'ai-fix', workDir: 'work' },
+    github: githubConfig('secret-token-value', undefined),
+    githubClient: NO_GITHUB,
+    projects: () => [],
+    agent: { provider: 'fake', selfTest: async () => ({ ok: true, message: 'Claude Code CLI 2.1.336 (Claude Code)', elapsedMs: 3 }) },
+    messenger: { health: () => health('none', 'warn', '메신저 미연결') },
+    database,
+    credentialsFile: join(root, 'credentials.json'),
+    osEnv: {},
+    run: runner({ git: 'git version 2.50.1', node: 'v22.11.0' }).run,
+    // 시험 폴더 밖(상위 폴더의 CLAUDE.md 등)은 보지 않는다
+    isFile: (p) => p.startsWith(root) && existsSync(p),
+    os: 'Linux',
+    userHome: root,
+    ...over,
+  };
+}
+
+describe('설치 점검 — 항목', () => {
+  test('옛 키가 있으면 warn + 키 이름만, 고치는 방법에 ISSUE_CREATE_PR (T-011)', () => {
+    const c = legacyEnvCheck({ gitlab: ['GITLAB_ENABLED'], db: [] });
+    expect(c.status).toBe('warn');
+    expect(c.detail).toContain('GITLAB_ENABLED');
+    expect(c.hint).toContain('ISSUE_CREATE_PR');
+  });
+
+  test('옛 키가 없으면 ok 이고 hint 키가 없다 (T-011)', () => {
+    const c = legacyEnvCheck({ gitlab: [], db: [] });
+    expect(c.status).toBe('ok');
+    expect('hint' in c).toBe(false);
+  });
+
+  test('옛 DB 키는 데이터가 dev-agent.db 에 있다고 알린다', () => {
+    const c = legacyEnvCheck({ gitlab: ['GITLAB_TOKEN'], db: ['DB_URL'] });
+    expect(c.detail).toBe('읽히지 않는 옛 키: GITLAB_TOKEN, DB_URL');
+    expect(c.hint).toContain('ISSUE_*');
+    expect(c.hint).toContain('dev-agent.db');
+  });
+
+  test('메신저: 어댑터가 준 fix 가 고치는 방법이 된다', () => {
+    const c = messengerCheck(health('telegram', 'warn', '허용 대화 미설정', { fix: 'id 123 (Kim) — .env 에 넣으세요' }));
+    expect(c.status).toBe('warn');
+    expect(c.hint).toBe('id 123 (Kim) — .env 에 넣으세요');
+  });
+
+  test('메신저: 요약 끝에 붙은 고치는 방법은 설명에서 뗀다(한 화면에 두 번 나오지 않게)', () => {
+    const fix = 'Telegram 에서 봇에게 1:1 로 코드 ABC123 를 보낸 뒤 이 카드를 새로 보세요';
+    const c = messengerCheck(health('telegram', 'warn', `허용 대화 미설정 — ${fix}`, { fix }));
+    expect(c.detail).toBe('허용 대화 미설정');
+    expect(c.hint).toBe(fix);
+  });
+
+  test('메신저: down 이고 fix 가 없으면 일반 안내', () => {
+    const c = messengerCheck(health('telegram', 'down', 'TELEGRAM_BOT_TOKEN 없음'));
+    expect(c.status).toBe('fail');
+    expect(c.detail).toBe('TELEGRAM_BOT_TOKEN 없음');
+    expect(c.hint).toContain('네트워크');
+  });
+
+  test('메신저: ok 면 hint 가 없다', () => {
+    const c = messengerCheck(health('telegram', 'ok', '정상', { fix: '쓰이지 않음' }));
+    expect(c.status).toBe('ok');
+    expect(c.name).toBe('메신저(telegram)');
+    expect('hint' in c).toBe(false);
+  });
+
+  test('메신저: 없음(none)의 안내는 Telegram 설정 기준', () => {
+    const c = messengerCheck(health('none', 'warn', 'x'));
+    expect(c.status).toBe('warn');
+    expect(c.hint).toContain('PLATFORM_MESSENGER=telegram');
+    expect(c.hint).toContain('TELEGRAM_BOT_TOKEN');
+    expect(c.hint).toContain('TELEGRAM_CHAT_ID');
+  });
+
+  test('작업 디렉터리: 상위에 CLAUDE.md 가 있으면 warn + ISSUE_WORK_DIR 안내', () => {
+    writeFileSync(join(root, 'CLAUDE.md'), '# 다른 프로젝트');
+    const dir = join(root, 'proj', 'work');
+    const c = workDirCheck(dir);
+    expect(c.status).toBe('warn');
+    expect(c.detail).toContain(`상위(${root})`);
+    expect(c.hint).toContain('ISSUE_WORK_DIR');
+  });
+
+  test('작업 디렉터리: 그 폴더 안의 CLAUDE.md 도 본다(세션은 그 아래에서 돈다)', () => {
+    const dir = join(root, 'work');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'CLAUDE.md'), '#');
+    const c = workDirCheck(dir, (p) => p.startsWith(root) && existsSync(p));
+    expect(c.status).toBe('warn');
+    expect(c.detail).toContain('폴더 안');
+  });
+
+  test('작업 디렉터리: CLAUDE.md 가 없으면 ok 이고 경로를 보인다', () => {
+    const dir = join(root, 'work');
+    const c = workDirCheck(dir, (p) => p.startsWith(root) && existsSync(p));
+    expect(c).toEqual({ key: 'workdir', name: '작업 디렉터리', status: 'ok', detail: dir });
+  });
+
+  test('Claude 로그인: 파일이 있으면 ok, 없으면 macOS·Linux 는 warn, Windows 는 fail', () => {
+    expect(loginCheck(true, 'Windows', 'x').status).toBe('ok');
+    expect(loginCheck(true, 'Linux', 'x', true).detail).toContain('USAGE_CREDENTIALS_FILE');
+    const mac = loginCheck(false, 'macOS', '/u/.claude/.credentials.json');
+    expect(mac.status).toBe('warn');
+    expect(mac.detail).toContain('키체인');
+    const linux = loginCheck(false, 'Linux', '/u/.claude/.credentials.json');
+    expect(linux.status).toBe('warn');
+    expect(linux.detail).toContain('/u/.claude/.credentials.json');
+    expect(linux.hint).toContain('서비스');
+    expect(loginCheck(false, 'Windows', 'x').status).toBe('fail');
+  });
+
+  test('Claude 로그인: USAGE_CREDENTIALS_FILE 로 지정한 파일이 없으면 OS 와 무관하게 그 경로를 보여 준다', () => {
+    for (const os of ['macOS', 'Linux', 'Windows']) {
+      const c = loginCheck(false, os, '/Users/me/.claude/.credential.json', true);
+      expect(c.status, os).toBe('warn');
+      expect(c.detail, os).toContain('USAGE_CREDENTIALS_FILE');
+      expect(c.detail, os).toContain('/Users/me/.claude/.credential.json');
+      expect(c.detail, os).not.toContain('키체인');
+    }
+  });
+
+  test('Git Bash: CLAUDE_CODE_GIT_BASH_PATH 를 먼저, 없으면 기본 위치, 못 찾으면 warn', () => {
+    const files = new Set(['D:/tools/bash.exe', 'C:/Program Files/Git/usr/bin/bash.exe']);
+    const isFile = (p: string) => files.has(p);
+    expect(gitBashCheck({ CLAUDE_CODE_GIT_BASH_PATH: 'D:/tools/bash.exe' }, 'C:/Users/me', isFile).detail).toBe('D:/tools/bash.exe');
+    expect(gitBashCheck({}, 'C:/Users/me', isFile).detail).toBe('C:/Program Files/Git/usr/bin/bash.exe');
+    expect(gitBashCheck({}, 'C:/Users/me', (p) => p === 'C:/Users/me/AppData/Local/Programs/Git/bin/bash.exe').status).toBe('ok');
+    const missing = gitBashCheck({ CLAUDE_CODE_GIT_BASH_PATH: 'D:/none.exe' }, 'C:/Users/me', () => false);
+    expect(missing.status).toBe('warn');
+    expect(missing.detail).toContain('D:/none.exe');
+    expect(missing.hint).toContain('Git for Windows');
+  });
+
+  test('도구: 버전이 나오면 ok, 아니면 정한 상태와 안내', async () => {
+    const { run, calls } = runner({ git: 'git version 2.50.1' });
+    expect(await toolCheck(run, 'git', 'Git', ['git', '--version'], 'fail', '설치')).toEqual({ key: 'git', name: 'Git', status: 'ok', detail: 'git version 2.50.1' });
+    expect(await toolCheck(run, 'node', 'Node.js', ['node', '--version'], 'warn', '설치하세요')).toEqual({
+      key: 'node',
+      name: 'Node.js',
+      status: 'warn',
+      detail: '찾지 못했습니다',
+      hint: '설치하세요',
+    });
+    expect(calls).toEqual(['git --version', 'node --version']);
+  });
+
+  test('데이터베이스: 내장 DB 를 읽어 SQLite 버전과 파일을 보이고, 읽지 못하면 fail', () => {
+    const ok = databaseCheck(database);
+    expect(ok.status).toBe('ok');
+    expect(ok.detail).toMatch(/^내장 DB\(SQLite \d+\.\d+\.\d+\) · :memory:$/);
+    const closed = openMemoryDatabase();
+    closed.close();
+    const bad = databaseCheck(closed);
+    expect(bad.status).toBe('fail');
+    expect(bad.hint).toContain('dev-agent.db');
+  });
+
+  test('요약: 가장 나쁜 상태와 개수', () => {
+    const c = (status: 'ok' | 'warn' | 'fail' | 'off') => ({ key: 'k', name: 'n', status, detail: '' });
+    expect(summarize([c('ok'), c('off')])).toEqual({ status: 'ok', fail: 0, warn: 0, total: 2 });
+    expect(summarize([c('ok'), c('warn'), c('warn')])).toEqual({ status: 'warn', fail: 0, warn: 2, total: 3 });
+    expect(summarize([c('warn'), c('fail')])).toEqual({ status: 'fail', fail: 1, warn: 1, total: 2 });
+  });
+});
+
+describe('설치 점검 — 전체', () => {
+  test('항목 순서는 Java 와 같고(Windows 가 아니면 Git Bash 없음), 응답에 설정 파일 경로를 싣는다', async () => {
+    writeFileSync(join(root, '.env'), 'GITLAB_ENABLED=true\nGITHUB_TOKEN=secret-token-value\n');
+    const r = await new Doctor(deps()).report();
+    expect(Object.keys(r)).toEqual(['status', 'fail', 'warn', 'total', 'checks', 'envFile']);
+    expect(r.checks.map((c) => c.key)).toEqual(['runtime', 'db', 'agent', 'login', 'git', 'messenger', 'github', 'legacyEnv', 'workdir', 'node']);
+    expect(r.envFile).toBe(join(root, '.env'));
+    const by = Object.fromEntries(r.checks.map((c) => [c.key, c]));
+    expect(by.runtime!.detail).toBe(`Linux · Bun ${Bun.version} · 홈 ${root}`);
+    expect(by.agent).toEqual({ key: 'agent', name: '코딩 에이전트(fake)', status: 'ok', detail: 'Claude Code CLI 2.1.336 (Claude Code)' });
+    expect(by.login!.status).toBe('warn'); // 로그인 파일 없음(Linux)
+    expect(by.git!.detail).toBe('git version 2.50.1');
+    expect(by.github!.status).toBe('warn'); // 꺼짐 — GitHub 를 부르지 않는다
+    expect(by.legacyEnv!.detail).toContain('GITLAB_ENABLED');
+    expect(by.workdir!.detail).toBe(join(root, 'work'));
+    expect(by.node!.detail).toBe('v22.11.0');
+    expect(r).toMatchObject({ status: 'warn', fail: 0, total: 10 });
+    expect(r.warn).toBe(r.checks.filter((c) => c.status === 'warn').length);
+    // 응답 어디에도 토큰 값이 없다(.env 의 값은 읽지 않고 키 이름만 본다)
+    expect(JSON.stringify(r)).not.toContain('secret-token-value');
+  });
+
+  test('Windows 면 Git Bash 를 마지막에 더하고, Git 이 없으면 fail', async () => {
+    // 로그인 파일은 기본 위치(~/.claude)를 본다 — Windows 는 그 파일이 유일한 저장소라 없으면 fail
+    const r = await new Doctor(deps({ os: 'Windows', credentialsFile: null, run: runner({}).run, osEnv: { CLAUDE_CODE_GIT_BASH_PATH: join(root, 'bash.exe') } })).report();
+    expect(r.checks.map((c) => c.key).at(-1)).toBe('bash');
+    expect(r.checks.find((c) => c.key === 'bash')!.status).toBe('warn');
+    const git = r.checks.find((c) => c.key === 'git')!;
+    expect(git.status).toBe('fail');
+    expect(git.hint).toContain('Git 을 설치하세요');
+    expect(r.checks.find((c) => c.key === 'login')!.status).toBe('fail');
+    expect(r.status).toBe('fail');
+  });
+
+  test('옛 키는 OS 환경변수에서도 찾는다(GITLAB_* 만)', async () => {
+    const r = await new Doctor(deps({ osEnv: { GITLAB_URL: 'x', DB_URL: 'y' } })).report();
+    expect(r.checks.find((c) => c.key === 'legacyEnv')!.detail).toBe('읽히지 않는 옛 키: GITLAB_URL');
+  });
+
+  test('60초 동안은 다시 재지 않고, refresh 면 다시 잰다', async () => {
+    let now = 1_000_000;
+    const { run, calls } = runner({ git: 'git version 2', node: 'v22' });
+    const doctor = new Doctor(deps({ run, now: () => now }));
+    await doctor.report();
+    expect(calls).toHaveLength(2);
+    now += DOCTOR_TTL_MS - 1;
+    await doctor.report();
+    expect(calls).toHaveLength(2);
+    await doctor.report(true);
+    expect(calls).toHaveLength(4);
+    now += DOCTOR_TTL_MS;
+    await doctor.report();
+    expect(calls).toHaveLength(6);
+  });
+
+  test('재는 중에 들어온 요청은 같은 결과를 기다린다(두 번 재지 않는다)', async () => {
+    let selfTests = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const agent = {
+      provider: 'fake',
+      selfTest: async () => {
+        selfTests++;
+        await gate;
+        return { ok: true, message: 'ok', elapsedMs: 0 };
+      },
+    };
+    const doctor = new Doctor(deps({ agent }));
+    const a = doctor.report(true);
+    const b = doctor.report(true);
+    release();
+    const [ra, rb] = await Promise.all([a, b]);
+    expect(selfTests).toBe(1);
+    expect(ra.checks).toBe(rb.checks);
+  });
+
+  test('항목 하나가 예외를 던져도 나머지를 내고, 그 항목은 오류 이름만 싣는다', async () => {
+    const messenger = {
+      health: (): PortHealth => {
+        throw new Error('https://api.telegram.org/botSECRET/getMe 실패');
+      },
+    };
+    const agent = { provider: 'fake', selfTest: () => Promise.reject(new TypeError('boom')) };
+    const r = await new Doctor(deps({ messenger, agent })).report();
+    expect(r.total).toBe(10);
+    expect(r.checks.find((c) => c.key === 'messenger')).toMatchObject({ status: 'fail', detail: '점검 중 오류(Error)' });
+    expect(r.checks.find((c) => c.key === 'agent')).toMatchObject({ status: 'fail', detail: '점검 중 오류(TypeError)' });
+    expect(JSON.stringify(r)).not.toContain('SECRET');
+  });
+
+  test('코딩 에이전트가 실패하면 fail + 설치 안내(CLAUDE_EXE_COMMAND)', async () => {
+    const agent = { provider: 'claude-agent-sdk', selfTest: async () => ({ ok: false, message: '실행 실패: ENOENT', elapsedMs: 1 }) };
+    const c = (await new Doctor(deps({ agent })).report()).checks.find((x) => x.key === 'agent')!;
+    expect(c).toMatchObject({ name: '코딩 에이전트(claude-agent-sdk)', status: 'fail', detail: '실행 실패: ENOENT' });
+    expect(c.hint).toContain('CLAUDE_EXE_COMMAND');
+  });
+
+  test('로그인 파일은 USAGE_CREDENTIALS_FILE 자리(사용량 화면과 같은 파일)를 본다', async () => {
+    const file = join(root, 'credentials.json');
+    writeFileSync(file, '{}');
+    const c = (await new Doctor(deps({ credentialsFile: file })).report()).checks.find((x) => x.key === 'login')!;
+    expect(c).toEqual({ key: 'login', name: 'Claude 로그인', status: 'ok', detail: '로그인 정보 있음(USAGE_CREDENTIALS_FILE)' });
+    mkdirSync(join(root, '.claude'));
+    writeFileSync(join(root, '.claude', '.credentials.json'), '{}');
+    const d = (await new Doctor(deps({ credentialsFile: null })).report()).checks.find((x) => x.key === 'login')!;
+    expect(d.detail).toBe('로그인 정보 있음(~/.claude)');
+  });
+
+  test('작업 디렉터리는 홈 기준으로 푼다', async () => {
+    const r = await new Doctor(deps({ issue: { enabled: false, label: 'ai-fix', workDir: '../agent-work' } })).report();
+    expect(r.checks.find((c) => c.key === 'workdir')!.detail).toBe(join(root, '..', 'agent-work'));
+  });
+});
+
+describe('설치 점검 — 도구 실행', () => {
+  test('출력 첫 줄을 돌려준다', async () => {
+    expect(await firstLine([process.execPath, '--version'])).toBe(Bun.version);
+  });
+
+  test('없는 명령·오류 종료·빈 출력·시간 초과는 null', async () => {
+    expect(await firstLine(['dev-agent-no-such-command-xyz', '--version'])).toBeNull();
+    expect(await firstLine([process.execPath, '--no-env-file', '-e', 'console.log("x"); process.exit(3)'])).toBeNull();
+    expect(await firstLine([process.execPath, '--no-env-file', '-e', '0'])).toBeNull();
+    const t0 = Date.now();
+    expect(await firstLine([process.execPath, '--no-env-file', '-e', 'await Bun.sleep(10000)'], 300)).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(5_000);
+  });
+
+  test('자식에게 앱의 비밀 변수를 넘기지 않는다', async () => {
+    const before = process.env.GITHUB_TOKEN;
+    process.env.GITHUB_TOKEN = 'leak-check';
+    try {
+      expect(await firstLine([process.execPath, '--no-env-file', '-e', 'console.log(process.env.GITHUB_TOKEN ?? "none")'])).toBe('none');
+    } finally {
+      if (before === undefined) {
+        delete process.env.GITHUB_TOKEN;
+      } else {
+        process.env.GITHUB_TOKEN = before;
+      }
+    }
+  });
+});
