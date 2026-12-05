@@ -101,7 +101,7 @@ a.chip:hover { border-color: var(--line2); color: var(--text); }
 .chev { display: inline-block; font-size: 10px; margin-left: 4px; transition: transform .15s; }
 .shut > .sec .chev, .sec.shut .chev, .shut > .askhd .chev { transform: rotate(-90deg); }
 
-/* ---------- 좌우 분할 손잡이(UI.splitter): 사이드바와 본문 사이 틈. 위치 값은 .body 의 padding(18/22/48)·gap(18)과 맞출 것 ---------- */
+/* ---------- 좌우 분할 손잡이(ui/SplitBody.tsx): 사이드바와 본문 사이 틈. 위치 값은 .body 의 padding(18/22/48)·gap(18)과 맞출 것 ---------- */
 .split { position: relative; }
 .splitter { position: absolute; top: 18px; bottom: 48px; left: calc(22px + var(--side-w, 340px)); width: 18px; cursor: col-resize; z-index: 5; touch-action: none; }
 .splitter::before { content: ""; display: block; position: sticky; top: calc(50vh - 20px); width: 4px; height: 40px; margin: 0 auto; border-radius: 4px; background: var(--line2); transition: background .15s; }
@@ -282,7 +282,7 @@ dialog[open]::backdrop { animation: dim .13s ease-out; }
 @keyframes pop { from { opacity: 0; transform: translateY(4px) scale(.985); } to { opacity: 1; transform: none; } }
 @keyframes dim { from { opacity: 0; } to { opacity: 1; } }
 .sitem, .titem, .irow, .ritem { transition: background .12s, border-color .12s, box-shadow .12s; }
-/* 세션·스레드 바꿔 끼우기(UI.swapOut/swapIn): 응답이 80ms 안에 오면 흐려지지 않고 바로 밀려 들어온다 */
+/* 세션·스레드 바꿔 끼우기(에이전트·리서치 화면이 붙이고 뗀다): 응답이 80ms 안에 오면 흐려지지 않고 바로 밀려 들어온다 */
 .swap-out { opacity: .45; pointer-events: none; transition: opacity .15s .08s; }
 .swap-in { animation: swapin .22s cubic-bezier(.2, .7, .2, 1); }
 @keyframes swapin { from { opacity: 0; transform: translateY(var(--dy, 12px)); } to { opacity: 1; transform: none; } }
