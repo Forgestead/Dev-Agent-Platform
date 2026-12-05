@@ -837,6 +837,27 @@ describe('대상 프로젝트 — 개발·배포 브랜치(설계서 4절)', () 
     expect(projects.verifyCommand('me/app')).toBeNull();
   });
 
+  test('설정 저장: 저장된 값과 같은 브랜치는 원격에 묻지 않는다(GitHub 가 안 돼도 검사 명령만 바꿀 수 있다)', async () => {
+    store('me/app');
+    writeProjectSettings(settings, 'me/app', { devBranch: 'develop', deployBranch: 'release' });
+    server.on('GET /repos/me/app', json(500, '{"message":"down"}'));
+    server.on('GET /repos/me/app/branches/develop', json(500, '{"message":"down"}'));
+    server.on('GET /repos/me/app/branches/release', json(500, '{"message":"down"}'));
+    server.on('GET /repos/me/app/branches/hotfix-base', json(500, '{"message":"down"}'));
+
+    // 화면은 칸 셋을 모두 보낸다 — 브랜치 둘은 그대로, 검사 명령만 바뀜
+    const ok = await projects.saveSettings('me/app', { devBranch: ' develop ', deployBranch: 'release', verifyCommand: './gradlew test' });
+    expect(ok.ok).toBe(true);
+    expect(projectSettingsOf(settings, 'me/app')).toEqual({ devBranch: 'develop', deployBranch: 'release', verifyCommand: './gradlew test' });
+    expect(server.requests.some((r) => r.pathAndQuery.includes('/branches/'))).toBe(false);
+
+    // 바뀐 브랜치는 지금처럼 원격에 묻는다
+    const changed = await projects.saveSettings('me/app', { deployBranch: 'hotfix-base' });
+    expect(changed.ok).toBe(false);
+    expect(changed.result).toStartWith('브랜치를 확인하지 못했습니다');
+    expect(projectSettingsOf(settings, 'me/app').deployBranch).toBe('release');
+  });
+
   test('묶음: 개발·배포 브랜치만 내보내고, 들여올 때는 대상·있는 브랜치만 받는다(검사 명령은 무시)', async () => {
     store('me/app');
     stubProject('me/app', 1);

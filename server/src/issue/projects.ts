@@ -618,7 +618,7 @@ export class IssueProjects {
   }
 
   /**
-   * 프로젝트 설정 저장(대상 프로젝트만). 브랜치는 이름 검사 + 원격에 있는지 확인, 검사 명령은 한 줄.
+   * 프로젝트 설정 저장(대상 프로젝트만). 브랜치는 저장된 값과 다를 때만 이름 검사 + 원격에 있는지 확인, 검사 명령은 한 줄.
    * 진행 중인 세션은 시작할 때 정한 기준 브랜치를 그대로 쓴다. 목록 고치기와 같은 줄에 선다(감지·묶음 합치기와 겹치지 않게).
    */
   saveSettings(path: string | null | undefined, input: ProjectSettingsInput): Promise<ActionResult> {
@@ -629,6 +629,7 @@ export class IssueProjects {
         return { ok: false, result: `'${wanted}' 는 대상 프로젝트가 아닙니다.` };
       }
       const changes: Partial<Record<keyof ProjectSettingsValues, string | null>> = {};
+      const saved = this.settingsOf(target);
       for (const key of ['devBranch', 'deployBranch'] as const) {
         const raw = input[key];
         if (raw == null) {
@@ -637,6 +638,11 @@ export class IssueProjects {
         const name = raw.trim();
         if (name === '') {
           changes[key] = null;
+          continue;
+        }
+        if (name === saved[key]) {
+          // 저장된 값 그대로(화면은 칸을 모두 보낸다): 원격에 다시 묻지 않는다 — GitHub 가 안 될 때도 검사 명령만 바꿀 수 있게
+          changes[key] = name;
           continue;
         }
         const problem = await this.#branchProblem(target, name);
