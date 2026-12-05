@@ -45,6 +45,11 @@ export interface IssueSessionView {
   readonly mergeSha: string | null;
   /** auto · human_button · human_github · unexpected */
   readonly mergeKind: string | null;
+  /** 사람 병합 버튼이 병합을 요청한 head(응답을 모른 채 남은 것 — 다음 확인이 맞춘다) */
+  readonly mergeAttemptSha: string | null;
+  readonly mergeAttemptAt: string | null;
+  /** 병합 대기에 들어간 시각 */
+  readonly mergeWaitSince: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
   /** 사람의 확인을 기다린다(DESIGN_WAIT·REVIEW_WAIT·MERGE_WAIT) */

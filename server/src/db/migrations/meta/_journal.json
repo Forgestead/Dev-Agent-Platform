@@ -15,6 +15,13 @@
       "when": 1796476182406,
       "tag": "0001_pr_flow",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796480079858,
+      "tag": "0002_pr_merge_attempt",
+      "breakpoints": true
     }
   ]
 }

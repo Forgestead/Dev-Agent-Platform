@@ -35,6 +35,8 @@ export function sessionView(s: IssueSession): IssueSessionView {
     updatedAt: s.updatedAt.toISOString(),
     ciSince: s.ciSince === null ? null : s.ciSince.toISOString(),
     mergedAt: s.mergedAt === null ? null : s.mergedAt.toISOString(),
+    mergeAttemptAt: s.mergeAttemptAt === null ? null : s.mergeAttemptAt.toISOString(),
+    mergeWaitSince: s.mergeWaitSince === null ? null : s.mergeWaitSince.toISOString(),
     waiting: isWaiting(s),
     active: isActive(s),
     pending: isPending(s),
@@ -121,6 +123,9 @@ export class IssueSessionStore {
         mergedAt: null,
         mergeSha: null,
         mergeKind: null,
+        mergeAttemptSha: null,
+        mergeAttemptAt: null,
+        mergeWaitSince: null,
         issueTitle: title,
         updatedAt: new Date(this.#now()),
       })
@@ -272,6 +277,9 @@ export class IssueSessionStore {
         mergedAt: s.mergedAt,
         mergeSha: s.mergeSha,
         mergeKind: s.mergeKind,
+        mergeAttemptSha: s.mergeAttemptSha,
+        mergeAttemptAt: s.mergeAttemptAt,
+        mergeWaitSince: s.mergeWaitSince,
         issueTitle: s.issueTitle,
         updatedAt: at,
       })
@@ -319,6 +327,9 @@ const COLUMNS = {
   mergedAt: issueSession.mergedAt,
   mergeSha: issueSession.mergeSha,
   mergeKind: issueSession.mergeKind,
+  mergeAttemptSha: issueSession.mergeAttemptSha,
+  mergeAttemptAt: issueSession.mergeAttemptAt,
+  mergeWaitSince: issueSession.mergeWaitSince,
   createdAt: issueSession.createdAt,
   updatedAt: issueSession.updatedAt,
 } as const;

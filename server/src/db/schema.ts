@@ -99,6 +99,14 @@ export const issueSession = sqliteTable(
     mergeSha: text('merge_sha'),
     /** auto · human_button · human_github · unexpected */
     mergeKind: text('merge_kind'),
+    /**
+     * 사람 병합(버튼)이 병합을 요청한 head(전체 40자)와 그 시각. 응답을 모른 채 끝났을 때(시간 초과·재시작) 다음 확인이 GitHub 의
+     * 병합 head 와 맞춰 `human_button` 으로 적는다 — `unexpected` 경고를 내지 않게. 실패가 확실하면 지운다
+     */
+    mergeAttemptSha: text('merge_attempt_sha'),
+    mergeAttemptAt: time('merge_attempt_at'),
+    /** 병합 대기에 들어간 시각(묶음 재촉의 「기다린 시간」 — updated_at 은 10분 확인이 바꾼다) */
+    mergeWaitSince: time('merge_wait_since'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
