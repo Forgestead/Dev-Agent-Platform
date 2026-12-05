@@ -7,6 +7,7 @@ import type { AppDatabase } from '../db/database.ts';
 import { issueRoutes } from '../http/issue-routes.ts';
 import { researchRoutes } from '../http/research-routes.ts';
 import { routineRoutes } from '../http/routine-routes.ts';
+import { workspaceRoutes } from '../http/workspace-routes.ts';
 import { IssueAgentService } from '../issue/agent-service.ts';
 import { IssueEventBus } from '../issue/event-bus.ts';
 import { GitRunner } from '../issue/git-runner.ts';
@@ -30,6 +31,10 @@ import { agentSettings } from '../setting/agent-settings.ts';
 import { Settings } from '../setting/settings.ts';
 import type { StatusSources } from '../system/status.ts';
 import { UsageLog } from '../usage/usage-log.ts';
+import { WorkspaceApprovals } from '../workspace/approvals.ts';
+import { WorkspaceCheckpoints } from '../workspace/checkpoints.ts';
+import { WorkspaceService } from '../workspace/service.ts';
+import { WorkspaceStore } from '../workspace/store.ts';
 
 /** 기동 때 한 번 조립하는 기능 모듈 묶음. */
 export interface Services {
@@ -104,11 +109,27 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
   const routines = new RoutineService(new RoutineStore(db), research, notifications);
   const researchScheduler = new ResearchScheduler(research, routines);
 
+  // ── 작업 공간: 사용자가 등록한 폴더에서 바로 일한다(저장소·GitHub 불필요). 이벤트 버스만 함께 쓴다.
+  // MCP·스킬 선택지(catalog)와 메신저(channel)는 그 기능을 옮길 때 끼운다 — 그때까지 저장한 선택은 그대로 둔다.
+  const workspaces = new WorkspaceService({
+    config: config.workspace,
+    port: config.port,
+    store: new WorkspaceStore(db),
+    agent,
+    events,
+    notifications,
+    approvals: new WorkspaceApprovals(),
+    // 되돌리기 지점(폴더 사본)은 작업 디렉터리 아래(저장소 밖)
+    checkpoints: new WorkspaceCheckpoints(resolve(config.home, config.issue.workDir, 'workspace-ckpt')),
+    models: () => agentConfig.models(),
+    usage,
+  });
+
   return {
-    routes: [issueRoutes({ service: issues, events, usage }), researchRoutes(research), routineRoutes(routines)],
+    routes: [issueRoutes({ service: issues, events, usage }), researchRoutes(research), routineRoutes(routines), workspaceRoutes(workspaces)],
     status: {
-      // 작업 중인 세션 수. 0 이 아니면 재시작을 막는다(작업 공간·플랫폼 관리는 옮길 때 더한다)
-      busy: () => issues.busySessionIds().length + (research.busy() ? 1 : 0),
+      // 작업 중인 세션 수. 0 이 아니면 재시작을 막는다(플랫폼 관리는 옮길 때 더한다). 작업 공간은 줄 선 요청도 센다
+      busy: () => issues.busySessionIds().length + (research.busy() ? 1 : 0) + workspaces.busy(),
       // 첫 실행 길잡이(메신저 연결은 메신저를 옮길 때 더한다)
       setup: () => (config.issue.enabled ? [] : ['GitHub 연결(이슈 에이전트·질의)']),
       db: () => 'embedded',
@@ -116,6 +137,7 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     async start() {
       await issues.start();
       research.start();
+      workspaces.start();
       issueScheduler.start();
       researchScheduler.start();
     },

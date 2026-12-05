@@ -101,9 +101,12 @@ export class Params {
   }
 }
 
-/** 주소 경로의 숫자 조각(`/sessions/12`). 숫자가 아니면 오류. */
+/**
+ * 주소 경로의 숫자 조각(`/sessions/12`). 숫자가 아니면 오류. 정확히 나타낼 수 있는 정수(2^53 미만)까지 받는다 —
+ * 작업 공간의 확인 id 는 2^52 아래의 무작위 수(16자리)다.
+ */
 export function pathId(value: string | undefined, name = 'id'): number {
-  if (value === undefined || !/^\d{1,15}$/.test(value)) {
+  if (value === undefined || !/^\d{1,16}$/.test(value) || !Number.isSafeInteger(Number(value))) {
     throw new ParamError(`정수가 아닙니다: ${name}`);
   }
   return Number(value);
