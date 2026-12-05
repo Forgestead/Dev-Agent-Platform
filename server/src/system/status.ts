@@ -11,7 +11,7 @@ export interface StatusSources {
   busy: () => number;
   /** 첫 실행 길잡이: 아직 채우지 않은 핵심 설정. */
   setup: () => string[];
-  /** DB 방식 표시. */
+  /** DB 방식 표시. 화면은 `embedded` 를 「내장」으로 보여 준다(홈 폴더의 SQLite 파일이 이것이다). */
   db: () => string;
 }
 

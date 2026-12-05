@@ -45,15 +45,31 @@ const SPAWNS =
  * 파일에 `cleanEnv` 가 있는지만 본다(호출마다 썼는지는 리뷰에서 본다).
  */
 test('자식 프로세스를 띄우는 소스는 child-env 를 쓴다', () => {
-  const root = resolve(import.meta.dir, '../src');
+  const server = resolve(import.meta.dir, '..');
   const offenders: string[] = [];
-  for (const file of sourceFiles(root)) {
-    const text = readFileSync(file, 'utf8');
-    if (SPAWNS.test(text) && !text.includes('cleanEnv')) {
-      offenders.push(relative(root, file));
+  // 개발 도구(scripts/)도 본다: 홈의 `.env` 를 채운 채 돌리면 같은 토큰이 환경에 있다
+  for (const dir of ['src', 'scripts']) {
+    for (const file of sourceFiles(join(server, dir))) {
+      const text = readFileSync(file, 'utf8');
+      if (SPAWNS.test(text) && !text.includes('cleanEnv')) {
+        offenders.push(relative(server, file));
+      }
     }
   }
   expect(offenders).toEqual([]);
+});
+
+test('앱과 개발 도구를 실행하는 스크립트는 Bun 의 자동 .env 읽기를 끈다', () => {
+  const pkg = JSON.parse(readFileSync(resolve(import.meta.dir, '../package.json'), 'utf8')) as {
+    scripts: Record<string, string>;
+  };
+  // `.ts` 파일을 바로 실행하는 스크립트(앱·개발 도구)는 모두 꺼야 한다. 빌드는 아래에서 따로 본다
+  const running = Object.entries(pkg.scripts).filter(([, c]) => /\.ts(\s|$)/.test(c) && !c.startsWith('bun build'));
+  expect(running.map(([name]) => name).sort()).toEqual(['check', 'db:generate', 'dev']);
+  for (const [name, command] of running) {
+    expect(command, name).toContain('--no-env-file');
+  }
+  expect(pkg.scripts.build).toContain('--no-compile-autoload-dotenv');
 });
 
 test('자식 프로세스를 띄우는 여러 표기를 알아본다', () => {

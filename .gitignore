@@ -33,3 +33,6 @@ pgdata-embedded/
 pg-bin/
 
 .taste-skill/
+
+# SQLite DB of the TypeScript backend (home folder = where it was started)
+dev-agent.db*
