@@ -65,6 +65,7 @@ describe('설치 점검 API', () => {
         github: githubConfig(undefined, undefined),
         githubClient: { probe: () => Promise.reject(new Error('x')), probeRepo: () => Promise.reject(new Error('x')) },
         projects: () => [],
+        prAutomation: () => false,
         agent: { provider: 'fake', selfTest: async () => ({ ok: true, message: 'ok', elapsedMs: 0 }) },
         messenger: { health: () => ({ provider: 'none', status: 'warn', summary: '', details: {} }) },
         database,

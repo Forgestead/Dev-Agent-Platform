@@ -109,13 +109,17 @@ export interface RepoList {
   readonly truncated: boolean;
 }
 
-/** 설치 점검용 결과(예외 없음). `kind` 가 null 이면 성공. `tokenExpiration` 은 응답 헤더 원문(없으면 null). */
+/**
+ * 설치 점검용 결과(예외 없음). `kind` 가 null 이면 성공. `tokenExpiration` 은 응답 헤더 원문(없으면 null).
+ * `acceptedPermissions` 는 `X-Accepted-GitHub-Permissions` 머리글 원문(예: `actions=read` — 거부됐을 때 빠진 권한 이름), 없으면 null.
+ */
 export interface Probe {
   readonly ok: boolean;
   readonly status: number;
   readonly kind: GitHubErrorKind | null;
   readonly message: string;
   readonly tokenExpiration: string | null;
+  readonly acceptedPermissions: string | null;
 }
 
 /** 만든 PR: 웹 주소와 번호. */
@@ -164,6 +168,8 @@ const API_VERSION = '2022-11-28';
 export const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
 /** 토큰 만료일 응답 헤더(fine-grained PAT 일 때만 온다). */
 export const EXPIRATION_HEADER = 'github-authentication-token-expiration';
+/** 요청에 필요한 권한(거부된 응답에 온다 — 설치 점검이 빠진 권한 이름으로 쓴다). */
+export const ACCEPTED_PERMISSIONS_HEADER = 'x-accepted-github-permissions';
 /** 이슈·코멘트 작성자로서 신뢰하는 author_association(저장소에 쓰기 관계가 있는 쪽). */
 const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -589,26 +595,27 @@ export class GitHubClient {
     try {
       parts = ownerRepo(repo);
     } catch {
-      return { ok: false, status: -1, kind: 'REJECTED', message: '저장소 형식 오류(owner/repo)', tokenExpiration: null };
+      return { ok: false, status: -1, kind: 'REJECTED', message: '저장소 형식 오류(owner/repo)', tokenExpiration: null, acceptedPermissions: null };
     }
     return this.probe(`/repos/${seg(parts[0])}/${seg(parts[1])}`);
   }
 
-  /** `apiPath`(예: `/user`)를 GET 해 상태·만료 헤더를 돌려준다. 예외를 던지지 않는다. 경로는 부르는 쪽이 만든 고정 글이어야 한다. */
+  /** `apiPath`(예: `/user`)를 GET 해 상태·만료 헤더·받아들이는 권한 머리글을 돌려준다. 예외를 던지지 않는다. 경로는 부르는 쪽이 만든 고정 글이어야 한다. */
   async probe(apiPath: string): Promise<Probe> {
     try {
       const raw = await this.#exchange('GET', apiPath);
       const tokenExpiration = raw.headers.get(EXPIRATION_HEADER);
+      const acceptedPermissions = raw.headers.get(ACCEPTED_PERMISSIONS_HEADER);
       if (isSuccess(raw.status)) {
-        return { ok: true, status: raw.status, kind: null, message: '', tokenExpiration };
+        return { ok: true, status: raw.status, kind: null, message: '', tokenExpiration, acceptedPermissions };
       }
       const e = this.#failure(raw);
-      return { ok: false, status: raw.status, kind: e.kind, message: e.message, tokenExpiration };
+      return { ok: false, status: raw.status, kind: e.kind, message: e.message, tokenExpiration, acceptedPermissions };
     } catch (e) {
       if (e instanceof GitHubError) {
-        return { ok: false, status: e.status, kind: e.kind, message: e.message, tokenExpiration: null };
+        return { ok: false, status: e.status, kind: e.kind, message: e.message, tokenExpiration: null, acceptedPermissions: null };
       }
-      return { ok: false, status: -1, kind: 'OTHER', message: 'GitHub 호출 실패', tokenExpiration: null };
+      return { ok: false, status: -1, kind: 'OTHER', message: 'GitHub 호출 실패', tokenExpiration: null, acceptedPermissions: null };
     }
   }
 

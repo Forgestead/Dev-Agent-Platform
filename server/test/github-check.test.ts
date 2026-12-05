@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 
 import { githubConfig } from '../src/config/github.ts';
-import { EXPIRATION_HEADER, GitHubClient } from '../src/issue/github-client.ts';
+import { EXPIRATION_HEADER, GitHubClient, type Probe } from '../src/issue/github-client.ts';
 import type { Check } from '../src/ops/check.ts';
-import { TOKEN_EXPIRY_WARN_DAYS, githubCheck, parseExpiry } from '../src/ops/github-check.ts';
+import { type GitHubProbe, TOKEN_EXPIRY_WARN_DAYS, githubCheck, parseExpiry } from '../src/ops/github-check.ts';
 
 /**
  * 설치 점검의 GitHub 항목(Java `GitHubCheckTest` 를 옮김): 토큰 없음·401·저장소 404·한도·만료 임박/없음/해석 불가.
@@ -281,5 +281,91 @@ describe('설치 점검 — GitHub', () => {
       expect(parseExpiry(bad), bad).toBeNull();
     }
     expect(TOKEN_EXPIRY_WARN_DAYS).toBe(14);
+  });
+});
+
+const OK_PROBE: Probe = { ok: true, status: 200, kind: null, message: '', tokenExpiration: null, acceptedPermissions: null };
+const NOT_FOUND_PROBE: Probe = { ok: false, status: 404, kind: 'NOT_ACCESSIBLE', message: 'GitHub 404', tokenExpiration: null, acceptedPermissions: null };
+
+interface CheckWithOptions {
+  readonly prAutomation: boolean;
+  /** `probe(path)` 의 경로별 결과. 없는 경로는 `/user` 면 성공, 그 밖은 404. */
+  readonly probes?: Readonly<Record<string, Probe>>;
+  /** 부른 `probe` 경로를 모은다. */
+  readonly calls?: string[];
+}
+
+/** 경로별 결과를 주는 가짜 점검 클라이언트로 GitHub 항목을 만든다(대상 저장소 `own/repo` — 읽기 가능, 만료일 없음). */
+async function checkWith(o: CheckWithOptions): Promise<Check> {
+  const client: GitHubProbe = {
+    probe: async (path: string) => {
+      o.calls?.push(path);
+      return o.probes?.[path] ?? (path === '/user' ? OK_PROBE : NOT_FOUND_PROBE);
+    },
+    probeRepo: async () => OK_PROBE,
+  };
+  return githubCheck({ enabled: true, label: 'ai-fix' }, githubConfig(TOKEN, undefined), client, ['own/repo'], NOW, { prAutomation: o.prAutomation });
+}
+
+describe('PR 뒤 자동화의 CI 읽기 권한', () => {
+  const ok = OK_PROBE;
+  const denied = (perm: string): Probe => ({ ok: false, status: 403, kind: 'NOT_ACCESSIBLE', message: 'GitHub 403', tokenExpiration: null, acceptedPermissions: perm });
+  const all = {
+    '/repos/own/repo/actions/workflows?per_page=1': ok,
+    '/repos/own/repo/commits/HEAD/status': ok,
+    '/repos/own/repo/commits/HEAD/check-runs?per_page=1': ok,
+  };
+
+  test('끄면 보지 않는다', async () => {
+    const calls: string[] = [];
+    const c = await checkWith({ prAutomation: false, probes: all, calls });
+    expect(c.detail).not.toContain('CI 읽기');
+    expect(calls).toEqual(['/user']);
+  });
+
+  test('켜면 첫 대상 저장소에서 Actions·Commit statuses·Checks 읽기를 본다', async () => {
+    const calls: string[] = [];
+    const c = await checkWith({ prAutomation: true, probes: all, calls });
+    expect(c.status).toBe('ok');
+    expect(c.detail).toContain('CI 읽기 권한 확인됨(Actions · Commit statuses · Checks)');
+    // 읽기 확인 문구는 그대로(쓰기·병합 권한은 조회로 알 수 없다)
+    expect(c.detail).toContain('읽기 확인됨 — 쓰기(푸시·PR·코멘트)는 첫 이슈로 확인하세요');
+    expect(calls).toEqual(['/user', ...Object.keys(all)]);
+  });
+
+  test('빠진 권한은 머리글의 이름으로 알리고 warn', async () => {
+    const c = await checkWith({ prAutomation: true, probes: {
+      '/repos/own/repo/actions/workflows?per_page=1': denied('actions=read'),
+      '/repos/own/repo/commits/HEAD/status': ok,
+      '/repos/own/repo/commits/HEAD/check-runs?per_page=1': denied('checks=read'),
+    } });
+    expect(c.status).toBe('warn');
+    expect(c.detail).toContain('CI 읽기 권한 부족: Actions(actions=read) · Checks(checks=read)');
+    expect(c.hint).toContain('PR 뒤 자동화는 CI 결과를 읽어야 합니다');
+  });
+
+  test('머리글이 없으면 이름만, 403·404 가 아닌 실패(한도·연결)는 부족으로 치지 않는다', async () => {
+    const limited: Probe = { ok: false, status: 429, kind: 'RATE_LIMITED', message: 'GitHub 429', tokenExpiration: null, acceptedPermissions: null };
+    const c = await checkWith({ prAutomation: true, probes: {
+      '/repos/own/repo/actions/workflows?per_page=1': limited,
+      '/repos/own/repo/commits/HEAD/status': NOT_FOUND_PROBE,
+      '/repos/own/repo/commits/HEAD/check-runs?per_page=1': ok,
+    } });
+    expect(c.detail).toContain('CI 읽기 권한 부족: Commit statuses');
+    expect(c.detail).not.toContain('Actions(');
+  });
+
+  test('읽을 수 있는 대상 저장소가 없으면 CI 권한을 보지 않는다', async () => {
+    const calls: string[] = [];
+    const client: GitHubProbe = {
+      probe: async (path: string) => {
+        calls.push(path);
+        return OK_PROBE;
+      },
+      probeRepo: async () => NOT_FOUND_PROBE,
+    };
+    const c = await githubCheck({ enabled: true, label: 'ai-fix' }, githubConfig(TOKEN, undefined), client, ['own/repo'], NOW, { prAutomation: true });
+    expect(c.detail).not.toContain('CI 읽기');
+    expect(calls).toEqual(['/user']);
   });
 });

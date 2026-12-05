@@ -53,6 +53,8 @@ export interface DoctorDeps {
   readonly githubClient: GitHubProbe;
   /** 대상 저장소(화면에서 고른 값이 먼저 — `IssueProjects.projects()`). */
   readonly projects: () => readonly string[];
+  /** PR 뒤 자동화가 켜져 있는가(PR 만들기 + 설정) — 켜져 있으면 GitHub 항목이 CI 읽기 권한도 본다. */
+  readonly prAutomation: () => boolean;
   /** 코딩 에이전트 포트. 토큰 없는 `selfTest()`(Claude Code `--version`)만 부른다. */
   readonly agent: Pick<CodingAgent, 'provider' | 'selfTest'>;
   /** 메신저 상태(`MessengerService`). 즉시 답하는 `health()` 만 부른다. */
@@ -121,7 +123,7 @@ export class Doctor {
       this.#safe('login', 'Claude 로그인', () => this.#login()),
       this.#safe('git', 'Git', () => toolCheck(this.#run, 'git', 'Git', ['git', '--version'], 'fail', gitHint(this.#os))),
       this.#safe('messenger', '메신저', () => messengerCheck(d.messenger.health())),
-      this.#safe('github', 'GitHub', () => githubCheck(d.issue, d.github, d.githubClient, d.projects(), new Date(this.#now()))),
+      this.#safe('github', 'GitHub', () => githubCheck(d.issue, d.github, d.githubClient, d.projects(), new Date(this.#now()), { prAutomation: d.prAutomation() })),
       this.#safe('legacyEnv', '옛 설정 키', () => legacyEnvCheck(findLegacyKeys(readEnvFile(join(d.home, ENV_FILE)).keys(), Object.keys(env)))),
       this.#safe('workdir', '작업 디렉터리', () => workDirCheck(resolve(d.home, d.issue.workDir || 'work'), this.#isFile)),
       this.#safe('node', 'Node.js', () =>

@@ -219,6 +219,8 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     github: config.github,
     githubClient: github,
     projects: () => projects.projects(),
+    // PR 을 만들지 않으면(ISSUE_CREATE_PR=false) PR 뒤 자동화도 돌지 않는다
+    prAutomation: () => config.issue.createPr && automation.prAutomation(),
     agent,
     messenger,
     database,

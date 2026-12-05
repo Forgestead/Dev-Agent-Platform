@@ -224,6 +224,15 @@ describe('GitHub 클라이언트', () => {
     expect(gone).toMatchObject({ ok: false, kind: 'NOT_ACCESSIBLE', status: 404, tokenExpiration: null });
   });
 
+  test('점검: 받아들이는 권한 머리글을 돌려준다(빠진 권한 안내용)', async () => {
+    server.on('GET /repos/own/repo/actions/workflows', json(403, '{"message":"Resource not accessible by personal access token"}', { 'X-Accepted-GitHub-Permissions': 'actions=read' }));
+    const p = await client().probe('/repos/own/repo/actions/workflows?per_page=1');
+    expect(p).toMatchObject({ ok: false, status: 403, acceptedPermissions: 'actions=read' });
+    // 머리글이 없거나 응답이 없으면 null, 형식이 틀린 저장소도
+    expect((await client().probe('/user')).acceptedPermissions).toBeNull();
+    expect((await client().probeRepo('../etc')).acceptedPermissions).toBeNull();
+  });
+
   test('응답이 없으면 무한정 기다리지 않고 제한 시간에 실패한다', async () => {
     server.on('GET /repos/own/slow', { status: 200, body: '{"id": 1}', delayMs: 3_000 });
     const fast = new GitHubClient(githubConfig(TOKEN, server.url), { timeoutMs: 300 });
