@@ -96,7 +96,17 @@ export function Workspace({ hash }: ScreenProps) {
   const busyRef = useRef(new Set<number>());
   const [projects, setProjects] = useState<readonly string[]>([]);
   const projSeq = useRef(0);
+  /** 첫 목록을 받아 처음 고를 것까지 골랐다(그 전에는 주소 변경·넘겨받은 글을 미룬다) */
   const firstLoaded = useRef(false);
+  /** 첫 목록 조회가 끝났을 때 풀리는 약속 — 처음 그릴 때의 조회와 주기 조회가 겹쳐 앞 것이 버려져도 실제로 반영된 조회를 기다린다 */
+  const ready = useRef<{ readonly promise: Promise<void>; readonly resolve: () => void } | null>(null);
+  if (ready.current === null) {
+    let resolve = () => {};
+    const promise = new Promise<void>((r) => {
+      resolve = r;
+    });
+    ready.current = { promise, resolve };
+  }
   const toldMissing = useRef<number | null>(null);
   const hashRef = useRef(hash);
   hashRef.current = hash;
@@ -298,6 +308,7 @@ export function Workspace({ hash }: ScreenProps) {
     ovRef.current = d;
     setOvState(d);
     if (!d.enabled) {
+      ready.current?.resolve();
       return;
     }
     const all = d.workspaces;
@@ -322,6 +333,7 @@ export function Workspace({ hash }: ScreenProps) {
         await selectWs(pick.id, pick.id === h.w && h.t !== null ? h.t : undefined);
       }
     }
+    ready.current?.resolve();
   };
 
   const loadProjects = async () => {
@@ -360,8 +372,9 @@ export function Workspace({ hash }: ScreenProps) {
   };
 
   useEffect(() => {
+    void loadOverview();
     void (async () => {
-      await loadOverview();
+      await ready.current?.promise;
       firstLoaded.current = true;
       takeDraft();
     })();
