@@ -322,6 +322,7 @@ export function Workspace({ hash }: ScreenProps) {
       setThreadsState([]);
       putConv(emptyConv(null));
       shell.setHash(SCREEN, '');
+      hashRef.current = ''; // 아래에서 옛 주소(#w=그 작업 공간)를 보고 「찾을 수 없습니다」를 띄우지 않게(다음 그리기 전이다)
     }
     if (selRef.current === null && all.length > 0) {
       const h = parseHash(hashRef.current);

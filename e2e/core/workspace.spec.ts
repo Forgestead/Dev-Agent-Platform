@@ -413,6 +413,28 @@ test('TC-044 작업 공간: 한 번 실패한 대화·파일 읽기는 다음 �
   expect(errors.filter((e) => !/status of 503/.test(e))).toEqual([]);
 });
 
+test('TC-044 작업 공간: 고른 작업 공간을 다른 창에서 해제하면 다른 것으로 옮기고 오류를 띄우지 않는다', { tag: ['@core'] }, async ({ page, request }) => {
+  const errors = collectErrors(page);
+  const dirX = mkdtempSync(join(tmpdir(), 'qa-ws-x-'));
+  const r = await request.post('/api/workspaces', { form: { path: dirX, name: 'qa-gone', mode: 'ask' } });
+  const id: number = (await r.json()).id;
+  try {
+    await page.clock.install(); // the list is re-read every 15 s — move the clock instead of waiting
+    const ui = await openScreen(page, `/workspace#w=${id}`);
+    const root = ui.locator('.scr-workspace');
+    await expect(root.locator('.whead .wname')).toHaveText('qa-gone');
+    await request.post(`/api/workspaces/${id}/delete`);
+    await page.clock.fastForward(16_000);
+    await expect(root.locator('.whead .wname')).toHaveText('qa-folder');
+    // counted once (a retrying toHaveCount(0) would just wait for a wrong toast to fade); the toast would come before the switch
+    expect(await page.locator('.toast.err').count()).toBe(0);
+    expect(errors).toEqual([]);
+  } finally {
+    await request.post(`/api/workspaces/${id}/delete`);
+    rmSync(dirX, { recursive: true, force: true });
+  }
+});
+
 test('TC-044 작업 공간: 등록 창에서 폴더를 바꾸면 파일 패널이 새 폴더를 처음부터 읽는다', { tag: ['@core'] }, async ({ page, request }) => {
   const errors = collectErrors(page);
   const dirA = mkdtempSync(join(tmpdir(), 'qa-ws-a-'));
