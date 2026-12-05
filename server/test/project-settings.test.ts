@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { type AppDatabase, openMemoryDatabase } from '../src/db/database.ts';
 import {
   KEY_PROJECT_SETTINGS,
+  MERGE_METHODS,
   projectSettingsOf,
   readProjectSettings,
   validBranchName,
+  validMergeMethod,
   validVerifyCommand,
   writeProjectSettings,
 } from '../src/issue/project-settings.ts';
@@ -54,6 +56,20 @@ describe('프로젝트 설정 저장', () => {
     for (const bad of ['', '-x', '/x', 'x/', 'x.', 'x.lock', 'a..b', 'a//b', 'a/.b', '.a', 'a b', 'a~1', 'a:b', 'a\\b', 'x'.repeat(201)]) {
       expect(validBranchName(bad), bad).toBe(false);
     }
+  });
+
+  test('병합 방식: merge·squash·rebase 만 남긴다(auto 는 저장하지 않는 값)', () => {
+    expect(MERGE_METHODS).toEqual(['merge', 'squash', 'rebase']);
+    expect(['merge', 'squash', 'rebase'].every((m) => validMergeMethod(m))).toBe(true);
+    for (const bad of ['auto', 'Merge', 'ff', '', null, 3]) {
+      expect(validMergeMethod(bad), String(bad)).toBe(false);
+    }
+    writeProjectSettings(settings, 'me/app', { devBranch: 'develop', mergeMethod: 'squash' });
+    expect(projectSettingsOf(settings, 'me/app')).toEqual({ devBranch: 'develop', mergeMethod: 'squash' });
+    writeProjectSettings(settings, 'me/app', { mergeMethod: 'auto' });
+    expect(readProjectSettings(settings)).toEqual({});
+    settings.set(KEY_PROJECT_SETTINGS, JSON.stringify({ 'me/a': { mergeMethod: 'octopus', deployBranch: 'main' }, 'me/b': { mergeMethod: 'rebase' } }));
+    expect(readProjectSettings(settings)).toEqual({ 'me/a': { deployBranch: 'main' }, 'me/b': { mergeMethod: 'rebase' } });
   });
 
   test('검사 명령은 한 줄·500자까지', () => {

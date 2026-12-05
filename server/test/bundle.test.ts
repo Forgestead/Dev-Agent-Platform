@@ -52,7 +52,7 @@ function setup(projects: string[] = []) {
   const agent = agentSettings(settings, config.agent);
   const mcp = new FakeMcp();
   const merged: string[][] = [];
-  const branches: Record<string, { devBranch?: string; deployBranch?: string }> = {};
+  const branches: Record<string, { devBranch?: string; deployBranch?: string; mergeMethod?: 'merge' | 'squash' | 'rebase' }> = {};
   const mergedBranches: unknown[] = [];
   const deps: BundleDeps = {
     skills,
@@ -159,11 +159,11 @@ describe('구성 묶음', () => {
     expect(r.result).toContain('대상 프로젝트 추가 1 · 거부 1');
   });
 
-  test('프로젝트 설정은 개발·배포 브랜치만 싣고, 가져올 때 대상 프로젝트를 합친 뒤에 합친다', async () => {
+  test('프로젝트 설정은 개발·배포 브랜치·병합 방식만 싣고, 가져올 때 대상 프로젝트를 합친 뒤에 합친다', async () => {
     const a = setup(['me/a']);
-    a.branches['me/a'] = { devBranch: 'develop', deployBranch: 'main' };
+    a.branches['me/a'] = { devBranch: 'develop', deployBranch: 'main', mergeMethod: 'squash' };
     const bundle = exportBundle(a.deps) as { settings: Record<string, unknown> };
-    expect(bundle.settings.projectSettings).toEqual({ 'me/a': { devBranch: 'develop', deployBranch: 'main' } });
+    expect(bundle.settings.projectSettings).toEqual({ 'me/a': { devBranch: 'develop', deployBranch: 'main', mergeMethod: 'squash' } });
     const json = JSON.parse(JSON.stringify(bundle));
     database.close();
     rmSync(tmp, { recursive: true, force: true });
@@ -172,7 +172,7 @@ describe('구성 묶음', () => {
     const r = await importBundle(b.deps, json);
 
     expect(b.merged).toEqual([['me/a']]);
-    expect(b.mergedBranches).toEqual([{ 'me/a': { devBranch: 'develop', deployBranch: 'main' } }]);
+    expect(b.mergedBranches).toEqual([{ 'me/a': { devBranch: 'develop', deployBranch: 'main', mergeMethod: 'squash' } }]);
     expect(r.result).toEndWith(' · 대상 프로젝트 추가 1 · 프로젝트 설정 1 · 거부 0');
   });
 

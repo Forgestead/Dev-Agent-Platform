@@ -877,4 +877,33 @@ describe('대상 프로젝트 — 개발·배포 브랜치(설계서 4절)', () 
     expect(await projects.mergeBranchSettings({})).toBeNull();
     expect(await projects.mergeBranchSettings(['me/app'])).toBeNull();
   });
+
+  test('병합 방식: 저장·auto 로 비우기·틀린 값 거부, 묶음에 싣고 받을 때도 검사한다(§6-4)', async () => {
+    store('me/app');
+    stubProject('me/app', 1);
+    expect(projects.mergeMethod('me/app')).toBeNull();
+    expect(await projects.saveSettings('me/app', { mergeMethod: 'ff' })).toEqual({ ok: false, result: '병합 방식은 auto·merge·squash·rebase 중 하나입니다.' });
+    expect((await projects.saveSettings('me/app', { mergeMethod: ' SQUASH ' })).ok).toBe(true);
+    expect(projects.mergeMethod('Me/App')).toBe('squash');
+    // 브랜치는 원격에 묻지 않고 병합 방식만 바꿀 수 있다
+    expect(server.requests.some((r) => r.pathAndQuery.includes('/branches/'))).toBe(false);
+    writeProjectSettings(settings, 'me/app', { ...projectSettingsOf(settings, 'me/app'), devBranch: 'develop', verifyCommand: './gradlew test' });
+    expect(projects.branchSettings()).toEqual({ 'me/app': { devBranch: 'develop', mergeMethod: 'squash' } });
+
+    const note = await projects.mergeBranchSettings({
+      'me/app': { mergeMethod: 'rebase' },
+      'ME/APP': { mergeMethod: 'ff' },
+    });
+    expect(note).toBe('프로젝트 설정 1 · 거부 1');
+    expect(projectSettingsOf(settings, 'me/app')).toEqual({ devBranch: 'develop', verifyCommand: './gradlew test', mergeMethod: 'rebase' });
+    // 틀린 병합 방식이 든 항목은 브랜치까지 통째로 거부한다
+    server.on('GET /repos/me/app/branches/release', branchOk('release'));
+    expect(await projects.mergeBranchSettings({ 'me/app': { deployBranch: 'release', mergeMethod: 'auto' } })).toBe('프로젝트 설정 0 · 거부 1');
+    expect(projectSettingsOf(settings, 'me/app').deployBranch).toBeUndefined();
+
+    expect((await projects.saveSettings('me/app', { mergeMethod: 'auto' })).ok).toBe(true);
+    expect(projects.mergeMethod('me/app')).toBeNull();
+    expect(projectSettingsOf(settings, 'me/app')).toEqual({ devBranch: 'develop', verifyCommand: './gradlew test' });
+    expect(projects.branchSettings()).toEqual({ 'me/app': { devBranch: 'develop' } });
+  });
 });

@@ -165,12 +165,14 @@ export interface BundleImportResult {
 
 // ---------------------------------------------------------------- 프로젝트 설정 · 이슈 자동화
 
-/** 프로젝트의 브랜치 설정. 구성 묶음에 싣는 것은 이 둘뿐이다. */
+/** 구성 묶음에 싣는 프로젝트 설정(브랜치 둘·병합 방식). 검사 명령은 싣지 않는다. */
 export interface ProjectBranchSettings {
   /** 개발 브랜치 — 보통 작업이 갈라지고 Draft PR 을 올리는 곳. 없으면 저장소 기본 브랜치. */
   readonly devBranch?: string;
   /** 배포 브랜치 — hotfix 가 갈라지고 PR 을 올리는 곳. 없으면 기본 브랜치가 main·master 면 그것, 아니면 main → master → 기본 브랜치 순으로 찾는다. */
   readonly deployBranch?: string;
+  /** PR 병합 방식(3.5.0). 없으면 auto — 저장소가 허용하는 것 중 merge → squash → rebase. */
+  readonly mergeMethod?: 'merge' | 'squash' | 'rebase';
 }
 
 /** 프로젝트 설정(`bot_setting.project_settings` 의 한 항목). */
@@ -195,6 +197,8 @@ export interface ProjectSettingsView {
   readonly envVerifyCommand: string | null;
   /** 대상이 아니거나 GitHub 조회가 실패했을 때 사람이 읽는 글. */
   readonly error: string | null;
+  /** PR 병합 방식. null = auto(저장소가 허용하는 것 중 merge → squash → rebase). 대상이 아니면 null. */
+  readonly mergeMethod: 'merge' | 'squash' | 'rebase' | null;
 }
 
 /** `GET /api/issue-automation` */
@@ -207,4 +211,14 @@ export interface IssueAutomationView {
   readonly verifyEnabled: boolean;
   /** 독립 리뷰어가 도는지(검증 켜짐 + `ISSUE_VERIFY_REVIEWER`). 아니면 PASS 가 생기지 않아 리뷰 확인 자동은 돌지 않는다. */
   readonly reviewerEnabled: boolean;
+  /** PR 뒤 자동화(`issue_pr_automation`). 실제 적용은 `createPr` 도 켜져 있을 때 */
+  readonly prAutomation: boolean;
+  /** .env 의 ISSUE_CREATE_PR — 꺼져 있으면 PR 을 만들지 않아 자동화가 적용되지 않는다 */
+  readonly createPr: boolean;
+  /** CI 대기 상한(분, `issue_ci_timeout_min`, 5~1440) */
+  readonly ciTimeoutMin: number;
+  /** CI 수정 반복 상한(회, `issue_ci_fix_max`, 0~10) */
+  readonly ciFixMax: number;
+  /** 병합 뒤 PR 브랜치 지우기(`issue_delete_branch`) */
+  readonly deleteBranch: boolean;
 }

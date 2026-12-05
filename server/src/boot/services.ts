@@ -229,7 +229,7 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     routes: [
       issueRoutes({ service: issues, events, usage }),
       // 설정 → 대상 프로젝트의 프로젝트 설정 칸·「이슈 자동화」 구획(이슈 에이전트가 꺼져 있어도 저장은 된다)
-      issueSettingsRoutes({ projects, automation, verify: verifier }),
+      issueSettingsRoutes({ projects, automation, verify: verifier, createPr: config.issue.createPr }),
       researchRoutes(research),
       routineRoutes(routines),
       workspaceRoutes(workspaces),

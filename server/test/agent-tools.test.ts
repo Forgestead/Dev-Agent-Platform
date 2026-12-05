@@ -197,6 +197,8 @@ describe('금지 목록', () => {
     const d = deny('FIX', true);
     expect(d).toContain('Bash(curl *api/project-settings*)');
     expect(d).toContain('Bash(curl *api/issue-automation*)');
+    // 사람 확인으로만 하는 병합(3.5.0)
+    expect(d).toContain('Bash(curl *api/issues-merge*)');
     expect('curl -s -X POST "http://127.0.0.1:8777/api/issue-automation?which=review&on=true"').toContain(
       needle(d.find((p) => p.includes('api/issue-automation'))!),
     );

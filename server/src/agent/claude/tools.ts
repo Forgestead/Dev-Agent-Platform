@@ -25,6 +25,8 @@ const MAINTAIN_DENIED_APIS: readonly string[] = [
   'api/issues-repos',
   'api/issues-start',
   'api/issues-list',
+  // 병합(사람 확인으로만 — 화면은 fromPage 도 요구한다)을 플랫폼 관리 세션이 curl 로 부르지 못하게(§6-4, 3.5.0)
+  'api/issues-merge',
   // 브랜치 규칙·검사 명령(셸 명령)·PR 전 확인 자동(3.4.0)
   'api/project-settings',
   'api/issue-automation',
