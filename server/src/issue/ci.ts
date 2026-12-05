@@ -1,0 +1,381 @@
+import type { CiCheckView, CiDetail } from '../api/agent.ts';
+
+/**
+ * CI 판정의 순수 부분(설계서 §2): GraphQL `statusCheckRollup` 응답 읽기·쪽 합치기, rollup 판정, 워크플로 YAML 이
+ * 이 PR 에서 도는지 맞추기, GHES GraphQL 주소, 로그 끝 자르기, 화면·프롬프트용 글.
+ * 바깥 호출(GitHub API·git)은 `github-client.ts`·`git-runner.ts` 가 하고, 상태 전이는 `agent-service.ts` 가 한다.
+ */
+
+/** CheckRun·StatusContext 를 한 모양으로 읽은 체크 한 줄. */
+export interface RollupCheck {
+  /** CheckRun · StatusContext */
+  readonly kind: 'run' | 'status';
+  readonly name: string;
+  /** CheckRun 만: QUEUED · IN_PROGRESS · COMPLETED … */
+  readonly status: string | null;
+  /** CheckRun: SUCCESS …, StatusContext: SUCCESS · PENDING · EXPECTED · FAILURE · ERROR */
+  readonly conclusion: string | null;
+  /** GraphQL isRequired */
+  readonly required: boolean;
+  /** detailsUrl · targetUrl */
+  readonly url: string | null;
+  /** CheckRun databaseId(Actions 면 작업 id) */
+  readonly runId: number | null;
+}
+
+/** PR 상태와 마지막 커밋의 체크. */
+export interface PullStatus {
+  /** OPEN · CLOSED · MERGED */
+  readonly state: string;
+  readonly merged: boolean;
+  readonly headRefOid: string;
+  readonly mergeStateStatus: string | null;
+  readonly mergeCommitSha: string | null;
+  readonly checks: readonly RollupCheck[];
+  /** 500개를 넘겨 다 읽지 못함 */
+  readonly truncated: boolean;
+}
+
+/** GraphQL 한 쪽. `next` 는 다음 쪽 커서(없으면 null). */
+export interface PullStatusPage {
+  readonly status: PullStatus;
+  readonly next: string | null;
+}
+
+export type CiVerdict =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'pending'; readonly waiting: readonly string[] }
+  | { readonly kind: 'success' }
+  | { readonly kind: 'failure'; readonly failed: readonly RollupCheck[] };
+
+export type PrEvent = 'pull_request' | 'pull_request_target';
+
+export interface WorkflowFile {
+  readonly path: string;
+  readonly text: string;
+}
+
+/** GraphQL 한 번으로 PR 상태와 마지막 커밋의 체크를 읽는다(§2-2). contexts 는 100개씩 쪽을 넘긴다. */
+export const PULL_STATUS_QUERY =
+  'query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){' +
+  'state merged headRefOid mergeStateStatus mergeCommit{oid} commits(last:1){nodes{commit{oid statusCheckRollup{state ' +
+  'contexts(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{__typename ' +
+  '... on CheckRun{name status conclusion isRequired(pullRequestNumber:$number) detailsUrl databaseId} ' +
+  '... on StatusContext{context state isRequired(pullRequestNumber:$number) targetUrl}}}}}}}}}}';
+
+/** contexts 를 읽는 쪽 수 상한(100개씩 — 정한 것 (q)). */
+export const MAX_CONTEXT_PAGES = 5;
+/** CI 가 있는데 체크가 하나도 안 생기면 이만큼 뒤 사람에게(§2-2). */
+export const NO_RUN_MS = 10 * 60_000;
+/** CI 가 없을 때 푸시 뒤 기다리는 시간(그사이 생긴 체크는 기다린다). */
+export const NO_CI_GRACE_MS = 2 * 60_000;
+export const LOG_TAIL_LINES = 200;
+/** 로그를 받아 올 실패 체크 수(정한 것 (p)). */
+export const MAX_FAILURE_LOGS = 3;
+/** 이 파일이 있으면 「CI 있음」(§2-1 의 3). */
+export const OTHER_CI_FILES: readonly string[] = ['Jenkinsfile', '.circleci/config.yml', '.travis.yml', 'azure-pipelines.yml'];
+
+const PASS_CONCLUSIONS = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
+const PENDING_CONTEXT = new Set(['PENDING', 'EXPECTED']);
+/** `types` 를 적은 pull_request 워크플로가 이 PR 의 푸시로 도는 종류. */
+const RUN_TYPES = new Set(['opened', 'synchronize', 'reopened']);
+
+/**
+ * GraphQL 응답 한 쪽을 읽는다. HTTP 200 이어도 `errors` 가 있거나 모양이 틀리면 던진다.
+ * 마지막 커밋이 PR head 가 아니면(옛 커밋의 결과) 체크를 버린다(§2-2).
+ */
+export function parsePullStatusPage(body: unknown): PullStatusPage {
+  if (!isRecord(body)) {
+    throw new Error('GraphQL 응답 모양이 다릅니다');
+  }
+  if (Array.isArray(body.errors) && body.errors.length > 0) {
+    const first: unknown = body.errors[0];
+    const message = isRecord(first) && typeof first.message === 'string' ? first.message : '알 수 없는 오류';
+    throw new Error(`GraphQL 오류: ${message.slice(0, 200)}`);
+  }
+  const data = isRecord(body.data) ? body.data : null;
+  const repo = data !== null && isRecord(data.repository) ? data.repository : null;
+  const pr = repo !== null && isRecord(repo.pullRequest) ? repo.pullRequest : null;
+  if (pr === null) {
+    throw new Error('PR 을 찾지 못했습니다');
+  }
+  if (typeof pr.headRefOid !== 'string' || typeof pr.state !== 'string') {
+    throw new Error('GraphQL 응답 모양이 다릅니다');
+  }
+  const headRefOid = pr.headRefOid;
+  const mergeCommit = isRecord(pr.mergeCommit) && typeof pr.mergeCommit.oid === 'string' ? pr.mergeCommit.oid : null;
+  const commits = isRecord(pr.commits) && Array.isArray(pr.commits.nodes) ? pr.commits.nodes : [];
+  const last: unknown = commits[commits.length - 1];
+  const commit = isRecord(last) && isRecord(last.commit) ? last.commit : null;
+
+  let checks: RollupCheck[] = [];
+  let next: string | null = null;
+  if (commit !== null && commit.oid === headRefOid && isRecord(commit.statusCheckRollup)) {
+    const contexts = isRecord(commit.statusCheckRollup.contexts) ? commit.statusCheckRollup.contexts : null;
+    const nodes = contexts !== null && Array.isArray(contexts.nodes) ? contexts.nodes : [];
+    checks = nodes.map(readNode).filter((c): c is RollupCheck => c !== null);
+    const info = contexts !== null && isRecord(contexts.pageInfo) ? contexts.pageInfo : null;
+    next = info !== null && info.hasNextPage === true && typeof info.endCursor === 'string' ? info.endCursor : null;
+  }
+  return {
+    status: {
+      state: pr.state,
+      merged: pr.merged === true,
+      headRefOid,
+      mergeStateStatus: typeof pr.mergeStateStatus === 'string' ? pr.mergeStateStatus : null,
+      mergeCommitSha: mergeCommit,
+      checks,
+      truncated: false,
+    },
+    next,
+  };
+}
+
+function readNode(n: unknown): RollupCheck | null {
+  if (!isRecord(n)) {
+    return null;
+  }
+  if (n.__typename === 'CheckRun') {
+    return {
+      kind: 'run',
+      name: str(n.name) ?? '',
+      status: str(n.status),
+      conclusion: str(n.conclusion),
+      required: n.isRequired === true,
+      url: str(n.detailsUrl),
+      runId: typeof n.databaseId === 'number' ? n.databaseId : null,
+    };
+  }
+  if (n.__typename === 'StatusContext') {
+    return {
+      kind: 'status',
+      name: str(n.context) ?? '',
+      status: null,
+      conclusion: str(n.state),
+      required: n.isRequired === true,
+      url: str(n.targetUrl),
+      runId: null,
+    };
+  }
+  return null;
+}
+
+/** 쪽을 합친다: 첫 쪽의 PR 상태에 뒤 쪽의 체크를 잇는다. */
+export function mergePages(first: PullStatus, more: readonly PullStatus[], truncated: boolean): PullStatus {
+  return { ...first, checks: [...first.checks, ...more.flatMap((m) => m.checks)], truncated };
+}
+
+/** 체크 하나의 결과: 통과 · 진행 중 · 실패. */
+export function checkOutcome(c: RollupCheck): 'pass' | 'pending' | 'fail' {
+  if (c.kind === 'run') {
+    if (c.status !== 'COMPLETED') {
+      return 'pending';
+    }
+    return PASS_CONCLUSIONS.has(c.conclusion ?? '') ? 'pass' : 'fail';
+  }
+  if (c.conclusion === 'SUCCESS') {
+    return 'pass';
+  }
+  return PENDING_CONTEXT.has(c.conclusion ?? '') ? 'pending' : 'fail';
+}
+
+/**
+ * rollup 판정(§2-2): 필수 체크(보호 규칙의 이름 + GraphQL isRequired)가 있으면 그것만, 없으면 생긴 체크 전부를 본다.
+ * 하나라도 실패면 실패, 아직 안 생긴 필수·진행 중이 있으면 진행 중, 다 읽지 못했으면(500개 넘음) 통과로 치지 않는다.
+ */
+export function rollupVerdict(checks: readonly RollupCheck[], requiredNames: readonly string[], truncated: boolean): CiVerdict {
+  const required = [...new Set([...requiredNames, ...checks.filter((c) => c.required).map((c) => c.name)])];
+  if (checks.length === 0 && required.length === 0) {
+    return truncated ? { kind: 'pending', waiting: [] } : { kind: 'none' };
+  }
+  const failed: RollupCheck[] = [];
+  const waiting: string[] = [];
+  // 기다릴 것: 필수가 있으면 그것들, 없으면 생긴 체크 전부(§2-2). 같은 이름이 여럿(다시 돌림)이면 진행 중 > 실패 > 통과 순으로 본다
+  const names = required.length > 0 ? required : [...new Set(checks.map((c) => c.name))];
+  for (const name of names) {
+    const same = checks.filter((c) => c.name === name);
+    if (same.length === 0) {
+      waiting.push(name); // 아직 생기지 않은 필수 체크
+      continue;
+    }
+    const outcomes = same.map(checkOutcome);
+    if (outcomes.includes('pending')) {
+      waiting.push(name);
+    } else if (outcomes.includes('fail')) {
+      failed.push(same.find((c) => checkOutcome(c) === 'fail')!);
+    }
+  }
+  // 하나라도 실패면 나머지를 기다리지 않는다 — 다음 푸시가 체크를 처음부터 다시 돌린다
+  if (failed.length > 0) {
+    return { kind: 'failure', failed };
+  }
+  if (waiting.length > 0 || truncated) {
+    return { kind: 'pending', waiting };
+  }
+  return { kind: 'success' };
+}
+
+/**
+ * 워크플로 파일 하나가 이 PR 에서 도는가(§2-1): `on` 의 세 모양(글·목록·객체), `types`·`branches`(-ignore)·`paths`(-ignore).
+ * 못 읽는 YAML 은 돈다고 본다 — 체크가 안 생기면 10분 뒤 사람에게 간다(못 읽어서 CI 없음으로 치는 쪽보다 안전).
+ */
+export function workflowApplies(text: string, event: PrEvent, base: string, changed: readonly string[]): boolean {
+  let doc: unknown;
+  try {
+    doc = Bun.YAML.parse(text);
+  } catch {
+    return true;
+  }
+  if (!isRecord(doc)) {
+    return true;
+  }
+  // YAML 1.1 은 `on` 을 참(true)으로 읽는다 — 키가 "true" 가 된다
+  const on = doc.on ?? doc.true;
+  if (typeof on === 'string') {
+    return on === event;
+  }
+  if (Array.isArray(on)) {
+    return on.includes(event);
+  }
+  if (!isRecord(on) || !(event in on)) {
+    return false;
+  }
+  const f = on[event];
+  if (!isRecord(f)) {
+    return true; // `pull_request:`(값 없음)
+  }
+  if (Array.isArray(f.types) && !f.types.some((t) => RUN_TYPES.has(String(t)))) {
+    return false;
+  }
+  if (Array.isArray(f.branches) && !matchList(f.branches, base)) {
+    return false;
+  }
+  if (Array.isArray(f['branches-ignore']) && matchList(f['branches-ignore'], base)) {
+    return false;
+  }
+  const paths = f.paths;
+  if (Array.isArray(paths) && !changed.some((p) => matchList(paths, p))) {
+    return false;
+  }
+  // 바꾼 파일이 0개면 every 가 참이라 「돌지 않음」 — GitHub 도 바꾼 파일이 없는 PR 에서 paths 거르기 워크플로를 돌리지 않는다
+  const ignored = f['paths-ignore'];
+  if (Array.isArray(ignored) && changed.every((p) => matchList(ignored, p))) {
+    return false;
+  }
+  return true;
+}
+
+/** GitHub 거르기 목록: 앞에서부터 보고, `!` 로 시작하면 맞은 것을 뺀다. */
+function matchList(patterns: readonly unknown[], value: string): boolean {
+  let hit = false;
+  for (const raw of patterns) {
+    const p = String(raw);
+    if (p.startsWith('!')) {
+      if (new Bun.Glob(p.slice(1)).match(value)) {
+        hit = false;
+      }
+    } else if (new Bun.Glob(p).match(value)) {
+      hit = true;
+    }
+  }
+  return hit;
+}
+
+/**
+ * 이 PR 에서 도는 워크플로 경로: PR head 의 파일 중 `pull_request` 로 도는 것 + base 의 파일 중 `pull_request_target` 으로
+ * 도는 것(경로 중복 없이, head 쪽 먼저). `active` 가 있으면(켜진 워크플로 경로) 그 안의 것만.
+ */
+export function workflowsApplying(
+  head: readonly WorkflowFile[],
+  baseFiles: readonly WorkflowFile[],
+  base: string,
+  changed: readonly string[],
+  active: ReadonlySet<string> | null,
+): string[] {
+  const out: string[] = [];
+  const add = (path: string): void => {
+    if (!out.includes(path) && (active === null || active.has(path))) {
+      out.push(path);
+    }
+  };
+  for (const w of head) {
+    if (workflowApplies(w.text, 'pull_request', base, changed)) {
+      add(w.path);
+    }
+  }
+  for (const w of baseFiles) {
+    if (workflowApplies(w.text, 'pull_request_target', base, changed)) {
+      add(w.path);
+    }
+  }
+  return out;
+}
+
+/** REST 주소 → GraphQL 주소. GHES 는 `…/api/v3` → `…/api/graphql`. */
+export function graphqlUrl(apiUrl: string): string {
+  const base = apiUrl.replace(/\/+$/, '');
+  return base.endsWith('/api/v3') ? `${base.slice(0, -'/v3'.length)}/graphql` : `${base}/graphql`;
+}
+
+/** 글의 마지막 n 줄(끝의 빈 줄은 뺀다, 줄바꿈은 `\n`). */
+export function tailLines(text: string, n: number): string {
+  const lines = text.split(/\r?\n/);
+  while (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+  return lines.slice(Math.max(0, lines.length - n)).join('\n');
+}
+
+/** 화면용 체크 줄. */
+export function toCheckViews(checks: readonly RollupCheck[]): CiCheckView[] {
+  return checks.map((c) => ({
+    name: c.name,
+    outcome: checkOutcome(c),
+    status: c.kind === 'run' ? (c.status === 'COMPLETED' ? (c.conclusion ?? 'COMPLETED') : (c.status ?? 'PENDING')) : (c.conclusion ?? 'PENDING'),
+    required: c.required,
+    url: c.url,
+  }));
+}
+
+/** 수정 프롬프트에 싣는 실패 글: 실패한 검사 명령 · 실패한 CI 체크 · 로그 끝. */
+export function ciFailureText(detail: Pick<CiDetail, 'failure' | 'checks' | 'local'>): string {
+  const out: string[] = [];
+  if (detail.local !== null && !detail.local.ok) {
+    out.push(`## 실패한 검사 명령: ${detail.local.command}\n\`\`\`text\n${tailLines(detail.local.output, LOG_TAIL_LINES)}\n\`\`\``);
+  }
+  const failed = detail.checks.filter((c) => c.outcome === 'fail');
+  if (failed.length > 0) {
+    out.push(`## 실패한 CI 체크\n${failed.map((c) => `- ${c.name} (${c.status}${c.required ? ', 필수' : ''})${c.url === null ? '' : ` ${c.url}`}`).join('\n')}`);
+  }
+  for (const l of detail.failure?.logs ?? []) {
+    if (l.tail !== null && l.tail.trim() !== '') {
+      out.push(`## 로그 끝: ${l.name}\n\`\`\`text\n${l.tail}\n\`\`\``);
+    }
+  }
+  return out.join('\n\n');
+}
+
+/** `issue_session.ci_detail` 을 읽는다. 모양이 틀리면 null. */
+export function parseCiDetail(text: string | null | undefined): CiDetail | null {
+  if (text === null || text === undefined || text === '') {
+    return null;
+  }
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord(v) || typeof v.headSha !== 'string' || !Array.isArray(v.checks)) {
+    return null;
+  }
+  return v as unknown as CiDetail;
+}
+
+function str(v: unknown): string | null {
+  return typeof v === 'string' ? v : null;
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
