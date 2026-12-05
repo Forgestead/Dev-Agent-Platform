@@ -24,7 +24,8 @@ export function systemPrompt(repoDir: string, port: number, windows: boolean = i
     '- .env 는 읽지도 고치지도 출력하지도 마세요(토큰·비밀번호). 설정 키는 .env.example·README 와 CLAUDE.md 로 확인하고, ' +
     '.env 를 바꿔야 하면 사용자에게 무엇을 넣을지 알려 주세요.\n' +
     '- 코드를 고쳤으면 확인을 통과시킵니다. `server/` 는 `bun --no-env-file --cwd server test` 와 `bun run --no-env-file --cwd server typecheck`(빌드는 `bun run --no-env-file --cwd server build` — `--no-env-file` 을 빼면 거부됩니다), ' +
-    '화면 스크립트(`server/static`)는 `node --check`. 실패한 채로 끝내지 말고, 못 고쳤으면 무엇이 실패하는지 그대로 알리세요.\n' +
+    '화면(`web/`)은 `bun --no-env-file --cwd web test`·`bun run --no-env-file --cwd web typecheck`, 그리고 `bun run --no-env-file --cwd web build` 로 다시 빌드합니다' +
+    '(떠 있는 플랫폼이 다음 요청부터 새 화면을 내줍니다). 실패한 채로 끝내지 말고, 못 고쳤으면 무엇이 실패하는지 그대로 알리세요.\n' +
     '- 커밋은 사용자가 요청했을 때 합니다. 요청이 없었다면 변경 내용을 요약하고 커밋할지 물어보세요. ' +
     '커밋 메시지는 CLAUDE.md 의 규칙(`git log` 의 기존 형식)을 따릅니다.\n' +
     `- 명령은 경로·\`cd …&&\` 없이 그대로 실행합니다(현재 디렉터리가 저장소 루트, 접두가 달라지면 권한에서 거부됨 — \`server/\` 는 위의 \`bun --no-env-file --cwd server …\` 형태로).${shellNote}\n` +
