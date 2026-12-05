@@ -6,7 +6,7 @@ import { abbreviate, commitTypeFor } from './texts.ts';
 /**
  * 이슈 에이전트 프롬프트: 시스템 프롬프트(참고 저장소 안내 포함), 분석 요청, 수정 요청.
  *
- * 출력 틀의 절 제목(`## 작업 유형`·`## 변경 요약`·`## 커밋 메시지` …)은 계약이다 — `texts.ts` 의 해석 함수와
+ * 출력 틀의 절 제목(`## 작업 유형`·`## 변경 요약`·`## 커밋 메시지`·`## 반박` …)은 계약이다 — `texts.ts` 의 해석 함수와
  * 에이전트 화면의 강조 규칙이 이 제목을 본다. 바꾸면 둘 다 함께 고친다.
  */
 export class IssuePrompts {
@@ -63,7 +63,51 @@ export class IssuePrompts {
       `${commitTypeFor(s.workType)} 권장), 빈 줄, 본문 2~5줄. 마지막 줄에 'Resolves #${s.issueNumber}')`
     );
   }
+
+  /** CI 실패 수정(PR_FIXING, 같은 수정 세션을 잇는다). `failure` 는 `ci.ts` 의 `ciFailureText`(실패한 체크·검사 명령·로그 끝). */
+  ciFixPrompt(s: Pick<IssueSession, 'prNumber' | 'branchName' | 'baseBranch' | 'defaultBranch'>, failure: string, round: number, max: number): string {
+    return (
+      `PR #${s.prNumber}(${s.branchName} → ${s.baseBranch ?? s.defaultBranch})의 CI 가 실패했습니다. 자동 수정 ${round}/${max}회차입니다.\n` +
+      '아래 실패 내역을 보고 원인을 찾아 고치세요.\n' +
+      '- 실패가 이번 변경과 무관하거나(원래 깨져 있던 테스트·시간에 따라 흔들리는 테스트·CI 환경 문제) 코드로 고칠 수 없으면 코드를 바꾸지 말고 `## 반박` 절에 근거를 적으세요.\n' +
+      '- 테스트를 지우거나 건너뛰게 해서 통과시키지 마세요.\n' +
+      '- git 으로 커밋/브랜치/푸시를 하지 마세요. 커밋은 봇이 처리합니다.\n\n' +
+      `${failure.trim() === '' ? '(실패 내역을 읽지 못했습니다 — 작업트리에서 빌드·테스트를 돌려 원인을 찾으세요)' : failure.trim()}\n\n` +
+      PR_FIX_FORMAT
+    );
+  }
+
+  /** 병합 대기에서 사람이 준 피드백(PR_FIXING). */
+  prFeedbackPrompt(s: Pick<IssueSession, 'prNumber' | 'branchName'>, feedback: string): string {
+    return (
+      `PR #${s.prNumber}(${s.branchName})에 대한 사용자 피드백입니다. 반영해 코드를 고치세요.\n\n사용자 피드백:\n${feedback}\n\n` +
+      '- 피드백이 질문이거나 고칠 것이 없으면 코드를 바꾸지 말고 `## 반박` 절에 답·근거를 적으세요.\n' +
+      '- git 으로 커밋/브랜치/푸시를 하지 마세요. 커밋은 봇이 처리합니다.\n\n' +
+      PR_FIX_FORMAT
+    );
+  }
+
+  /** 이어 쓸 수정 세션이 없을 때(세션 기록이 지워짐) 새 세션에 주는 PR 맥락. 뒤에 본 요청(CI 실패·피드백)을 붙인다. */
+  prFreshPrompt(s: Pick<IssueSession, 'issueNumber' | 'issueTitle' | 'prNumber' | 'branchName' | 'baseBranch' | 'defaultBranch'>, rangeDiff: string): string {
+    return (
+      `이 작업트리는 이슈 #${s.issueNumber}「${s.issueTitle}」을 고친 PR #${s.prNumber}(${s.branchName} → ${s.baseBranch ?? s.defaultBranch})의 브랜치입니다. ` +
+      '앞의 수정 세션을 이어 쓸 수 없어 새 세션으로 시작합니다. 아래는 지금까지 PR 에 올린 변경입니다(생략될 수 있음).\n\n' +
+      `--- PR 변경(기준 브랜치와의 차이) ---\n${rangeDiff}\n--- 끝 ---\n`
+    );
+  }
+
+  /** PR 수정 뒤 봇 검사가 실패했을 때 같은 세션에 한 번 더. */
+  prChecksPrompt(report: string): string {
+    return `방금 고친 코드로 봇 검사를 돌렸더니 실패했습니다. 아래 결과를 보고 고치세요.\n\n${report}\n\n- git 으로 커밋/브랜치/푸시를 하지 마세요.\n\n${PR_FIX_FORMAT}`;
+  }
 }
+
+/** PR 수정의 출력 틀. `## 반박` 은 `texts.ts` 의 `rebuttalOf` 가 읽는다(계약). 커밋 메시지는 봇이 정하므로 묻지 않는다. */
+const PR_FIX_FORMAT =
+  '완료 후 다음 형식으로만 출력하세요(전체 1000자 이내):\n' +
+  '## 변경 요약\n(파일별 한 줄. 바꾸지 않았으면 「없음」)\n' +
+  '## 검증 결과\n(실행한 검사·테스트와 결과)\n' +
+  '## 반박\n(코드를 바꾸지 않은 까닭·질문의 답. 바꿨으면 「없음」)';
 
 const ANALYZE_FORMAT = `
 --- 출력 형식 (이 형식 그대로, 전체 2000자 이내) ---

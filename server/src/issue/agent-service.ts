@@ -1,7 +1,7 @@
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { AgentTimeoutError, type CodingAgent, type RunInfo, type RunResult, tokensText, UsageLimitError } from '../agent/coding-agent.ts';
+import { AgentTimeoutError, type CodingAgent, isSessionMissing, type RunInfo, type RunResult, tokensText, UsageLimitError } from '../agent/coding-agent.ts';
 import type { CiDetail, CiPresence, CreateIssueResult, OpenIssueItem, OpenIssueList, StartIssueResult } from '../api/agent.ts';
 import type { IssueConfig } from '../config/issue.ts';
 import { log } from '../log.ts';
@@ -9,6 +9,7 @@ import { type Alerts, errorText } from '../ops/alerts.ts';
 import type { AgentModels } from '../setting/agent-settings.ts';
 import type { IssueAutomation } from './automation.ts';
 import {
+  ciFailureText,
   LOG_TAIL_LINES,
   MAX_FAILURE_LOGS,
   NO_CI_GRACE_MS,
@@ -83,16 +84,25 @@ import {
   parseSelfReply,
   parseWorkType,
   REASON_AUTOMATION_OFF,
+  REASON_CHECKS_FAILED,
   REASON_DIRTY,
+  REASON_LIMIT,
   REASON_LOCAL_PASS,
   REASON_NO_CHECKS,
   REASON_NO_REVIEW,
   REASON_NO_RUN,
+  REASON_NOTHING,
   reasonCheckError,
+  reasonFixFailed,
   reasonFixMax,
   reasonForeign,
   reasonHeadBehind,
+  reasonPushFailed,
+  reasonRebuttal,
+  reasonSyncFailed,
   reasonTimeout,
+  reasonWorktree,
+  rebuttalOf,
   section,
   shortSha,
   splitSessionRef,
@@ -272,6 +282,9 @@ type PrOutcome =
   | { readonly kind: 'wait'; readonly reason: string; readonly ciState: string; readonly detail: CiDetail | null }
   | { readonly kind: 'fix'; readonly ciState: 'failure' | 'local_failure'; readonly detail: CiDetail }
   | { readonly kind: 'stay'; readonly ciState: string | null; readonly detail: CiDetail | null };
+
+/** PR 에 커밋을 더하는 수정(PR_FIXING): CI 실패(`ci`) 또는 병합 대기에서 사람의 피드백(`human`). */
+type PrFixJob = { readonly kind: 'ci' } | { readonly kind: 'human'; readonly feedback: string };
 
 /** 확인하는 사이 세션이 PR 확인 상태를 벗어났다(중단·병합 뒤 정리) — 결과 없이 조용히 물러난다(N11). */
 class SessionLeftPrStage extends Error {
@@ -1012,8 +1025,9 @@ export class IssueAgentService {
   // ---------------------------------------------------------------- 상태 전이 (작업 줄)
 
   /**
-   * 자리(동시 처리 수)가 남으면 READY → NEW 순으로 다음 건을 시작한다. 선분석이 끝난(READY) 세션이 있으면 분석 없이
-   * 바로 설계안을 보여 주고, 없으면 NEW 세션을 분석한다. 그다음 선분석을 할 수 있는지 본다.
+   * 자리(동시 처리 수)가 남으면 CI 실패 수정 → READY → NEW 순으로 다음 건을 시작한다. PR 을 올린 일의 CI 실패 수정이 새 이슈보다
+   * 먼저다(오래된 순). 선분석이 끝난(READY) 세션이 있으면 분석 없이 바로 설계안을 보여 주고, 없으면 NEW 세션을 분석한다.
+   * 그다음 선분석을 할 수 있는지 본다.
    */
   #startNextIfIdle(): void {
     const { usage, sessions } = this.#d;
@@ -1022,7 +1036,21 @@ export class IssueAgentService {
       return; // 리셋 뒤 스캔 주기에서 다시 시도한다
     }
     this.#resumeAfterLimit(); // 한도로 멈춰 둔 세션부터 잇는다(자리를 세기 전에 — 다시 이은 세션도 활성 건이다)
-    const slots = this.#concurrency - this.#activeCount();
+    let slots = this.#concurrency - this.#activeCount();
+    // 확인 중(#checking)인 세션도 집는다: 확인의 #apply('fix') 가 바로 여기를 부른다(확인 표시는 그 직후 지워진다)
+    for (const s of sessions.findInStates([CI_WAIT])) {
+      if (slots <= 0) {
+        break;
+      }
+      if ((s.ciState !== 'failure' && s.ciState !== 'local_failure') || this.#queue.isBusy(s.id)) {
+        continue;
+      }
+      if (this.#claimPrFix(s)) {
+        slots -= 1;
+        const id = s.id;
+        this.#queue.submitFor(id, () => this.#prFix(id, { kind: 'ci' }));
+      }
+    }
     for (let i = 0; i < slots; i++) {
       const ready = sessions.findReady();
       if (ready !== null) {
@@ -2823,6 +2851,313 @@ export class IssueAgentService {
         : `${PFX}완료 ${sessionRef(s)} 병합 → ${base} (${shortSha(mergeSha)}) — ${s.issueTitle}\nPR: ${s.prUrl ?? ''}${note}`,
     );
     this.#startNextIfIdle();
+  }
+
+  // ---------------------------------------------------------------- PR 수정 (PR_FIXING — CI 실패·사람 피드백)
+
+  /**
+   * 칸 하나를 받아 CI 실패 수정을 시작한다. 그 사이 자동화를 껐거나 상한을 낮췄으면 사람에게 넘기고 false.
+   * 칸 고르기 안에서 불리므로 `#toMergeWait` 가 다음 건을 다시 고르지 않게 한다. 회차는 여기서 센다.
+   */
+  #claimPrFix(s: IssueSession): boolean {
+    if (!this.prAutomationOn()) {
+      this.#toMergeWait(s, REASON_AUTOMATION_OFF, { next: false });
+      return false;
+    }
+    const max = this.#d.automation.ciFixMax();
+    if (s.ciFixRounds >= max) {
+      this.#toMergeWait(s, reasonFixMax(max), { next: false });
+      return false;
+    }
+    s.ciFixRounds += 1;
+    s.waitReason = null;
+    this.#transition(s, PR_FIXING);
+    return true;
+  }
+
+  /** PR_FIXING 그대로이고 중단 표시가 없으면 DB 의 최신 세션, 아니면 null — 중단·GitHub 쪽 끝맺음이 상태를 가져갔다. */
+  #stillFixing(id: number): IssueSession | null {
+    if (this.#abortRequested.has(id)) {
+      return null;
+    }
+    const s = this.#d.sessions.find(id);
+    return s !== null && s.state === PR_FIXING ? s : null;
+  }
+
+  /** PR_FIXING 이 그대로일 때만 사람에게(MERGE_WAIT). 실패로 닫지 않는다 — PR 은 살아 있다. */
+  #prFixToWait(id: number, reason: string): void {
+    const s = this.#stillFixing(id);
+    if (s === null) {
+      return;
+    }
+    this.#d.events.emit(id, INFO, `PR 수정 멈춤 → 병합 대기: ${abbreviate(reason, 200)}`);
+    this.#toMergeWait(s, reason);
+  }
+
+  /**
+   * PR 에 커밋을 더하는 수정: 작업트리 → 원격과 맞춤 → 같은 수정 세션 → 봇 검사 → 커밋·푸시 → 새 head 로 CI_WAIT.
+   * 예외를 밖으로 내지 않는다 — 예상하지 못한 예외(git·검사 호출)도 사람에게 넘긴다. 끝나면 중단 표시를 지운다(N5):
+   * 중단이면 줄 선 `#abort` 가 상태를 맡고, 남은 표시가 다음 수정·실행을 막지 않게.
+   */
+  async #prFix(id: number, job: PrFixJob): Promise<void> {
+    try {
+      await this.#prFixSteps(id, job);
+    } catch (e) {
+      if (this.#stillFixing(id) !== null) {
+        this.#d.events.emit(id, ERROR, `PR 수정 중 오류: ${abbreviate(messageOf(e), 300)}`, errorText(e));
+        this.#prFixToWait(id, reasonFixFailed(messageOf(e)));
+      }
+    } finally {
+      this.#abortRequested.delete(id);
+    }
+  }
+
+  async #prFixSteps(id: number, job: PrFixJob): Promise<void> {
+    const { events, notifier, git, refs, prompts, verifier, sessions } = this.#d;
+    let s = this.#stillFixing(id);
+    if (s === null) {
+      return;
+    }
+    const human = job.kind === 'human';
+    const round = s.ciFixRounds;
+    const max = this.#d.automation.ciFixMax();
+    const detail = parseCiDetail(s.ciDetail);
+    const failed = detail?.failure?.names ?? (detail?.local != null && !detail.local.ok ? [`검사 명령 ${detail.local.command}`] : []);
+    // 첫 줄에 「실패」를 넣지 않는다 — 알림함 수준이 오류(err)로 읽힌다
+    notifier.sendSelf(
+      human
+        ? `${PFX}PR 피드백 반영 시작 ${sessionRef(s)} — 같은 수정 세션이 고쳐 PR 에 커밋을 더합니다.`
+        : `${PFX}CI 수정 시작 ${sessionRef(s)} (${round}/${max}회차)\n체크: ${failed.join(', ') || '(이름 모름)'} — 같은 수정 세션이 고쳐 PR 에 커밋을 더합니다.`,
+    );
+    if (s.branchName === null) {
+      this.#prFixToWait(id, reasonWorktree('PR 브랜치 이름이 없습니다'));
+      return;
+    }
+    const branch = s.branchName;
+
+    // 1) 작업트리 — 지워졌으면 PR 브랜치에서 다시
+    let dir: string;
+    try {
+      dir = await this.#prWorktree(s);
+    } catch (e) {
+      if (this.#stillFixing(id) !== null) {
+        events.emit(id, ERROR, `작업트리 준비 실패: ${abbreviate(messageOf(e), 300)}`, errorText(e));
+        this.#prFixToWait(id, reasonWorktree(messageOf(e)));
+      }
+      return;
+    }
+
+    // 2) 원격과 맞춤
+    s = this.#stillFixing(id);
+    if (s === null) {
+      return;
+    }
+    let note = '';
+    try {
+      if (human) {
+        // 작업트리가 지금 head 위면 안 올린 변경(앞 회차가 끊긴 것)을 그대로 잇는다. 아니면 다른 커밋을 받아야 하니
+        // 원격에 맞추며 버린다 — 버린 목록은 활동 로그와 프롬프트에
+        if ((await git.headSha(dir)) !== s.headSha) {
+          const r = await git.syncToRemote(dir, branch, true);
+          events.emit(id, GIT, `원격 ${branch} 에 맞춤(${r.result})${r.local.length > 0 ? ` — 안 올린 변경을 버림: ${r.local.join(', ')}` : ''}`);
+          if (r.local.length > 0) {
+            note = `\n\n참고: 작업트리를 원격 ${branch} 에 맞추면서 앞 회차의 안 올린 변경(${r.local.join(', ')})을 버렸습니다. 필요하면 다시 반영하세요.`;
+          }
+        }
+      } else {
+        const r = await git.syncToRemote(dir, branch, false);
+        if (r.result === 'failed') {
+          events.emit(id, ERROR, `원격 ${branch} 와 맞추지 못함 — 안 올린 변경: ${r.local.join(', ')}`);
+          this.#prFixToWait(id, reasonSyncFailed(r.local));
+          return;
+        }
+      }
+    } catch (e) {
+      events.emit(id, ERROR, `원격과 맞추기 실패: ${abbreviate(messageOf(e), 300)}`, errorText(e));
+      this.#prFixToWait(id, reasonSyncFailed([]));
+      return;
+    }
+    if (human) {
+      s = this.#stillFixing(id);
+      if (s === null) {
+        return;
+      }
+      if (s.headSha !== null && !pushedOf(s).includes(s.headSha)) {
+        // 사람의 피드백 = 지금 보이는 head 를 받아들임 — 이제 봇이 아는 head 다
+        s.pushedShas = JSON.stringify([...pushedOf(s), s.headSha]);
+        sessions.update(s);
+        events.emit(id, INFO, `다른 커밋 ${shortSha(s.headSha)} 을(를) 받아들임(사람의 피드백)`);
+      }
+    } else {
+      const head = await git.headSha(dir);
+      s = this.#stillFixing(id);
+      if (s === null) {
+        return;
+      }
+      if (head !== '' && head !== s.headSha && !pushedOf(s).includes(head)) {
+        // 확인과 수정 사이에 다른 커밋이 들어왔다 — 그 위에 덮어 올리지 않고 사람에게
+        events.emit(id, REMOTE, `다른 커밋이 PR 에 들어옴: ${shortSha(head)} — 수정하지 않고 병합 대기로`);
+        s.headSha = head;
+        s.ciState = null;
+        this.#toMergeWait(s, reasonForeign(head));
+        return;
+      }
+    }
+
+    // 3) 같은 수정 세션이 고친다
+    await refs.ensureReferences(s, null); // 다시 띄운 뒤여도 참고 저장소 worktree·안내를 되살린다
+    s = this.#stillFixing(id);
+    if (s === null) {
+      return;
+    }
+    const prompt = human ? prompts.prFeedbackPrompt(s, job.feedback) + note : prompts.ciFixPrompt(s, detail === null ? '' : ciFailureText(detail), round, max);
+    // 실행 이름은 「CI 수정」·「PR 피드백」·「PR 검사」로 시작한다 — 화면 스테퍼가 CI 단계로 묶는다(화면 계약)
+    const r = await this.#prAgentStep(id, human ? 'PR 피드백 반영' : `CI 수정 ${round}회차`, prompt);
+    if (r === null) {
+      return;
+    }
+    if (!(await git.hasChanges(dir))) {
+      if (this.#stillFixing(id) === null) {
+        return;
+      }
+      const why = rebuttalOf(r.text);
+      events.emit(id, INFO, why === null ? '수정 세션이 바꾼 것이 없음' : `수정 세션의 반박: ${abbreviate(why, 200)}`, r.text);
+      this.#prFixToWait(id, why === null ? REASON_NOTHING : reasonRebuttal(why));
+      return;
+    }
+
+    // 4) 봇 검사 — 실패하면 같은 세션에 한 번 더, 그래도 실패면 사람에게
+    if (verifier.enabled()) {
+      let checked = await this.#prChecks(id, dir);
+      if (checked === null) {
+        return;
+      }
+      if (!checked.ok) {
+        events.emit(id, ERROR, '봇 검사 실패 — 같은 세션에 한 번 더 고치게 합니다', checked.report);
+        if ((await this.#prAgentStep(id, 'PR 검사 반영', prompts.prChecksPrompt(checked.report))) === null) {
+          return;
+        }
+        checked = await this.#prChecks(id, dir);
+        if (checked === null) {
+          return;
+        }
+        if (!checked.ok) {
+          this.#prFixToWait(id, REASON_CHECKS_FAILED);
+          return;
+        }
+      }
+    }
+
+    // 5) 같은 브랜치에 커밋을 더해 푸시 — 강제 푸시 없음
+    s = this.#stillFixing(id);
+    if (s === null) {
+      return;
+    }
+    const message = human ? `fix: 피드백 반영 (#${s.issueNumber})` : `fix: CI 실패 수정 (#${s.issueNumber}, ${round}회차)`;
+    let sha: string;
+    try {
+      sha = await git.commitAndPushFollowUp(dir, branch, message);
+    } catch (e) {
+      events.emit(id, ERROR, `푸시 실패: ${abbreviate(messageOf(e), 300)}`, errorText(e));
+      this.#prFixToWait(id, reasonPushFailed(messageOf(e)));
+      return;
+    }
+    const live = this.#stillFixing(id);
+    if (live === null) {
+      // 푸시한 뒤 중단·GitHub 쪽 끝맺음이 들어왔다: 상태는 그쪽이 맡고, 봇이 올린 SHA 만 적는다(다른 사람 커밋으로 읽지 않게)
+      const cur = sessions.find(id);
+      if (cur !== null) {
+        cur.pushedShas = JSON.stringify([...pushedOf(cur), sha]);
+        sessions.update(cur);
+      }
+      events.emit(id, REMOTE, `PR 에 커밋 더함 ${shortSha(sha)} (그 사이 중단·종료 — 상태는 바꾸지 않음)`);
+      return;
+    }
+    events.emit(id, REMOTE, `PR 에 커밋 더함 ${shortSha(sha)} → origin/${branch}`);
+    this.#toCiWait(live, sha);
+    notifier.sendSelf(
+      (human ? `${PFX}피드백 반영 푸시 ${sessionRef(live)}` : `${PFX}CI 수정 푸시 ${sessionRef(live)} (${round}회차)`) +
+        ` — head ${shortSha(sha)}\nPR: ${live.prUrl ?? ''}\nCI 를 다시 지켜봅니다.`,
+    );
+    this.#startNextIfIdle();
+  }
+
+  /** PR 수정 세션 하나. 멈췄거나 사람에게 넘겼으면 null(부르는 쪽은 그대로 끝낸다). */
+  async #prAgentStep(id: number, label: string, prompt: string): Promise<RunResult | null> {
+    const { events, notifier } = this.#d;
+    try {
+      const r = await this.#runPrAgent(id, label, prompt);
+      if (this.#stillFixing(id) === null) {
+        return null;
+      }
+      if (r.error) {
+        this.#prFixToWait(id, reasonFixFailed(r.text));
+        return null;
+      }
+      return r;
+    } catch (e) {
+      if (this.#stillFixing(id) === null) {
+        return null; // 중단·GitHub 쪽 끝맺음이 프로세스를 끝냈다
+      }
+      if (e instanceof UsageLimitError) {
+        notifier.notifyLimit(e);
+        events.emit(id, ERROR, `${e.message} — 병합 대기로 넘깁니다(리셋 뒤 「피드백: 이어서 진행」)`, errorText(e));
+        this.#prFixToWait(id, REASON_LIMIT);
+        return null;
+      }
+      events.emit(id, ERROR, `PR 수정 세션 실패: ${abbreviate(messageOf(e), 300)}`, errorText(e));
+      this.#prFixToWait(id, reasonFixFailed(messageOf(e)));
+      return null;
+    }
+  }
+
+  /**
+   * 같은 수정 세션을 잇는다. 이어 쓸 세션이 없으면(세션 기록이 지워짐) 새 세션 id 로 PR 맥락(범위 diff)을 앞에 붙여 처음부터
+   * — 판별은 포트의 `isSessionMissing`(어댑터를 가져오지 않는다).
+   */
+  async #runPrAgent(id: number, label: string, prompt: string): Promise<RunResult> {
+    const { git, events, sessions, prompts } = this.#d;
+    const s = this.#stillFixing(id);
+    if (s === null) {
+      throw new Error('PR 수정이 멈춤');
+    }
+    if (s.claudeSessionId !== null) {
+      try {
+        return await this.#runAgent(s, label, true, this.#config.fixTools, prompt, true);
+      } catch (e) {
+        if (!isSessionMissing(e)) {
+          throw e;
+        }
+      }
+    }
+    const base = prBaseOf(s);
+    const diff = s.headSha === null || base === '' ? '(없음)' : await git.rangeDiff(git.repoDir(s.projectPath), base, s.headSha, 20_000).catch(() => '(PR 변경을 읽지 못함)');
+    const cur = this.#stillFixing(id);
+    if (cur === null) {
+      throw new Error('PR 수정이 멈춤');
+    }
+    cur.claudeSessionId = this.#newId();
+    sessions.update(cur);
+    events.emit(id, INFO, `이어 쓸 수정 세션이 없어 새 세션(${cur.claudeSessionId})에 PR 맥락을 넣어 다시 시작합니다`);
+    return this.#runAgent(cur, label, false, this.#config.fixTools, `${prompts.prFreshPrompt(cur, diff)}\n${prompt}`, true);
+  }
+
+  /** PR 수정 뒤 봇 검사(바뀐 파일 기준). 멈췄으면 null. */
+  async #prChecks(id: number, dir: string): Promise<{ readonly ok: boolean; readonly report: string } | null> {
+    const { git, verifier, events } = this.#d;
+    const s = this.#stillFixing(id);
+    if (s === null) {
+      return null;
+    }
+    const changed = await git.changedFiles(dir);
+    const checks = await verifier.runChecks(dir, s.projectPath, changed, () => this.#stillFixing(id) === null);
+    if (this.#stillFixing(id) === null) {
+      return null; // 멈춘 검사의 결과는 남기지 않는다
+    }
+    for (const c of checks) {
+      events.emit(id, c.ok || c.skipped ? INFO : ERROR, `[${checkStatus(c)}] ${c.name}${c.skipped ? '' : ` (${Math.floor(c.elapsedMs / 1000)}s)`}`, c.output);
+    }
+    return { ok: allOk(checks), report: checkReport(checks) };
   }
 
   /** 끝난 세션의 PR 확인 기록(메모리)을 지운다. */

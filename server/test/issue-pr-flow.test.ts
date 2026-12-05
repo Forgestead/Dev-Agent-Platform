@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, rmSync } from 'node:fs';
 
+import { AgentError, AgentTimeoutError, UsageLimitError } from '../src/agent/coding-agent.ts';
 import { reasonCheckError, reasonHeadBehind } from '../src/issue/texts.ts';
 import { type AgentStep, ciRun, DESIGN, fakeSha, type Harness, harness, type HarnessOptions, issue, result, SHA1, SUMMARY } from './support/issue-harness.ts';
 
@@ -856,5 +857,237 @@ describe('CI 가 없을 때 로컬 검사(S10)', () => {
     expect(h.verifier.commandRuns).toHaveLength(2);
     expect(h.session(1).state).toBe('MERGE_WAIT');
     expect(h.session(2).state).toBe('MERGE_WAIT');
+  });
+});
+
+/** PR 수정 세션의 보고(고쳤다). */
+const FIXED = result('## 변경 요약\n- A.java: 실패한 테스트가 기대하는 값으로 고침\n## 검증 결과\n- gradlew test 통과\n## 반박\n없음');
+const limitError = () => new UsageLimitError("You've hit your session limit", new Date(Date.UTC(2026, 10, 16, 5, 20)), 3);
+
+/** CI 를 실패로 두고 한 번 확인한다(칸이 있으면 그 자리에서 PR_FIXING → …). */
+async function failCi(h: Harness): Promise<void> {
+  h.github.logs.set(4, 'Error: expected 1 got 2');
+  h.github.setPr(1, { checks: [ciRun('test', 'FAILURE')] });
+  await check(h);
+}
+
+describe('PR 수정: CI 실패(S11)', () => {
+  test('같은 수정 세션이 고쳐 같은 브랜치에 커밋을 더하고, 새 head 로 CI_WAIT', async () => {
+    const h = setup();
+    await toCiWait(h);
+    const runs = h.verifier.runs.length;
+    h.agent.script.push(FIXED);
+    await failCi(h);
+    const s = h.session(1);
+    expect(s).toMatchObject({ state: 'CI_WAIT', ciFixRounds: 1, headSha: fakeSha(2), ciState: 'pending', ciDetail: null, waitReason: null });
+    expect(JSON.parse(s.pushedShas)).toEqual([SHA1, fakeSha(2)]);
+    expect(states(h).slice(-2)).toEqual(['CI_WAIT → PR_FIXING', 'PR_FIXING → CI_WAIT']);
+    const req = h.agent.requests.at(-1)!;
+    expect(req).toMatchObject({ stage: 'FIX', resume: true, sessionId: 'agent-session-1' });
+    expect(req.prompt).toContain('PR #1(fix/1 → develop)의 CI 가 실패했습니다. 자동 수정 1/2회차입니다.');
+    expect(req.prompt).toContain('Error: expected 1 got 2');
+    expect(h.git.calls).toContain('syncToRemote fix/1');
+    expect(h.git.pushed.at(-1)).toEqual({ branch: 'fix/1', message: 'fix: CI 실패 수정 (#1, 1회차)' });
+    expect(h.verifier.runs).toHaveLength(runs + 1); // PR 수정 뒤 봇 검사 한 번
+    expect(h.sent.some((m) => m.text.startsWith('[이슈] CI 수정 시작 acme/shop#1 (1/2회차)'))).toBe(true);
+    expect(lastSent(h)).toStartWith('[이슈] CI 수정 푸시 acme/shop#1 (1회차) — head abc1235\nPR: https://github.com/acme/shop/pull/1');
+    expect(h.notifications.recent().slice(0, 2).map((n) => n.level)).toEqual(['info', 'info']);
+    // 실행 이름은 화면 스테퍼가 CI 단계로 묶는 「CI 수정」으로 시작한다(화면 계약)
+    expect(h.log(1).some((l) => l.startsWith('CLAUDE ▶ CI 수정 1회차 시작'))).toBe(true);
+  });
+
+  test('칸이 나면 CI 실패 수정이 새 이슈보다 먼저', async () => {
+    const h = setup({}, [issue(1), issue(2), issue(3)]);
+    await toCiWait(h, 1, [result(DESIGN)]); // #1 CI_WAIT → 칸이 비어 #2 분석 → DESIGN_WAIT
+    expect([h.session(1).state, h.session(2).state, h.session(3).state]).toEqual(['CI_WAIT', 'DESIGN_WAIT', 'NEW']);
+    await failCi(h);
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', ciState: 'failure', ciFixRounds: 0 }); // 칸이 없다(#2 가 쥠)
+    h.agent.script.push(FIXED, result(DESIGN)); // #1 의 CI 수정, 그다음 #3 의 분석
+    await h.service.abortSession(2);
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', headSha: fakeSha(2) });
+    expect(h.session(3).state).toBe('DESIGN_WAIT');
+    expect(h.agent.requests.slice(-2).map((r) => r.stage)).toEqual(['FIX', 'ANALYZE']); // #1 수정이 #3 분석보다 먼저
+  });
+
+  test('반복 상한(기본 2회)을 다 쓰면 사람에게', async () => {
+    const h = setup();
+    await toCiWait(h);
+    for (const n of [2, 3]) {
+      h.agent.script.push(FIXED);
+      await failCi(h);
+      expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', headSha: fakeSha(n) });
+    }
+    await failCi(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciFixRounds: 2, waitReason: 'CI 실패 — 자동 수정 2회를 다 씀' });
+    expect(h.git.pushed.slice(1).map((p) => p.message)).toEqual(['fix: CI 실패 수정 (#1, 1회차)', 'fix: CI 실패 수정 (#1, 2회차)']);
+  });
+
+  test('고칠 것이 없다는 반박은 사람에게 그대로, 반박도 없으면 「고칠 것을 찾지 못함」', async () => {
+    const h = setup();
+    await toCiWait(h);
+    h.git.stat = ''; // 수정 세션이 아무것도 바꾸지 않았다
+    h.agent.script.push(result('## 변경 요약\n없음\n## 반박\n이 테스트는 시간대에 따라 흔들립니다(코드와 무관)'));
+    await failCi(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: '수정 세션이 고치지 않음(반박): 이 테스트는 시간대에 따라 흔들립니다(코드와 무관)' });
+    expect(h.git.pushed).toHaveLength(1);
+
+    const h2 = setup();
+    await toCiWait(h2);
+    h2.git.stat = '';
+    h2.agent.script.push(FIXED); // 반박 「없음」
+    await failCi(h2);
+    expect(h2.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: '고칠 것을 찾지 못함' });
+  });
+
+  test('봇 검사가 실패하면 같은 세션에 한 번 더 — 통과하면 푸시, 또 실패하면 사람에게', async () => {
+    const bad = { name: '빌드', ok: false, skipped: false, output: 'error: cannot find symbol', elapsedMs: 10 };
+    const good = { name: '빌드', ok: true, skipped: false, output: '', elapsedMs: 10 };
+    const h = setup();
+    await toCiWait(h);
+    h.verifier.checks = [bad];
+    let runs = 0;
+    h.verifier.during = () => {
+      if (++runs === 2) {
+        h.verifier.checks = [good]; // 두 번째 검사는 통과
+      }
+    };
+    h.agent.script.push(FIXED, FIXED);
+    await failCi(h);
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', headSha: fakeSha(2) });
+    expect(h.agent.requests.at(-1)!.prompt).toContain('봇 검사를 돌렸더니 실패했습니다');
+    expect(h.agent.requests.at(-1)!.prompt).toContain('cannot find symbol');
+    expect(h.log(1).some((l) => l.startsWith('CLAUDE ▶ PR 검사 반영 시작'))).toBe(true);
+
+    const h2 = setup();
+    await toCiWait(h2);
+    h2.verifier.checks = [bad];
+    h2.agent.script.push(FIXED, FIXED);
+    await failCi(h2);
+    expect(h2.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: '봇 검사 실패(한 번 더 고쳐도) — 변경은 작업트리에 남김' });
+    expect(h2.git.pushed).toHaveLength(1);
+  });
+
+  test('수정 세션의 시간 초과·한도·오류는 실패로 닫지 않고 사람에게', async () => {
+    const h = setup();
+    await toCiWait(h);
+    h.agent.script.push(new AgentTimeoutError(false, 240 * 60_000, 12, 240 * 60_000));
+    await failCi(h);
+    expect(h.session(1).state).toBe('MERGE_WAIT');
+    expect(h.session(1).waitReason).toStartWith('수정 세션 실패: claude(agent) 타임아웃 (240분 상한');
+
+    const h2 = setup();
+    await toCiWait(h2);
+    h2.agent.script.push(limitError());
+    await failCi(h2);
+    expect(h2.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: '사용량 한도로 멈춤' });
+
+    const h3 = setup();
+    await toCiWait(h3);
+    h3.agent.script.push(result('API Error: 500', { error: true }));
+    await failCi(h3);
+    expect(h3.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: '수정 세션 실패: API Error: 500 — 변경은 작업트리에 남김' });
+    expect(h3.alerts).toEqual([]); // 실패 알림(alerts)·FAILED 가 아니다
+  });
+
+  test('사용량 한도 동안에는 집지 않고, 풀리면 집는다', async () => {
+    const h = setup();
+    await toCiWait(h);
+    h.usage.limited = true;
+    await failCi(h);
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', ciState: 'failure', ciFixRounds: 0 });
+    h.usage.limited = false;
+    h.agent.script.push(FIXED);
+    await h.service.scan(); // 스캔 주기가 #startNextIfIdle 을 부른다
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', ciFixRounds: 1, headSha: fakeSha(2) });
+  });
+
+  test('수정 차례가 올 때 자동화가 꺼져 있으면 수정하지 않고 사람에게', async () => {
+    const h = setup();
+    await toCiWait(h);
+    h.usage.limited = true;
+    await failCi(h);
+    h.automation.setPrAutomation(false);
+    h.usage.limited = false;
+    await h.service.scan();
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciFixRounds: 0, waitReason: 'PR 뒤 자동화 꺼짐' });
+    expect(h.agent.requests.filter((r) => r.stage === 'FIX')).toHaveLength(1); // 처음 수정 하나뿐
+  });
+
+  test('원격과 맞추지 못하거나 푸시가 실패하면 사람에게', async () => {
+    const h = setup();
+    await toCiWait(h);
+    h.git.syncResult = { result: 'failed', local: ['A.java'] };
+    const before = h.agent.requests.length;
+    await failCi(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: '원격과 맞추지 못함(안 올린 변경: A.java) — 「피드백」으로 다시 시키거나 중단하세요' });
+    expect(h.agent.requests).toHaveLength(before); // 고치지 않았다
+
+    const h2 = setup();
+    await toCiWait(h2);
+    h2.git.failing.set('commitAndPushFollowUp', new Error('rejected (non-fast-forward)'));
+    h2.agent.script.push(FIXED);
+    await failCi(h2);
+    expect(h2.session(1)).toMatchObject({ state: 'MERGE_WAIT', headSha: SHA1, waitReason: '푸시 실패: rejected (non-fast-forward) — 커밋을 풀어 변경을 작업트리에 남김' });
+  });
+
+  test('맞춰 보니 다른 커밋이 들어와 있으면 그 위에 덮어 올리지 않고 사람에게', async () => {
+    const h = setup();
+    await toCiWait(h);
+    const other = 'e'.repeat(40);
+    h.git.before.set('syncToRemote', () => {
+      h.git.lastSha = other; // fetch 로 다른 사람의 커밋을 받았다
+    });
+    const before = h.agent.requests.length;
+    await failCi(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', headSha: other, waitReason: '다른 커밋이 들어옴(eeeeeee) — 받아들일지 정해 주세요' });
+    expect(JSON.parse(h.session(1).pushedShas)).toEqual([SHA1]);
+    expect(h.agent.requests).toHaveLength(before);
+  });
+
+  test('작업트리를 다시 만들지 못하면 사람에게', async () => {
+    const h = setup();
+    await toCiWait(h);
+    h.github.setPr(1, { checks: [ciRun('test', 'FAILURE')] });
+    h.usage.limited = true;
+    await check(h); // 수정 차례를 기다린다
+    rmSync(h.git.sessionDir('acme/shop', 1), { recursive: true, force: true });
+    h.git.failing.set('prepareFromBranch', new Error('clone 실패'));
+    h.usage.limited = false;
+    await h.service.scan();
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: '작업트리를 다시 만들지 못함: clone 실패' });
+  });
+
+  test('이어 쓸 수정 세션이 없으면 새 세션에 PR 맥락(범위 diff)을 넣어 다시', async () => {
+    const h = setup();
+    await toCiWait(h);
+    h.agent.script.push(new AgentError('claude(agent) 실패 (exit=1): No conversation found with session ID: agent-session-1'), FIXED);
+    await failCi(h);
+    const [first, second] = h.agent.requests.slice(-2);
+    expect(first).toMatchObject({ resume: true, sessionId: 'agent-session-1' });
+    expect(second).toMatchObject({ resume: false, sessionId: 'agent-session-3', stage: 'FIX' });
+    expect(second!.prompt).toContain('--- PR 변경(기준 브랜치와의 차이) ---\nrange develop...abc1234');
+    expect(second!.prompt).toContain('CI 가 실패했습니다');
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', claudeSessionId: 'agent-session-3', headSha: fakeSha(2) });
+  });
+
+  test('수정 중 GitHub 에서 병합되면 돌던 수정을 끝내고 정리(unexpected), 커밋을 더하지 않는다', async () => {
+    const h = setup();
+    await toCiWait(h);
+    h.agent.killable.add('agent-session-1');
+    h.agent.script.push(async () => {
+      h.github.setPr(1, { state: 'MERGED', merged: true, mergeCommitSha: 'd'.repeat(40) });
+      h.service.checkPrs();
+      await until(() => h.session(1).state === 'MERGING', 'PR_FIXING → MERGING');
+      return FIXED;
+    });
+    await failCi(h);
+    expect(h.session(1)).toMatchObject({ state: 'DONE', mergeKind: 'unexpected', mergeSha: 'd'.repeat(40) });
+    expect(h.agent.killed).toContain('agent-session-1');
+    expect(h.git.calls.some((c) => c.startsWith('commitAndPushFollowUp'))).toBe(false);
+    expect(states(h).slice(-2)).toEqual(['PR_FIXING → MERGING', 'MERGING → DONE']);
   });
 });
