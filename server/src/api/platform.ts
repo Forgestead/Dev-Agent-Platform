@@ -25,8 +25,8 @@ export interface PortEntry extends PortHealth {
   readonly port: string;
   readonly label: string;
   readonly role: string;
-  /** 구현체를 고르는 설정 키 */
-  readonly envKey: string;
+  /** 구현체를 고르는 설정 키(고를 구현체가 하나뿐이면 null — 코딩 에이전트는 Agent SDK 어댑터 하나) */
+  readonly envKey: string | null;
   readonly testHint: string;
 }
 

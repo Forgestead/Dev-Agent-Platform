@@ -40,7 +40,7 @@ describe('연동 카드 API', () => {
           port: 'agent',
           label: '코딩 에이전트',
           role: '이슈 분석 · 수정 · 검증, 질의',
-          envKey: 'PLATFORM_CODING_AGENT',
+          envKey: null, // 고를 구현체가 하나뿐 — 읽지 않는 PLATFORM_CODING_AGENT 를 안내하지 않는다
           provider: 'fake',
           status: 'ok',
           summary: '',
