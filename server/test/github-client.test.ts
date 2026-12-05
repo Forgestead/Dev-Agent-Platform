@@ -1,7 +1,18 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
 import { githubConfig } from '../src/config/github.ts';
-import { EXPIRATION_HEADER, GitHubClient, GitHubError, MAX_RESPONSE_BYTES, classify, isSuccess, isTrustedAssociation, ownerRepo } from '../src/issue/github-client.ts';
+import {
+  EXPIRATION_HEADER,
+  GitHubClient,
+  GitHubError,
+  MAX_LOG_BYTES,
+  MAX_RESPONSE_BYTES,
+  classify,
+  isSuccess,
+  isTrustedAssociation,
+  ownerRepo,
+  pickMethod,
+} from '../src/issue/github-client.ts';
 import { FakeGitHubServer, json } from './support/fake-github.ts';
 
 /** 가짜 HTTP 서버만 쓴다(실제 GitHub 호출 없음). */
@@ -188,6 +199,12 @@ describe('GitHub 클라이언트', () => {
     expect(JSON.parse(server.last.body)).toEqual({ title: 'Draft: fix: 제목', head: 'fix/12', base: 'trunk', body: '본문', draft: true });
   });
 
+  test('PR 만들기: 번호와 주소를 돌려주고 draft 를 인자로 받는다', async () => {
+    server.on('POST /repos/own/repo/pulls', json(201, '{"number": 8, "html_url": "https://github.com/own/repo/pull/8"}'));
+    expect(await client().openPullRequest('own/repo', 'fix/12', 'develop', 'fix: 제목', '본문', false)).toEqual({ url: 'https://github.com/own/repo/pull/8', number: 8 });
+    expect(JSON.parse(server.last.body)).toEqual({ title: 'fix: 제목', head: 'fix/12', base: 'develop', body: '본문', draft: false });
+  });
+
   test('PR 실패(422): 원인을 남기고 던진다', async () => {
     server.on('POST /repos/own/repo/pulls', json(422, '{"message": "Validation Failed", "errors": [{"message": "A pull request already exists"}]}'));
     const e = await failure(() => client().createPullRequest('own/repo', 'fix/12', 'main', 't', 'b'));
@@ -363,5 +380,135 @@ describe('내 저장소 목록', () => {
     expect(server.requests).toHaveLength(10);
     expect(list.repos).toHaveLength(1000);
     expect(list.truncated).toBe(true);
+  });
+});
+
+describe('PR 뒤 자동화 호출', () => {
+  const HEAD = 'a'.repeat(40);
+  const node = (name: string, conclusion: string) =>
+    `{"__typename":"CheckRun","name":"${name}","status":"COMPLETED","conclusion":"${conclusion}","isRequired":false,"detailsUrl":null,"databaseId":1}`;
+  const gql = (nodes: string[], next: string | null) =>
+    json(200, `{"data":{"repository":{"pullRequest":{"state":"OPEN","merged":false,"headRefOid":"${HEAD}","mergeStateStatus":"BLOCKED","mergeCommit":null,
+      "commits":{"nodes":[{"commit":{"oid":"${HEAD}","statusCheckRollup":{"state":"PENDING","contexts":{"pageInfo":{"hasNextPage":${next !== null},"endCursor":${next === null ? 'null' : `"${next}"`}},
+      "nodes":[${nodes.join(',')}]}}}}]}}}}}`);
+
+  test('PR 상태: GraphQL 을 쪽 넘겨 읽고 미리보기 머리글·변수를 보낸다', async () => {
+    server.queue('POST /graphql', gql([node('a', 'SUCCESS')], 'C1'), gql([node('b', 'FAILURE')], null));
+    const st = await client().pullStatus('own/repo', 8);
+    expect(st.checks.map((c) => c.name)).toEqual(['a', 'b']);
+    expect(st).toMatchObject({ headRefOid: HEAD, mergeStateStatus: 'BLOCKED', truncated: false });
+    const posts = server.requests.filter((r) => r.pathAndQuery === '/graphql');
+    expect(posts).toHaveLength(2);
+    expect(JSON.parse(posts[0]!.body).variables).toEqual({ owner: 'own', name: 'repo', number: 8, cursor: null });
+    expect(JSON.parse(posts[1]!.body).variables.cursor).toBe('C1');
+    expect(posts[0]!.accept).toContain('application/vnd.github.merge-info-preview+json');
+    expect(posts[0]!.authorization).toBe(`Bearer ${TOKEN}`);
+  });
+
+  test('PR 상태: 5쪽을 넘으면 거기서 멈추고 다 못 읽었다고 적는다', async () => {
+    server.queue('POST /graphql', ...Array.from({ length: 6 }, (_, i) => gql([node(`c${i}`, 'SUCCESS')], `C${i + 1}`)));
+    const st = await client().pullStatus('own/repo', 8);
+    expect(st.checks).toHaveLength(5);
+    expect(st.truncated).toBe(true);
+  });
+
+  test('PR 상태: 200 에 errors 가 있으면 실패', async () => {
+    server.on('POST /graphql', json(200, '{"errors":[{"message":"Something went wrong"}]}'));
+    const e = await failure(() => client().pullStatus('own/repo', 8));
+    expect(e.message).toContain('GraphQL 오류: Something went wrong');
+  });
+
+  test('PR 상태: 2xx 가 아니면 실패, 오류 글에 토큰이 없다', async () => {
+    server.on('POST /graphql', json(502, `{"message":"bad gateway ${TOKEN}"}`));
+    const e = await failure(() => client().pullStatus('own/repo', 8));
+    expect(e.status).toBe(502);
+    expect(e.message).not.toContain(TOKEN);
+  });
+
+  test('필수 체크: rulesets 와 고전 보호를 합치고, 실패한 쪽은 무시한다', async () => {
+    server
+      .on('GET /repos/own/repo/rules/branches/develop', json(200, '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"},{"context":"lint"}]}},{"type":"deletion"}]'))
+      .on('GET /repos/own/repo/branches/develop', json(200, '{"name":"develop","protected":true,"protection":{"required_status_checks":{"contexts":["test","build"],"checks":[{"context":"e2e"}]}}}'));
+    expect((await client().requiredChecks('own/repo', 'develop')).sort()).toEqual(['build', 'e2e', 'lint', 'test']);
+    server.on('GET /repos/own/repo/rules/branches/main', json(403, '{"message":"Resource not accessible by personal access token"}'));
+    expect(await client().requiredChecks('own/repo', 'main')).toEqual([]); // 고전 보호도 없음(404)
+  });
+
+  test('워크플로: active 인 경로만, 실패면 null', async () => {
+    server.on('GET /repos/own/repo/actions/workflows', json(200, '{"workflows":[{"path":".github/workflows/ci.yml","state":"active"},{"path":".github/workflows/old.yml","state":"disabled_manually"}]}'));
+    expect([...(await client().activeWorkflows('own/repo'))!]).toEqual(['.github/workflows/ci.yml']);
+    expect(await client().activeWorkflows('own/other')).toBeNull();
+  });
+
+  test('작업 로그: 넘겨받은 주소를 토큰 없이 받아 끝 N줄만', async () => {
+    server
+      .on('GET /repos/own/repo/actions/jobs/55/logs', json(302, '', { Location: `${server.url}/blob/55.txt` }))
+      .on('GET /blob/55.txt', { status: 200, body: Array.from({ length: 300 }, (_, i) => `line ${i}`).join('\n') });
+    const tail = await client().jobLogTail('own/repo', 55, 3);
+    expect(tail).toBe('line 297\nline 298\nline 299');
+    const blob = server.requests.find((r) => r.pathAndQuery === '/blob/55.txt')!;
+    expect(blob.authorization).toBeNull(); // 토큰을 넘긴 주소로 보내지 않는다
+  });
+
+  test('작업 로그: 넘긴 주소가 http(로컬 아님)이거나 받기가 실패하면 null', async () => {
+    server.on('GET /repos/own/repo/actions/jobs/56/logs', json(302, '', { Location: 'http://logs.example.invalid/56' }));
+    expect(await client().jobLogTail('own/repo', 56, 3)).toBeNull();
+    expect(await client().jobLogTail('own/repo', 57, 3)).toBeNull(); // 404
+    expect(server.requests.some((r) => r.pathAndQuery.includes('example.invalid'))).toBe(false);
+  });
+
+  test('작업 로그: 상한보다 큰 로그도 끝부분만 읽는다', async () => {
+    const big = `${'x'.repeat(MAX_LOG_BYTES)}\nlast line`;
+    server
+      .on('GET /repos/own/repo/actions/jobs/58/logs', json(302, '', { Location: `${server.url}/blob/58.txt` }))
+      .on('GET /blob/58.txt', { status: 200, body: big });
+    expect(await client().jobLogTail('own/repo', 58, 1)).toBe('last line');
+  });
+
+  test('병합: sha·방식을 보내고 응답 코드를 나눈다', async () => {
+    server.on('PUT /repos/own/repo/pulls/8/merge', json(200, `{"sha":"${'m'.repeat(40)}","merged":true,"message":"Pull Request successfully merged"}`));
+    expect(await client().mergePullRequest('own/repo', 8, HEAD, 'squash')).toEqual({ merged: true, sha: 'm'.repeat(40) });
+    expect(JSON.parse(server.last.body)).toEqual({ sha: HEAD, merge_method: 'squash' });
+
+    const cases: [number, string][] = [[409, 'HEAD_CHANGED'], [405, 'NOT_MERGEABLE'], [422, 'REJECTED'], [403, 'FORBIDDEN'], [404, 'REJECTED'], [502, 'UNKNOWN']];
+    for (const [status, kind] of cases) {
+      server.on('PUT /repos/own/repo/pulls/9/merge', json(status, `{"message":"Head branch was modified ${TOKEN}"}`));
+      const r = await client().mergePullRequest('own/repo', 9, HEAD, 'merge');
+      expect(r, String(status)).toMatchObject({ merged: false, status, kind });
+      expect(r.merged ? '' : r.message).not.toContain(TOKEN);
+    }
+  });
+
+  test('병합: 연결 실패도 예외 없이 UNKNOWN', async () => {
+    const fast = new GitHubClient(githubConfig(TOKEN, server.url), { timeoutMs: 200 });
+    server.on('PUT /repos/own/repo/pulls/10/merge', { status: 200, body: '{}', delayMs: 1_000 });
+    expect(await fast.mergePullRequest('own/repo', 10, HEAD, 'merge')).toMatchObject({ merged: false, status: -1, kind: 'UNKNOWN' });
+  });
+
+  test('이슈 닫기·브랜치 지우기·저장소 병합 옵션', async () => {
+    server
+      .on('PATCH /repos/own/repo/issues/12', json(200, '{"number":12,"state":"closed"}'))
+      .on('DELETE /repos/own/repo/git/refs/heads/fix/12', { status: 204, body: '' })
+      .on('DELETE /repos/own/repo/git/refs/heads/fix/13', json(422, '{"message":"Reference does not exist"}'))
+      .on('GET /repos/own/repo', json(200, '{"id":1,"allow_merge_commit":false,"allow_squash_merge":true,"allow_rebase_merge":true,"delete_branch_on_merge":true}'));
+    await client().closeIssue('own/repo', 12);
+    expect(JSON.parse(server.requests.find((r) => r.method === 'PATCH')!.body)).toEqual({ state: 'closed', state_reason: 'completed' });
+    expect(await client().deleteBranch('own/repo', 'fix/12')).toBe(true); // 경로의 / 는 그대로 둔다
+    expect(await client().deleteBranch('own/repo', 'fix/13')).toBe(false);
+    expect(await client().mergeOptions('own/repo')).toEqual({ merge: false, squash: true, rebase: true, deleteBranchOnMerge: true });
+  });
+
+  test('저장소 병합 옵션: 쓰기 권한이 없어 값이 빠지면 null', async () => {
+    server.on('GET /repos/own/repo', json(200, '{"id":1}'));
+    expect(await client().mergeOptions('own/repo')).toEqual({ merge: null, squash: null, rebase: null, deleteBranchOnMerge: null });
+  });
+
+  test('병합 방식 고르기: 설정 → 허용된 것 merge → squash → rebase → 모르면 merge', () => {
+    const opts = (merge: boolean | null, squash: boolean | null, rebase: boolean | null) => ({ merge, squash, rebase, deleteBranchOnMerge: null });
+    expect(pickMethod('rebase', opts(true, true, true))).toBe('rebase');
+    expect(pickMethod(null, opts(false, true, true))).toBe('squash');
+    expect(pickMethod(null, opts(false, false, true))).toBe('rebase');
+    expect(pickMethod(null, opts(null, null, null))).toBe('merge');
+    expect(pickMethod(null, null)).toBe('merge');
   });
 });
