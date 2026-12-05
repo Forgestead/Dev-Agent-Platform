@@ -5,9 +5,13 @@ import { screenOf } from '@api/screens.ts';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
+import { WorkspacePop } from './screens/workspace/Pop.tsx';
+import { isPopHash } from './screens/workspace/view.ts';
 import { Shell } from './shell/Shell.tsx';
 import { type HostApi, installHost, shell } from './shell/shell.ts';
+import { Guard } from './ui/Guard.tsx';
 import { installSelectPopup } from './ui/select-popup.ts';
+import { Toasts } from './ui/toast.tsx';
 
 /**
  * 화면 앱 진입점. 공통 디자인 시스템 `ui.css` 는 옛 화면과 같은 파일을 그대로 묶는다(옛 화면을 다 옮기면 이쪽으로 옮긴다).
@@ -28,8 +32,29 @@ function outerShell(): HostApi | null {
   }
 }
 
+/**
+ * 작업 공간의 별도 파일 창(`/workspace#w=<id>&pop=1` — 「별도 창으로 떼기」)인가. 이 창은 셸 없이 파일 패널만 그린다:
+ * 상단바·탭·알림함·다른 화면의 주기 조회가 없다(`screens/workspace/Pop.tsx`).
+ */
+function workspacePop(): boolean {
+  return screenOf(location.pathname)?.id === 'workspace' && isPopHash(location.hash);
+}
+
 const outer = outerShell();
-if (outer !== null) {
+if (outer === null && workspacePop()) {
+  installSelectPopup();
+  const root = document.getElementById('root');
+  if (root !== null) {
+    createRoot(root).render(
+      <StrictMode>
+        <Guard name="파일 창">
+          <WorkspacePop hash={location.hash} />
+        </Guard>
+        <Toasts />
+      </StrictMode>,
+    );
+  }
+} else if (outer !== null) {
   outer.go(location.pathname + location.hash);
   // 이 틀은 원래 띄우던 옛 문서로 되돌린다(틀의 title 이 그 주소다) — 그대로 두면 그 탭이 빈 채로 남는다
   try {

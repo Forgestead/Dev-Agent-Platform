@@ -15,7 +15,7 @@ const SCREENS = [
 const MIN_TOUCH = 44;
 const NARROW = 390;
 
-// Width of the window's document and of the shown screen's document (old screens are frames of the web app).
+// Width of the window's document and of the shown screen's document (a screen not moved to React would be a frame of the web app).
 async function scrollWidth(page: Page, ui: Frame): Promise<number> {
   const top = await page.evaluate(() => document.documentElement.scrollWidth);
   return Math.max(top, await ui.evaluate(() => document.documentElement.scrollWidth));
@@ -81,8 +81,7 @@ test('TC-024 390px: 여섯 화면 가로 넘침 없음, 탭 아이콘 이동, �
   expect(errors).toEqual([]);
 });
 
-// The top bar keeps one row with tab names at tablet and desktop widths — on an old screen (its own top bar)
-// and on a React screen (the web app's top bar), which must look the same.
+// The top bar keeps one row with tab names at tablet and desktop widths (workspace and agent screens).
 for (const width of [768, 1440]) {
   test(`TC-024 ${width}px: 상단바 기존 모양 유지(탭 이름 보임, 한 줄)`, { tag: ['@core'] }, async ({ page }, testInfo) => {
     const errors = collectConsoleErrors(page);

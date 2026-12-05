@@ -1,10 +1,10 @@
 import type { Frame, Page } from '@playwright/test';
 
-// The web app (web/) is the one document of the window: screens already moved to React are drawn in it,
-// the others are the old documents loaded as full-size frames (iframe.tabframe, title = old document path).
+// The web app (web/) is the one document of the window: screens moved to React are drawn in it, a screen not moved yet
+// would be its old document loaded as a full-size frame (iframe.tabframe, title = old document path). All six screens are
+// React now; the frame lookup stays until the shell's frame machinery is removed.
 // Specs open a screen with openScreen() and work on the returned Frame, so they do not care which kind it is.
-// When a screen moves to React, add its path here (and the frame becomes the main document).
-export const REACT_SCREENS: ReadonlySet<string> = new Set(['/home', '/agent', '/research', '/messenger', '/platform']);
+export const REACT_SCREENS: ReadonlySet<string> = new Set(['/home', '/agent', '/research', '/workspace', '/messenger', '/platform']);
 
 /** Screen address (`/agent`) of a screen or old document path (`/agent.html`, `/` = home). */
 export function screenPath(url: string): string {
