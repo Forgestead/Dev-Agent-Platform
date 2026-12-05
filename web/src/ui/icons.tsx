@@ -142,6 +142,46 @@ export const Pulse = ({ size = 14 }: P) => (
   </Svg>
 );
 
+export const Folder = ({ size = 16 }: P) => (
+  <Svg size={size}>
+    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+  </Svg>
+);
+/** 왼쪽 칸이 있는 창(목록 접기/펴기) */
+export const Sidebar = ({ size = 15 }: P) => (
+  <Svg size={size}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <line x1="9" y1="4" x2="9" y2="20" />
+  </Svg>
+);
+/** 들여쓴 목록(폴더 트리) */
+export const ListTree = ({ size = 15 }: P) => (
+  <Svg size={size}>
+    <path d="M4 6h10M8 12h12M8 18h9M4 12h.01M4 18h.01" />
+  </Svg>
+);
+export const Maximize = ({ size = 15 }: P) => (
+  <Svg size={size}>
+    <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+  </Svg>
+);
+export const Pin = ({ size = 14 }: P) => (
+  <Svg size={size}>
+    <path d="M12 17v5M9 3h6l-1 6 3 4H7l3-4z" />
+  </Svg>
+);
+export const Quote = ({ size = 13 }: P) => (
+  <Svg size={size} sw={2.2}>
+    <path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+  </Svg>
+);
+export const Gear = ({ size = 14 }: P) => (
+  <Svg size={size}>
+    <circle cx="12" cy="12" r="3" />
+    <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h0a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v0a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
+  </Svg>
+);
+
 /** 탭 아이콘(화면 id → 그림) */
 export const TAB_ICONS: Readonly<Record<string, () => ReactNode>> = {
   home: () => <Home />,

@@ -17,6 +17,18 @@ import type {
   SkillList,
 } from '@api/settings.ts';
 import type { UsageSummary } from '@api/usage.ts';
+import type {
+  FileResult,
+  GitDiffResult,
+  NamesResult,
+  TreeResult,
+  TurnDiffResult,
+  WorkspaceAskResult,
+  WorkspaceBrowse,
+  WorkspaceSaveResult,
+  WorkspaceThread,
+  WorkspaceViewError,
+} from '@api/workspace.ts';
 
 /**
  * 서버 API 호출. 응답 모양은 서버와 함께 쓰는 `server/src/api` 의 타입이다 — 서버 라우트가 같은 타입을 `satisfies` 로 따른다.
@@ -40,6 +52,14 @@ export async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> 
     throw new ApiError(res.status, `${url} — HTTP ${res.status}`);
   }
   return (await res.json()) as T;
+}
+
+/**
+ * 보기 GET: 받을 수 없는 입력이면 서버가 400 `{error}` 로 답하므로 JSON 이면 상태와 무관하게 그대로 돌려준다(작업 공간 파일 패널).
+ * JSON 이 아니면(서버가 내려가 있음 등) 오류.
+ */
+export async function getView<T>(url: string): Promise<T | WorkspaceViewError> {
+  return readResult<T | WorkspaceViewError>(url, await fetch(url, { cache: 'no-store' }));
 }
 
 type FormValue = string | number | boolean | null | undefined | readonly string[];
@@ -144,6 +164,43 @@ export const api = {
   },
   workspaces: () => getJson<WorkspaceOverview>('/api/workspaces'),
   workspacesRecent: (limit: number) => getJson<WorkspaceThreadRow[]>(`/api/workspaces/recent?limit=${limit}`),
+  /** 작업 공간 화면. 폴더·파일 보기는 받을 수 없는 입력이면 `{error}` 를 돌려준다(`getView`). */
+  workspace: {
+    threads: (id: number, limit = 100) => getJson<WorkspaceThreadRow[]>(`/api/workspaces/${id}/threads?limit=${limit}`),
+    /** 대화 상세 + `afterId` 다음 활동 로그. 없는 대화면 null(404). */
+    thread: async (threadId: number, afterId: number): Promise<WorkspaceThread | null> => {
+      try {
+        return await getJson<WorkspaceThread>(`/api/workspaces/threads/${threadId}?afterId=${afterId}`);
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404) {
+          return null;
+        }
+        throw e;
+      }
+    },
+    /** 요청 접수(`threadId` 가 있으면 그 대화에 이어서, 비운 모델은 기본값). */
+    ask: (id: number, question: string, threadId: number | null, model: string) =>
+      postForm<WorkspaceAskResult>(`/api/workspaces/${id}/ask`, { question, threadId, model: model || null }),
+    abort: (turnId: number) => postForm<ActionResult>(`/api/workspaces/turns/${turnId}/abort`),
+    /** 「확인 후 실행」의 답. `remember` = 이번 요청이 끝날 때까지 같은 도구는 다시 묻지 않음, `message` = 거부할 때 전할 말. */
+    decide: (approvalId: number, allow: boolean, remember: boolean, message: string | null) =>
+      postForm<ActionResult>(`/api/workspaces/approvals/${approvalId}`, { allow, remember, message }),
+    revert: (turnId: number) => postForm<ActionResult>(`/api/workspaces/turns/${turnId}/revert`),
+    /** 등록(id 없음)·수정. MCP·스킬은 쉼표 구분 이름. */
+    save: (form: { readonly id: number | null; readonly path: string; readonly name: string; readonly mode: string; readonly mcp: string; readonly skills: string }) =>
+      postForm<WorkspaceSaveResult>('/api/workspaces', form),
+    remove: (id: number) => postForm<ActionResult>(`/api/workspaces/${id}/delete`),
+    browse: (dir: string) => getView<WorkspaceBrowse>(`/api/workspaces/browse?dir=${encodeURIComponent(dir)}`),
+    tree: (id: number, dir: string) => getView<TreeResult>(`/api/workspaces/${id}/tree?dir=${encodeURIComponent(dir)}`),
+    /** 파일 내용. `ifMtime` 이 지금 수정 시각과 같으면 내용 없이 `unchanged`. */
+    file: (id: number, path: string, ifMtime: number) =>
+      getView<FileResult>(`/api/workspaces/${id}/file?path=${encodeURIComponent(path)}${ifMtime > 0 ? `&ifMtime=${ifMtime}` : ''}`),
+    diff: (id: number, path: string) => getView<GitDiffResult>(`/api/workspaces/${id}/diff?path=${encodeURIComponent(path)}`),
+    turnDiff: (turnId: number, path: string) => getView<TurnDiffResult>(`/api/workspaces/turns/${turnId}/diff?path=${encodeURIComponent(path)}`),
+    names: (id: number) => getView<NamesResult>(`/api/workspaces/${id}/names`),
+    /** 그림 파일 주소(png·jpg·gif·webp 만 — 문서 미리보기·그림 보기). `v` 는 캐시를 피하는 수정 시각. */
+    rawUrl: (id: number, path: string, v?: number) => `/api/workspaces/${id}/raw?path=${encodeURIComponent(path)}${v ? `&v=${v}` : ''}`,
+  },
   platform: () => getJson<PlatformInfo>('/api/platform'),
   platformTest: (port: string) => postForm<TestResult>('/api/platform/test', { port }),
   agentModels: () => getJson<AgentModelsInfo>('/api/agent-models'),

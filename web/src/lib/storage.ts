@@ -74,4 +74,22 @@ export const KEYS = {
   agentFocus: 'agent.focus',
   /** 다른 화면이 작업 공간 입력칸에 넘겨줄 글(`{text, from, at}`) */
   wsDraft: 'ws.draft',
+  /**
+   * 작업 공간: 마지막으로 고른 작업 공간 · 작업 공간마다 마지막 대화(뒤에 작업 공간 id) · 요청 모델 · 목록 접기('0' 접음/'1' 폄) ·
+   * 파일 패널('1'/'0') · 트리 고정('pin') · 마크다운 보기(preview/source) · 마지막으로 연 파일·최근에 연 파일(뒤에 작업 공간 id) ·
+   * 대화 | 파일 경계 %(전체 기본값, 뒤에 작업 공간 id 면 그 작업 공간) · 창 사이 신호(대화 창 → 파일 창 연 파일, 파일 창 → 대화 창 인용)
+   */
+  wsSel: 'ws.sel',
+  wsThreadPrefix: 'ws.thread.',
+  wsModel: 'ws.model',
+  wsSide: 'ws.side',
+  wsFiles: 'ws.files',
+  wsTree: 'ws.tree',
+  wsMdMode: 'ws.mdmode',
+  wsFilePrefix: 'ws.file.',
+  wsRecentPrefix: 'ws.recent.',
+  wsSplit: 'ws.split',
+  wsSplitPrefix: 'ws.split.',
+  wsPopOpen: 'ws.popopen',
+  wsQuote: 'ws.quote',
 } as const;
