@@ -12,6 +12,7 @@ import { bundleRoutes } from '../http/bundle-routes.ts';
 import { doctorRoutes } from '../http/doctor-routes.ts';
 import { agentSettingsRoutes } from '../http/agent-settings-routes.ts';
 import { issueRoutes } from '../http/issue-routes.ts';
+import { issueSettingsRoutes } from '../http/issue-settings-routes.ts';
 import { maintainRoutes } from '../http/maintain-routes.ts';
 import { mcpRoutes } from '../http/mcp-routes.ts';
 import { notificationRoutes } from '../http/notification-routes.ts';
@@ -227,6 +228,8 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
   return {
     routes: [
       issueRoutes({ service: issues, events, usage }),
+      // 설정 → 대상 프로젝트의 프로젝트 설정 칸·「이슈 자동화」 구획(이슈 에이전트가 꺼져 있어도 저장은 된다)
+      issueSettingsRoutes({ projects, automation, verify: verifier }),
       researchRoutes(research),
       routineRoutes(routines),
       workspaceRoutes(workspaces),
