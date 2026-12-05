@@ -1,7 +1,7 @@
 import { parseBool } from './issue.ts';
 
 /**
- * 사용자 정의 MCP 서버 설정(`MCP_*`). 서버는 화면(플랫폼 탭)에서 등록하고(DB), 여기에는 켜고 끄는 값과 자리표시자 값 읽기만 둔다.
+ * 사용자 정의 MCP 서버 설정(`MCP_*`). 서버는 화면(설정 탭)에서 등록하고(DB), 여기에는 켜고 끄는 값과 자리표시자 값 읽기만 둔다.
  * 키는 Java 판(`McpProperties`)과 같다.
  */
 export interface McpConfig {

@@ -11,7 +11,7 @@ test('TC-009 알림함을 열면 시작 알림이 보이고 읽음 뒤 배지가
       localStorage.setItem('da-notices', JSON.stringify({ seen: 1, cleared: 0, items: [] }));
     }
   });
-  const ui = await openScreen(page, '/platform');
+  const ui = await openScreen(page, '/settings');
   const badge = ui.locator('#noticeBtn .nbadge');
   await expect(badge).toBeVisible();
   await shot(page, testInfo, 'badge');

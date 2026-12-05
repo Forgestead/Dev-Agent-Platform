@@ -1,5 +1,5 @@
 import type { PortEntry, TestResult } from '@api/platform.ts';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { api } from '../../lib/api.ts';
 import { useEvery } from '../../lib/awake.tsx';
@@ -64,8 +64,11 @@ export function PortsCard({ reload }: { readonly reload: number }) {
     }
   };
   useEvery(load, 20_000);
+  // `reload` 가 그린 뒤에 바뀔 때만 다시 읽는다 — 처음 그릴 때는 위의 주기 실행이 이미 읽는다(묶음을 가져온 뒤 처음 그려도 두 번 부르지 않게)
+  const seenReload = useRef(reload);
   useEffect(() => {
-    if (reload > 0) {
+    if (reload !== seenReload.current) {
+      seenReload.current = reload;
       void load();
     }
   }, [reload]);

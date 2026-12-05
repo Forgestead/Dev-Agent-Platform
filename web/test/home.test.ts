@@ -129,7 +129,7 @@ describe('홈 화면 주의할 것', () => {
       ['err', 'Claude 사용량 한도', null, ''],
       ['warn', '리뷰 확인 대기', '/agent#s=9', '변경 내용 검토'],
       ['warn', '실행 전 확인 대기', '/workspace#w=4&t=12', '확인하러 가기'],
-      ['warn', '메신저', '/platform', '연동 확인'],
+      ['warn', '메신저', '/settings#s=system', '연동 확인'],
     ]);
   });
 

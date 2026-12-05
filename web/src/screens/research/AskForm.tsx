@@ -323,7 +323,7 @@ function ProjectChips({ ask }: { readonly ask: Ask }) {
   if (all.length === 0) {
     return (
       <div className="pchips" id="projChips">
-        <span className="md-empty">대상 프로젝트가 없습니다. 플랫폼 → 에이전트 설정 → 대상 프로젝트에 추가하세요.</span>
+        <span className="md-empty">대상 프로젝트가 없습니다. 설정 → 대상 프로젝트에서 추가하세요.</span>
       </div>
     );
   }

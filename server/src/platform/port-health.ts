@@ -1,5 +1,5 @@
 /**
- * 포트 구현체(어댑터)의 연결 상태. 모든 포트가 `health()` 로 보고하고 플랫폼 탭 「연동」 카드가 보여 준다.
+ * 포트 구현체(어댑터)의 연결 상태. 모든 포트가 `health()` 로 보고하고 설정 탭 「시스템」 구획의 「연동」 카드가 보여 준다.
  * 네트워크·LLM 호출 없이 즉시 답해야 한다(실제 호출 검증은 `selfTest()`).
  */
 import type { HealthStatus, PortHealth } from '../api/platform.ts';

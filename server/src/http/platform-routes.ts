@@ -45,7 +45,7 @@ function stamp(at: Date): string {
 }
 
 /**
- * 플랫폼 탭 「연동」 카드: 포트 구현체의 상태와 연결 시험. 경로·응답은 Java `PlatformController` 와 같다.
+ * 설정 탭 「시스템」 구획의 「연동」 카드: 포트 구현체의 상태와 연결 시험. 경로·응답은 Java `PlatformController` 와 같다.
  * 상태 조회는 각 포트의 `health()`(즉시 응답)만 모으고, 실제 호출은 시험 버튼을 눌렀을 때만 한다. 구현체 전환은 화면에서 하지 않는다
  * (`.env` 의 `PLATFORM_*` + 재시작).
  */

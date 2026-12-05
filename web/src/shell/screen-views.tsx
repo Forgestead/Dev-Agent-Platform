@@ -3,8 +3,8 @@ import type { ComponentType } from 'react';
 import { Agent } from '../screens/agent/Agent.tsx';
 import { Home } from '../screens/home/Home.tsx';
 import { Messenger } from '../screens/Messenger.tsx';
-import { Platform } from '../screens/platform/Platform.tsx';
 import { Research } from '../screens/research/Research.tsx';
+import { Settings } from '../screens/settings/Settings.tsx';
 import { Workspace } from '../screens/workspace/Workspace.tsx';
 
 /**
@@ -22,7 +22,7 @@ export const SCREEN_VIEWS: Readonly<Record<string, ComponentType<ScreenProps>>> 
   research: Research,
   workspace: Workspace,
   messenger: Messenger,
-  platform: Platform,
+  settings: Settings,
 };
 
 /** 상단바 브랜드 아래 작은 글 */
@@ -32,5 +32,5 @@ export const SUBTITLES: Readonly<Record<string, string>> = {
   research: '리서치 · 소스 조사 문서',
   workspace: '작업 공간',
   messenger: '메신저',
-  platform: '플랫폼',
+  settings: '설정',
 };

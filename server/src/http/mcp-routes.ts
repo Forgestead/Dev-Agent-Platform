@@ -8,7 +8,7 @@ import { InputError } from '../platform/input-error.ts';
 import { Params } from './params.ts';
 
 /**
- * 사용자 정의 MCP 서버 등록·수정·삭제 API(플랫폼 탭 MCP 카드). 경로·요청·응답은 Java `McpController` 와 같다.
+ * 사용자 정의 MCP 서버 등록·수정·삭제 API(설정 탭 MCP 구획). 경로·요청·응답은 Java `McpController` 와 같다.
  * 저장 즉시 다음 에이전트 실행부터 반영된다(재시작 불필요). 다른 사이트로부터의 보호는 라우터 앞의 접근 보호가 맡는다.
  */
 export function mcpRoutes(mcp: McpService): (app: Hono) => void {
