@@ -152,15 +152,15 @@
 
 ### 실행
 
-- `server/` 에서 `bun install` 뒤 `bun run dev`(포트는 `ADMIN_PORT`, 기본 8777 — 127.0.0.1 에만 붙는다, `http/listen.ts`). 홈은 실행한 현재 디렉터리다(`bun run dev` 면 `server/` — 거기에 `.env` 와 `dev-agent.db` 가 생긴다, 둘 다 git 제외). 화면은 `server/static` 을 내준다(`DEV_AGENT_STATIC_DIR` 로 바꿀 수 있다) — **화면 앱을 먼저 빌드한다**: `web/` 에서 `bun install` 뒤 `bun run build`(결과 `server/static/app`, git 제외. 없으면 화면 주소가 빌드 안내 503 을 낸다). 빌드한 실행 파일에는 화면 파일이 들어 있다(화면 폴더가 없으면 넣은 화면을 내준다 — 아래 릴리스 항목).
+- `server/` 에서 `bun install` 뒤 `bun run dev`(포트는 `ADMIN_PORT`, 기본 8777 — 127.0.0.1 에만 붙는다, `http/listen.ts`). 홈은 실행한 현재 디렉터리다(`bun run dev` 면 `server/` — 거기에 `.env`·`dev-agent.db`·`logs/` 가 생긴다, 모두 git 제외). 화면은 `server/static` 을 내준다(`DEV_AGENT_STATIC_DIR` 로 바꿀 수 있다) — **화면 앱을 먼저 빌드한다**: `web/` 에서 `bun install` 뒤 `bun run build`(결과 `server/static/app`, git 제외. 없으면 화면 주소가 빌드 안내 503 을 낸다). 빌드한 실행 파일에는 화면 파일이 들어 있다(화면 폴더가 없으면 넣은 화면을 내준다 — 아래 릴리스 항목).
 - Bun 버전은 `server/.bun-version` 한 곳에서 정하고(CI 가 이 파일을 읽는다) `@types/bun` 도 같은 번호로 고정한다.
 - 실행 방식은 둘이다: 서버는 systemd 유닛(`release/dev-agent.service`, `DEV_AGENT_RUN_MODE=systemd`), 개발 PC 는 `bun run dev` 또는 실행 파일을 직접 띄운 것(감시자 없음 — 화면의 「재시작」은 거부된다). 고친 코드는 다시 띄워야 반영된다(화면 파일은 예외 — 아래 화면 절).
 - 설정은 `.env`(비밀값, git 제외) + 코드의 기본값(`config/`). 예시는 저장소 루트의 `.env.example`. **토큰/비밀번호는 절대 커밋하지 않는다.**
-- 로그는 표준 출력 한 줄(`log.ts`)이다. 파일 로그·수준 설정은 없다.
+- 로그는 한 줄(`log.ts`)을 표준 출력과 홈의 `logs/dev-agent.log` 에 함께 남긴다(수준 설정은 없다). 파일은 `main.ts` 가 홈을 정한 뒤 `startFileLog` 로 켠다 — `log` 만 가져다 쓰는 시험은 파일을 만들지 않는다. 다음 줄로 10MB 를 넘게 되면 `.1`~`.5` 로 밀고 가장 오래된 것을 지운다(기동 때도 본다). **줄마다 열고-붙이고-닫는다**: 손잡이를 쥐고 있으면 Windows 에서 돌려 쓰기(이름 바꾸기)와 `--check` 의 임시 홈 지우기가 막힌다. 폴더를 못 만들거나 쓰기가 실패하면 경고 한 번을 표준 출력에 내고 파일 로그만 끈다(앱은 계속 돈다 — 실행 중에 로그 폴더가 지워졌으면 다시 만들어 이어 쓴다). 돌려 쓰기가 실패하면(Windows 에서 다른 프로그램이 파일을 쥐고 있을 때) 끄지 않는다 — 경고 한 번을 내고 지금 파일에 이어 쓰며 60초마다 다시 해 본다(성공한 뒤의 다음 실패는 다시 경고). 돌려 쓰기는 첫 빈자리까지만 밀고 지금 파일을 맨 마지막에 옮기므로, 도중에 실패해도 지금 파일은 그대로고 다시 해도 옛 파일을 더 지우지 않는다. 파일에는 `log.*` 로 낸 줄이 간다. 처리되지 않은 오류(`uncaughtException`·`unhandledRejection`)는 `main.ts` 의 `fatal` 이 스택을 `log.error` 로 남긴 뒤 1 로 끝낸다(처리기가 없을 때의 Bun 도 1 로 끝낸다 — 실측, 종료 코드는 그대로). 그 밖에 Bun 이 직접 표준 오류에 내는 것은 파일에 가지 않는다.
 
 ### 확인
 
-- `bun test`(Vitest 가 아니다 — `bun:sqlite` 같은 Bun 내장 모듈을 쓰기 때문. 오래 걸리는 테스트까지 돌리려면 `SLOW_TESTS=1 bun test`), `bun run typecheck`, `bun run build`, `dist/dev-agent --check`(임시 홈에서 첫 기동 — 설정 틀·DB 만들기 — 을 하고 빈 포트로 띄워 상태 API 와 첫 화면(`/` → `/home`, 화면 앱의 첫 문서)을 스스로 불러 본 뒤 끝낸다. 실행한 폴더에는 아무것도 남기지 않는다).
+- `bun test`(Vitest 가 아니다 — `bun:sqlite` 같은 Bun 내장 모듈을 쓰기 때문. 오래 걸리는 테스트까지 돌리려면 `SLOW_TESTS=1 bun test`), `bun run typecheck`, `bun run build`, `dist/dev-agent --check`(임시 홈에서 첫 기동 — 설정 틀·DB 만들기 — 을 하고 빈 포트로 띄워 상태 API 와 첫 화면(`/` → `/home`, 화면 앱의 첫 문서)을 스스로 불러 보고 로그 파일에 한 줄을 써 본 뒤 끝낸다. 실행한 폴더에는 아무것도 남기지 않는다).
 - 실제 Claude Code(haiku)로 도는 확인 — 토큰을 쓰므로 CI 에는 없다. 로그인된 Claude Code 필요:
   - 에이전트 엔진이나 SDK 버전을 고쳤으면 `bun run engine:smoke [시험 이름…]`(임시 저장소에서 haiku 를 돌린다).
   - 이슈 에이전트의 흐름(상태 기계·git·화면 API·기동 조립)을 고쳤으면 `bun run issue:smoke`, 질의 흐름이면 `bun run research:smoke`, 작업 공간 흐름이면 `bun run workspace:smoke`, 플랫폼 관리·스킬 주입이면 `bun run maintain:smoke`(각각 아래 기능 항목).

@@ -12,10 +12,11 @@ on:
       - 'server/scripts/build.ts'
       - 'server/scripts/notices.ts'
       - 'server/release/**'
-      # 실행 파일 기동·화면·재시작 종료 코드·감시자 판정(--check·systemd 확인이 보는 것)과 런타임·의존성
+      # 실행 파일 기동·화면·로그 파일·재시작 종료 코드·감시자 판정(--check·systemd 확인이 보는 것)과 런타임·의존성
       - 'server/static/**'
       - 'web/**'
       - 'server/src/main.ts'
+      - 'server/src/log.ts'
       - 'server/src/http/embedded-static.ts'
       - 'server/src/http/system-routes.ts'
       - 'server/src/boot/shutdown.ts'
@@ -78,7 +79,7 @@ jobs:
           SLOW_TESTS: '1'
       - name: 실행 파일 빌드
         run: bun run build --target=${{ matrix.target }} --outfile=dist/${{ matrix.asset }}
-      # 그 OS 에서 실제로 띄워 상태 API 와 첫 화면(실행 파일에 넣은 화면)이 답하는지 본다
+      # 그 OS 에서 실제로 띄워 상태 API 와 첫 화면(실행 파일에 넣은 화면)이 답하는지, 로그 파일에 쓰이는지 본다
       - name: 실행 파일 기동 확인
         run: ./dist/${{ matrix.asset }} --check
       - name: systemd 유닛 확인

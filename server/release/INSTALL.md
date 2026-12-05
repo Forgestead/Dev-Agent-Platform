@@ -36,7 +36,7 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 
 ## 3. 실행
 
-실행 파일을 둘 폴더를 하나 정합니다. 그 폴더가 **홈**입니다. 설정(`.env`)과 데이터(`dev-agent.db`)가 그 폴더에 생깁니다.
+실행 파일을 둘 폴더를 하나 정합니다. 그 폴더가 **홈**입니다. 설정(`.env`)·데이터(`dev-agent.db`)·로그(`logs/dev-agent.log`)가 그 폴더에 생깁니다.
 
 macOS·Linux:
 
@@ -56,6 +56,8 @@ Move-Item $HOME\Downloads\dev-agent-windows-x64.exe .\dev-agent.exe
 ```
 
 브라우저에서 `http://127.0.0.1:8777/` 을 엽니다. 끌 때는 실행한 창에서 Ctrl+C 를 누르거나 화면의 「종료」를 누릅니다.
+
+창에 나오는 로그는 홈의 `logs/dev-agent.log` 에도 남습니다. 예상하지 못한 오류로 멈췄을 때의 오류 내용도 이 파일에 남습니다. 창을 닫은 뒤에 문제를 볼 때 이 파일을 엽니다. 10MB 를 넘으면 `dev-agent.log.1`~`.5` 로 밀어 두고 더 오래된 것은 지웁니다.
 
 - **macOS 에서 「확인되지 않은 개발자」라며 열리지 않으면**: 서명(공증)하지 않은 파일이라 그렇습니다. 받은 파일의 격리 표시를 지운 뒤 다시 실행합니다.
   ```sh
@@ -105,7 +107,7 @@ PC 를 켤 때 자동으로 뜨게 하고, 화면의 「재시작」 버튼도 �
 sudo cp dev-agent.service /etc/systemd/system/dev-agent.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now dev-agent
-journalctl -u dev-agent -f        # 로그
+journalctl -u dev-agent -f        # 로그(홈의 logs/dev-agent.log 에도 남습니다)
 ```
 
 - `User=` 계정으로 `claude` 에 로그인해 두어야 합니다. 로그인 정보는 그 계정의 `~/.claude` 에 있습니다.
