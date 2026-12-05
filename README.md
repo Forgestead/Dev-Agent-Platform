@@ -334,7 +334,7 @@ mv ~/Downloads/dev-agent-macos-arm64 ./dev-agent && chmod +x ./dev-agent
 - `.env` 가 없으면 첫 실행이 틀을 만듭니다(메신저 없음). 채운 뒤 다시 실행합니다. 키 목록은 [`.env.example`](.env.example) 과 아래 표.
 - 감시자 없이 직접 실행하면 화면의 「재시작」은 거부됩니다(끄고 다시 실행). 종료는 화면의 「종료」, Ctrl+C, 또는 `POST /api/system/shutdown`.
 - 같은 PC 에서 인스턴스를 둘 띄울 때는 `ADMIN_PORT` 와 홈 폴더를 따로 줍니다.
-- 메신저는 선택 사항입니다. 기본은 화면(에이전트·리서치·작업 공간·플랫폼)만 씁니다 — 확인·알림은 대시보드와 알림함으로.
+- 메신저는 선택 사항입니다. 기본은 화면(에이전트·리서치·작업 공간·설정)만 씁니다 — 확인·알림은 대시보드와 알림함으로.
 
 ### 소스에서 실행 (개발)
 
@@ -473,7 +473,7 @@ server/                 백엔드(TypeScript · Bun · Hono · SQLite)
 web/                    화면 앱(React · Vite) — 상단바·알림함·플랫폼 관리 창·탭 전환, 여섯 화면, 공통 디자인·화면 공통 스타일(src/styles)
   src/shell/            탭 셸(화면 전환 · 주소 · 단축키)
   src/ui/ src/lib/      상단바 조각 · 토스트 · API 호출 · 주기 갱신 · 테마 · 알림함
-  src/screens/          React 화면(홈·에이전트·리서치·작업 공간·메신저·플랫폼)
+  src/screens/          React 화면(홈·에이전트·리서치·작업 공간·메신저·설정)
 e2e/                    화면 e2e(Playwright) · QA 실행 스크립트 · 시드
 docs/                   2.x(Java 판) 전환 문서 기록 · images/(README 화면 캡처)
 ```
