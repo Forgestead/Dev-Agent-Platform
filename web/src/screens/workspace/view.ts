@@ -141,6 +141,12 @@ export function changedFiles(changed: string | null | undefined): { readonly fil
   return { files, more: rows.length > files.length };
 }
 
+/** 되돌리기 확인 창의 대상(`파일 3개를`, 서버가 목록을 잘랐으면 `200개가 넘는 파일을`) */
+export function revertWhat(changed: string | null | undefined): string {
+  const { files, more } = changedFiles(changed);
+  return more ? `${files.length}개가 넘는 파일을` : `파일 ${files.length}개를`;
+}
+
 /** 대화에서 가장 최근에 파일을 바꾼 차례의 변경(경로 → A/M/D) — 트리의 점·파일 찾기의 표시. 되돌린 차례는 건너뛴다. */
 export function changedMap(turns: readonly Pick<WorkspaceTurnView, 'changed' | 'revertedAt'>[]): ReadonlyMap<string, ChangeKind> {
   const m = new Map<string, ChangeKind>();

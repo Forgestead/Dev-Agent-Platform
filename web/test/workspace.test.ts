@@ -29,6 +29,7 @@ import {
   readDraft,
   readPopOpen,
   readQuote,
+  revertWhat,
   splitPct,
 } from '../src/screens/workspace/view.ts';
 
@@ -312,6 +313,10 @@ describe('바뀐 파일', () => {
       more: true,
     });
     expect(changedFiles(null)).toEqual({ files: [], more: false });
+    // 되돌리기 확인 창: 잘린 목록의 안내 줄은 파일로 세지 않는다
+    expect(revertWhat('A a.md\nM b/c.ts')).toBe('파일 2개를');
+    expect(revertWhat('M a\nM b\n… 그 밖에 더 있음')).toBe('2개가 넘는 파일을');
+    expect(revertWhat(null)).toBe('파일 0개를');
   });
 
   test('가장 최근에 바꾼 차례(되돌린 것은 건너뜀)의 변경과 그 폴더', () => {

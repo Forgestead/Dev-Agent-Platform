@@ -37,6 +37,7 @@ import {
   pickWorkspace,
   readDraft,
   readQuote,
+  revertWhat,
   splitPct,
   threadDot,
   type ViewMode,
@@ -596,10 +597,9 @@ export function Workspace({ hash }: ScreenProps) {
     if (t === undefined) {
       return;
     }
-    const n = (t.changed ?? '').split('\n').filter((l) => l[1] === ' ').length;
     if (
       !confirm(
-        `이 요청이 바꾼 파일 ${n}개를 요청 전 상태로 되돌릴까요?\n\n· 새로 만든 파일은 지우고, 고치거나 지운 파일은 요청 전 내용으로 돌려놓습니다.\n· 이 요청 뒤에 다시 바뀐 파일은 건드리지 않고 건너뜁니다.\n· 셸 명령이 폴더 밖에 한 일(설치·서버 변경 등)은 되돌리지 못합니다.`,
+        `이 요청이 바꾼 ${revertWhat(t.changed)} 요청 전 상태로 되돌릴까요?\n\n· 새로 만든 파일은 지우고, 고치거나 지운 파일은 요청 전 내용으로 돌려놓습니다.\n· 이 요청 뒤에 다시 바뀐 파일은 건드리지 않고 건너뜁니다.\n· 셸 명령이 폴더 밖에 한 일(설치·서버 변경 등)은 되돌리지 못합니다.`,
       )
     ) {
       return;
