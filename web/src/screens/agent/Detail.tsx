@@ -1,6 +1,6 @@
 import type { AgentOverview, IssueSessionView, RunningInfo } from '@api/agent.ts';
 import type { IssueEventView } from '@api/common.ts';
-import { type KeyboardEvent, useMemo, useState } from 'react';
+import { type CSSProperties, type KeyboardEvent, useMemo, useState } from 'react';
 
 import { api, errorText } from '../../lib/api.ts';
 import { useNow } from '../../lib/awake.tsx';
@@ -11,6 +11,7 @@ import { ActivityLog } from '../research/ActivityLog.tsx';
 import { type LogFilter, logVisible } from '../research/view.ts';
 import { DiffPane } from './Diff.tsx';
 import { mdCached, verifyMdCached } from './md.ts';
+import { PrPane } from './PrPane.tsx';
 import { Subagents, Timeline } from './Timeline.tsx';
 import {
   actionView,
@@ -20,21 +21,23 @@ import {
   httpUrl,
   ICON,
   isActive,
+  mergeCardView,
+  mergeConfirm,
   riderView,
   type SessionData,
   stateName,
   statsOf,
-  STEPS,
   stepsView,
   subagentList,
 } from './view.ts';
 
 /**
  * 오른쪽 본문: 고른 세션의 머리(프로젝트·상태·제목·링크·합계) · 진행 단계(스테퍼 + 모델 아바타) · 확인 카드(진행·피드백·중단) ·
- * 탭(활동 로그·설계안·변경 요약·검증·Diff·서브 에이전트·타임라인)과 보기 도구(글자 크기·집중 보기).
+ * 탭(활동 로그·설계안·변경 요약·검증·PR·Diff·서브 에이전트·타임라인)과 보기 도구(글자 크기·집중 보기).
  * 고른 탭·로그 거르기는 세션을 바꿔도 그대로 둔다(옛 화면과 같다). 확인 카드의 입력칸은 세션마다 새로.
+ * 「PR」 탭은 PR 뒤 자동화 세션(`prAutomation`)에만 있다 — 그 탭을 고른 채 다른 세션으로 옮기면 활동 로그를 보인다.
  */
-export type Tab = 'log' | 'design' | 'summary' | 'verify' | 'diff' | 'sub' | 'tl';
+export type Tab = 'log' | 'design' | 'summary' | 'verify' | 'pr' | 'diff' | 'sub' | 'tl';
 
 export interface DetailActions {
   /** 목록을 다시 읽는다(답변·중단 뒤) */
@@ -79,9 +82,11 @@ export function Detail({
   const tlCount = useMemo(() => events.filter((e) => !HIDDEN_TL.has(e.kind)).length, [events]);
   const subCount = useMemo(() => subagentList(events, alive, 0).length, [events, alive]);
   const pct = `${Math.round((FONT_SCALES[fz] ?? 1) * 100)}%`;
+  // 고른 탭은 Agent.tsx 가 세션과 따로 들고 있다 — PR 탭이 없는 세션에서는 활동 로그를(빈 칸이 보이지 않게)
+  const shown: Tab = tab === 'pr' && !s.prAutomation ? 'log' : tab;
 
   const tabBtn = (t: Tab, label: string, cnt?: { readonly id: string; readonly n: string | number | null }) => (
-    <button type="button" className={`tab ${tab === t ? 'sel' : ''}`} data-p={t} onClick={() => setTab(t)}>
+    <button type="button" className={`tab ${shown === t ? 'sel' : ''}`} data-p={t} onClick={() => setTab(t)}>
       {label}
       {cnt !== undefined ? (
         <>
@@ -113,6 +118,7 @@ export function Detail({
           {tabBtn('design', '설계안')}
           {tabBtn('summary', '변경 요약')}
           {tabBtn('verify', '검증', { id: 'cntVerify', n: s.verifyRounds ? `${s.verifyRounds}회` : null })}
+          {s.prAutomation ? tabBtn('pr', 'PR', { id: 'cntPr', n: s.ciFixRounds ? `${s.ciFixRounds}회` : null }) : null}
           {tabBtn('diff', 'Diff')}
           {tabBtn('sub', '서브 에이전트', { id: 'cntSub', n: subCount || null })}
           {tabBtn('tl', '타임라인', { id: 'cntTl', n: tlCount })}
@@ -137,25 +143,25 @@ export function Detail({
           </button>
         </div>
       </div>
-      <div className={`pane ${tab === 'log' ? 'sel' : ''}`} data-pane="log">
+      <div className={`pane ${shown === 'log' ? 'sel' : ''}`} data-pane="log">
         <LogBar filter={filter} setFilter={setFilter} follow={follow} setFollow={setFollow} />
         <ActivityLog
           events={events}
           filter={filter}
           follow={follow}
-          shown={tab === 'log'}
+          shown={shown === 'log'}
           icons={ICON}
           emptyText="아직 활동이 없습니다. 에이전트가 움직이면 여기에 실시간으로 표시됩니다."
           scrollKey={`${focus}:${fz}`}
         />
       </div>
-      <div className={`pane ${tab === 'design' ? 'sel' : ''}`} data-pane="design">
+      <div className={`pane ${shown === 'design' ? 'sel' : ''}`} data-pane="design">
         <Doc id="design" html={s.designText ? mdCached(s.designText) : null} empty="아직 설계안이 없습니다. 분석이 끝나면 여기에 표시됩니다." />
       </div>
-      <div className={`pane ${tab === 'summary' ? 'sel' : ''}`} data-pane="summary">
+      <div className={`pane ${shown === 'summary' ? 'sel' : ''}`} data-pane="summary">
         <Doc id="summary" html={s.changeSummary ? mdCached(s.changeSummary) : null} empty="아직 변경 요약이 없습니다. 코드 수정이 끝나면 표시됩니다." />
       </div>
-      <div className={`pane ${tab === 'verify' ? 'sel' : ''}`} data-pane="verify">
+      <div className={`pane ${shown === 'verify' ? 'sel' : ''}`} data-pane="verify">
         <Doc
           id="verify"
           html={s.verifyResult ? verifyMdCached(s.verifyResult) : null}
@@ -166,13 +172,16 @@ export function Detail({
           }
         />
       </div>
-      <div className={`pane ${tab === 'diff' ? 'sel' : ''}`} data-pane="diff">
-        <DiffPane sessionId={s.id} version={s.updatedAt} shown={tab === 'diff'} />
+      <div className={`pane ${shown === 'pr' ? 'sel' : ''}`} data-pane="pr">
+        {s.prAutomation ? <PrPane s={s} /> : null}
       </div>
-      <div className={`pane ${tab === 'sub' ? 'sel' : ''}`} data-pane="sub">
+      <div className={`pane ${shown === 'diff' ? 'sel' : ''}`} data-pane="diff">
+        <DiffPane sessionId={s.id} version={s.updatedAt} shown={shown === 'diff'} />
+      </div>
+      <div className={`pane ${shown === 'sub' ? 'sel' : ''}`} data-pane="sub">
         <Subagents events={events} alive={alive} />
       </div>
-      <div className={`pane ${tab === 'tl' ? 'sel' : ''}`} data-pane="tl">
+      <div className={`pane ${shown === 'tl' ? 'sel' : ''}`} data-pane="tl">
         <Timeline events={events} />
       </div>
     </>
@@ -322,13 +331,16 @@ function Flow({ s, events, running }: { readonly s: IssueSessionView; readonly e
   const v = useMemo(() => stepsView(s, events, Math.max(now, Date.now())), [s, events, now]);
   return (
     <section className="flow">
-      <div className="steps" id="steps">
-        <div className="bar" style={{ width: `calc((100% - 100% / ${STEPS.length}) * ${v.progress})` }} />
+      {/* 칸 수는 세션마다(PR 뒤 자동화 세션은 아홉 칸) — CSS 가 --n 으로 나눈다 */}
+      <div className="steps" id="steps" style={{ '--n': v.steps.length } as CSSProperties}>
+        <div className="bar" style={{ width: `calc((100% - 100% / ${v.steps.length}) * ${v.progress})` }} />
         {v.steps.map((x) => (
           <div key={x.k} className={`stp ${x.cls}`} title={x.title ?? undefined}>
             <div className="node">{x.mark}</div>
             <div className="nm">{x.n}</div>
             <div className="du">{x.du}</div>
+            {/* 「n회차」는 노드 아래에 — 노드 위는 아바타가 서는 자리라 PR 수정 중에 가린다 */}
+            {x.round !== '' ? <div className="rnd">{x.round}</div> : null}
           </div>
         ))}
       </div>
@@ -388,16 +400,22 @@ function Avatar() {
 
 // ---------------------------------------------------------------- 확인 카드
 
-/** 확인 대기면 진행·피드백, 작업 중이면 안내, 끝나지 않은 세션은 중단. 세션마다 새로 만든다(`key`) — 입력칸이 다른 세션에 남지 않게. */
+/**
+ * 확인 대기면 진행·피드백(병합 대기면 「진행」 자리에 병합), 작업 중이면 안내, 끝나지 않은 세션은 중단.
+ * 세션마다 새로 만든다(`key`) — 입력칸이 다른 세션에 남지 않게.
+ */
 function ActionCard({ s, overview, ready, actions }: { readonly s: IssueSessionView; readonly overview: AgentOverview | null; readonly ready: boolean; readonly actions: DetailActions }) {
   const [note, setNote] = useState('');
   /** 답변을 보내고 목록을 다시 읽기까지(연타·한글 Enter 두 번 막기) */
   const [sending, setSending] = useState(false);
   const [aborting, setAborting] = useState(false);
+  /** 병합을 요청하고 목록을 다시 읽기까지 */
+  const [merging, setMerging] = useState(false);
   const v = actionView(s, overview);
   if (!v.show) {
     return null;
   }
+  const mc = mergeCardView(s);
 
   const reply = async (text: string, withNote: string | undefined) => {
     if (sending || !ready) {
@@ -442,6 +460,22 @@ function ActionCard({ s, overview, ready, actions }: { readonly s: IssueSessionV
       void actions.reloadOverview().finally(() => setAborting(false));
     }, AFTER_ACTION_MS);
   };
+  /** 병합: 보여 준 head SHA 를 함께 보낸다 — 그 사이 head 가 바뀌었으면 서버가 거부한다(§1-4). */
+  const merge = async () => {
+    if (merging || !ready || s.headSha === null || !confirm(mergeConfirm(s))) {
+      return;
+    }
+    setMerging(true);
+    try {
+      const r = await api.issues.merge(s.id, s.headSha);
+      toast(r.result, r.ok ? 'ok' : 'err');
+    } catch (e) {
+      toast(`병합 요청 실패: ${errorText(e)}`, 'err');
+    }
+    setTimeout(() => {
+      void actions.reloadOverview().finally(() => setMerging(false));
+    }, AFTER_ACTION_MS);
+  };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
@@ -460,8 +494,43 @@ function ActionCard({ s, overview, ready, actions }: { readonly s: IssueSessionV
   } else if (s.state === 'REVIEW_WAIT') {
     q = (
       <>
-        <b>변경 내용을 확인해 주세요.</b> 「진행」이면 이슈 브랜치(<code>fix/이슈번호</code> 등)로 커밋·푸시하고 Draft PR을 만듭니다. 입력칸에 글을 쓴 채 「진행」을 누르면 푸시하지
-        않고 그 내용부터 반영합니다. 피드백을 보내면 추가 수정하고, 「검증」「재검증」이라고만 보내면 수정 없이 검증만 다시 돌립니다.
+        <b>변경 내용을 확인해 주세요.</b> 「진행」이면 이슈 브랜치(<code>fix/이슈번호</code> 등)로 커밋·푸시하고{' '}
+        {/* 세션의 prAutomation 은 PUSHING 에서 떠 두므로 리뷰 확인에서는 지금 설정을 본다(§7) */}
+        {overview?.prAutomation
+          ? 'PR 을 올린 뒤 CI 를 지켜봅니다(통과하면 병합 대기로 알립니다 — 병합은 사람이 합니다).'
+          : 'Draft PR을 만듭니다.'}{' '}
+        입력칸에 글을 쓴 채 「진행」을 누르면 푸시하지 않고 그 내용부터 반영합니다. 피드백을 보내면 추가 수정하고, 「검증」「재검증」이라고만 보내면 수정 없이 검증만 다시 돌립니다.
+      </>
+    );
+  } else if (s.state === 'MERGE_WAIT') {
+    q = (
+      <>
+        <b>병합 대기</b> — {s.waitReason ?? '사람의 확인을 기다립니다'}. 「병합」은 PR head <code>{mc.sha7}</code> 그대로일 때만 <code>{mc.base}</code> 에 병합하고 이슈를
+        닫습니다. 피드백을 보내면 같은 수정 세션이 고쳐 PR 에 커밋을 더합니다.
+        {mc.blocked ? ' 저장소 보호 규칙(승인 필요 등) 때문에 봇이 병합할 수 없습니다 — GitHub 에서 병합하면 봇이 알아채고 정리합니다.' : ''}
+        {mc.dirty ? ' 충돌은 GitHub 에서 풀어 주세요 — 봇이 기준 브랜치를 합쳐 주지 않습니다.' : ''}
+        <span className="aci" id="aCi">
+          {mc.ci}
+        </span>
+      </>
+    );
+  } else if (s.state === 'CI_WAIT') {
+    q = (
+      <>
+        <b>CI 확인 중</b> — 1분마다 PR 의 CI 를 봅니다{s.ciFixRounds ? `(자동 수정 ${s.ciFixRounds}회 함)` : ''}. 실패하면 같은 수정 세션이 고쳐 커밋을 더하고, 통과하면 병합
+        대기로 알립니다. 「PR」 탭에서 체크를 볼 수 있습니다.
+      </>
+    );
+  } else if (s.state === 'PR_FIXING') {
+    q = (
+      <>
+        <b>PR 수정 중</b> — CI 실패나 피드백을 같은 수정 세션이 고쳐 PR 에 커밋을 더합니다. 활동 로그에서 실시간으로 볼 수 있습니다.
+      </>
+    );
+  } else if (s.state === 'MERGING') {
+    q = (
+      <>
+        <b>병합 중</b> — GitHub 에 병합을 요청했습니다. 끝나면 이슈를 닫고 브랜치·작업트리를 정리합니다.
       </>
     );
   } else if (s.state === 'NEW') {
@@ -504,7 +573,11 @@ function ActionCard({ s, overview, ready, actions }: { readonly s: IssueSessionV
           <textarea
             className="in"
             id="fbIn"
-            placeholder="피드백을 쓰면 설계/수정에 반영됩니다. Enter 보내기 · Shift+Enter 줄바꿈"
+            placeholder={
+              s.state === 'MERGE_WAIT'
+                ? 'PR 에 더할 피드백. Enter 보내기 · Shift+Enter 줄바꿈 (병합은 「병합」 버튼)'
+                : '피드백을 쓰면 설계/수정에 반영됩니다. Enter 보내기 · Shift+Enter 줄바꿈'
+            }
             value={note}
             onChange={(e) => setNote(e.target.value)}
             onKeyDown={onKey}
@@ -513,10 +586,23 @@ function ActionCard({ s, overview, ready, actions }: { readonly s: IssueSessionV
         <div className="btns">
           {v.waiting ? (
             <>
-              <button type="button" className="btn primary" id="btnApprove" disabled={blocked} onClick={approve}>
-                <Check />
-                진행
-              </button>
+              {s.state !== 'MERGE_WAIT' ? (
+                <button type="button" className="btn primary" id="btnApprove" disabled={blocked} onClick={approve}>
+                  <Check />
+                  진행
+                </button>
+              ) : mc.blocked && mc.prUrl !== null ? (
+                // 보호 규칙에 막힌 병합은 봇의 호출이 어차피 거부된다 — GitHub 에서 병합하면 다음 확인이 알아채고 정리한다(정한 것 (bi))
+                <a className="btn primary" id="btnMergeGh" href={mc.prUrl} target="_blank" rel="noreferrer">
+                  <Ext />
+                  GitHub 에서 병합
+                </a>
+              ) : (
+                <button type="button" className="btn primary" id="btnMerge" disabled={blocked || merging || s.headSha === null} onClick={() => void merge()}>
+                  <Check />
+                  병합 <code>{mc.sha7}</code>
+                </button>
+              )}
               <button type="button" className="btn" id="btnFb" disabled={blocked} onClick={feedback}>
                 <Send />
                 피드백 보내기 <span className="kbd">⏎</span>
