@@ -3,7 +3,7 @@ import { test, type Page, type TestInfo } from '@playwright/test';
 const counters = new WeakMap<TestInfo, number>();
 
 // Replaces local account paths (C:\Users\<account>, C:/Users/<account>) shown in the DOM with "~"
-// so screenshots never carry the account name. Runs in every frame (the shell embeds tabs).
+// so screenshots never carry the account name. Runs in every frame of the page (an embedded document, if any, too).
 const LOCAL_PATH = /[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s"'<>|]+/g;
 
 async function maskLocalPaths(page: Page): Promise<void> {

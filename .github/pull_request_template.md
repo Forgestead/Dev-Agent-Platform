@@ -13,7 +13,7 @@
 
 <!-- 돌린 것과 결과. 실패가 있으면 무엇인지, main 에서도 실패하는지 -->
 - [ ] `server/`: `SLOW_TESTS=1 bun test`·`bun run typecheck`·`bun run build`·`dist/dev-agent --check`:
-- [ ] 바꾼 화면 스크립트(`server/static`) `node --check`:
+- [ ] `web/`(화면 앱이나 응답 타입 `server/src/api` 를 바꿨을 때): `bun test`·`bun run typecheck`·`bun run build`:
 - [ ] e2e(화면·API 를 바꿨을 때 — core·T-034 빈 DB, T-033·T-041 시드, `e2e/scripts/run-group.sh`):
 - [ ] 문서: 바꾼 이름·동작에 맞춰 `CLAUDE.md`·README 를 고쳤다(해당 없음이면 그렇게 적는다)
 - [ ] 코드 리뷰(코드를 바꿨을 때): 결과는 PR 코멘트로 남긴다

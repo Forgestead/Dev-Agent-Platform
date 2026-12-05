@@ -19,10 +19,15 @@ describe('플랫폼 관리 설정', () => {
       maxAnswerChars: 40_000,
     });
     // 저장소 루트에서 TypeScript 백엔드를 확인하는 명령이 있다. git push 는 넣지 않는다(엔진도 금지한다)
-    expect(DEFAULT_MAINTAIN_TOOLS).toContain('Bash(bun --no-env-file --cwd server test:*)');
+    expect(DEFAULT_MAINTAIN_TOOLS).toContain('Bash(bun test --no-env-file --cwd server:*)');
+    // 화면 앱(web/)도 확인·다시 빌드할 수 있다
+    expect(DEFAULT_MAINTAIN_TOOLS).toContain('Bash(bun test --no-env-file --cwd web:*)');
+    expect(DEFAULT_MAINTAIN_TOOLS).toContain('Bash(bun run --no-env-file --cwd web build:*)');
     // .env 를 읽는 형태(--no-env-file 없음)나 bun 을 통째로 허용하는 규칙은 없다 — 토큰이 세션에 들어온다
     expect(DEFAULT_MAINTAIN_TOOLS.filter((t) => t.startsWith('Bash(bun') && !t.includes('--no-env-file'))).toEqual([]);
     expect(DEFAULT_MAINTAIN_TOOLS).not.toContain('Bash(bun --no-env-file --cwd server:*)');
+    // `bun --cwd <폴더> test` 는 시험 실행기가 아니라 package.json 의 test 스크립트를 돌린다 — 시험은 실행기를 바로 부른다
+    expect(DEFAULT_MAINTAIN_TOOLS.filter((t) => /--cwd \w+ test/.test(t))).toEqual([]);
     expect(DEFAULT_MAINTAIN_TOOLS.some((t) => t.includes('push'))).toBe(false);
   });
 

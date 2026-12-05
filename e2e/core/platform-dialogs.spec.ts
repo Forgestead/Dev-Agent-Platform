@@ -3,8 +3,8 @@ import { shot } from '../support/shot.ts';
 import { collectConsoleErrors } from '../support/console.ts';
 import { openScreen } from '../support/screen.ts';
 
-// The platform screen is a React screen drawn in the window's document (not a frame), so its dialogs and
-// select lists share the document with every other React screen. These checks guard what the iframe used to
+// The platform screen is drawn in the window's document like every screen, so its dialogs and
+// select lists share the document with every other screen. These checks guard what separate documents used to
 // isolate: an open dialog or list must not outlive its screen, and the repo picker keeps archived targets editable.
 // GitHub is faked at the page level; the app's real target list is never changed.
 

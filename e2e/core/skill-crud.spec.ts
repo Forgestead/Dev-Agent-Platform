@@ -27,7 +27,7 @@ test('TC-007 플랫폼에서 스킬을 등록하고 삭제한다', { tag: ['@cor
     await expect(item).toHaveCount(0);
     await shot(page, testInfo, 'deleted');
     // A reload shows the server state, not only the client state.
-    ui = await reloadScreen(page, '/platform');
+    ui = await reloadScreen(page);
     item = itemIn(ui);
     await expect(ui.locator('#skillList')).not.toContainText('불러오는 중');
     await expect(item).toHaveCount(0);

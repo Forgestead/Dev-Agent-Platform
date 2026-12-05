@@ -75,7 +75,7 @@ test('TC-043 후속 항목 id 로 열면 그 스레드의 첫 질문으로, 이�
   const errors = collectConsoleErrors(page);
   const calls = await fakeResearch(page);
   await page.goto('/research#r=12');
-  const ui = await screenFrame(page, '/research');
+  const ui = await screenFrame(page);
   await expect(ui.getByText('후속 질문 답').first()).toBeVisible();
   await expect(page).toHaveURL(/\/research#r=10$/);
   // The list highlights the thread (its first question), not nothing.
@@ -91,7 +91,7 @@ test('TC-043 후속 항목 id 로 열면 그 스레드의 첫 질문으로, 이�
 test('TC-043 없는 스레드 주소는 알림 한 번 뒤 맨 위 스레드로', { tag: ['@core'] }, async ({ page }) => {
   await fakeResearch(page);
   await page.goto('/research#r=999');
-  const ui = await screenFrame(page, '/research');
+  const ui = await screenFrame(page);
   await expect(page).toHaveURL(/\/research#r=20$/);
   await expect(ui.getByText('다른 질문 답').first()).toBeVisible();
   await expect(page.locator('.toast', { hasText: '#999' })).toHaveCount(1);

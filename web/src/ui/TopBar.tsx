@@ -10,7 +10,7 @@ import { badgeOf, mergeNotices, notices, useNotices } from '../lib/notices.ts';
 import { KEYS, readJson, readText, writeJson, writeText } from '../lib/storage.ts';
 import { liveView, useLive } from '../lib/stream.ts';
 import { toggleTheme, useTheme } from '../lib/theme.ts';
-import { SUBTITLES } from '../shell/react-screens.tsx';
+import { SUBTITLES } from '../shell/screen-views.tsx';
 import { linkTarget } from '../shell/routes.ts';
 import { shell } from '../shell/shell.ts';
 import { Arrow, Bell, Logo, Moon, Sun, TAB_ICONS, Tool } from './icons.tsx';
@@ -18,9 +18,9 @@ import { maintainDialog, useMaintain } from './maintain-store.ts';
 import { batteryView, type ChipView, chipView, isUsageSummary } from './views.ts';
 
 /**
- * 공통 상단바(옛 `UI.topbar` 와 같은 모양·id·클래스 — `ui.css` 가 그대로 꾸민다): 브랜드 · 탭 · 에이전트 상태 칩 ·
+ * 공통 상단바(`ui.css` 가 꾸민다): 브랜드 · 탭 · 에이전트 상태 칩 ·
  * 버전 · 사용량 배터리 · 알림함 · 플랫폼 관리 · 테마. 단축키는 셸(`Shell.tsx`)이 받는다.
- * `active` 는 지금 화면 id(React 로 옮긴 화면일 때만 — 옛 화면은 자기 상단바를 그린다).
+ * `active` 는 지금 화면 id.
  */
 export function TopBar({ active }: { readonly active: string }) {
   return (

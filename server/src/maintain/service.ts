@@ -418,7 +418,7 @@ export class MaintainService {
     events.emit(eid, STATE, `→ ${state}`, state);
     const done = state === DONE;
     const aborted = state === ABORTED;
-    // 메신저와 무관하게 알림함에 남긴다(창을 닫아 두고 기다리는 경우). 링크 '#maintain' 은 화면(ui.js)이 채팅 창을 여는 신호
+    // 메신저와 무관하게 알림함에 남긴다(창을 닫아 두고 기다리는 경우). 링크 '#maintain' 은 화면(상단바의 알림함)이 채팅 창을 여는 신호
     notifications.add(
       SOURCE,
       done ? 'ok' : aborted ? 'warn' : 'err',

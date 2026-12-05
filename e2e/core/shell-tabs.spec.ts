@@ -1,7 +1,7 @@
 import { test, expect, type Frame } from '@playwright/test';
 import { shot } from '../support/shot.ts';
 import { collectConsoleErrors } from '../support/console.ts';
-import { openScreen, REACT_SCREENS, screenFrame } from '../support/screen.ts';
+import { openScreen, screenFrame } from '../support/screen.ts';
 
 // The workspace screen's empty state (core runs on an empty DB).
 const WORKSPACE_MARKER = /폴더를 등록하면|작업 공간이 꺼져/;
@@ -15,8 +15,7 @@ const TABS = [
   { name: '플랫폼', path: '/platform', marker: '스킬' },
 ] as const;
 
-// The web app is the window's document; each screen draws its own top bar, so the next tab link is
-// clicked inside the screen that is currently shown (its frame, or the main document for React screens).
+// The web app is the window's document: one top bar, every screen drawn in the same document.
 test('TC-006 홈에서 여섯 탭을 차례로 이동한다', { tag: ['@core'] }, async ({ page }, testInfo) => {
   const errors = collectConsoleErrors(page);
   let ui: Frame = await openScreen(page, '/home');
@@ -27,35 +26,31 @@ test('TC-006 홈에서 여섯 탭을 차례로 이동한다', { tag: ['@core'] }
 
   for (const tab of TABS) {
     await ui.locator('nav.nav a', { hasText: tab.name }).click();
-    ui = await screenFrame(page, tab.path);
+    ui = await screenFrame(page);
     await expect(ui.getByText(tab.marker).filter({ visible: true }).first()).toBeVisible();
-    // The address follows the shown tab; the tab is marked in its own top bar.
+    // The address follows the shown tab; the tab is marked in the top bar.
     await expect(page).toHaveURL(new RegExp(`${tab.path}(#.*)?$`));
     await expect(ui.locator('nav.nav a.on')).toHaveText(new RegExp(tab.name));
-    // Only the shown frame is visible; a React screen uncovers the main document.
-    const on = await page.locator('iframe.tabframe[data-on="1"]').count();
-    expect(on, tab.path).toBe(REACT_SCREENS.has(tab.path) ? 0 : 1);
     await shot(page, testInfo, `tab-${tab.path.replace(/\W/g, '')}`);
   }
 
   await ui.locator('nav.nav a', { hasText: '홈' }).click();
-  ui = await screenFrame(page, '/home');
+  ui = await screenFrame(page);
   await expect(ui.getByRole('heading', { name: /이슈 에이전트/ })).toBeVisible();
   await expect(ui.locator('#verTag')).toHaveText(/^v\d+\.\d+\.\d+/);
   await shot(page, testInfo, 'home-again');
 
-  // Back goes to the previous tab without reloading it (an old screen's frame is reused, a React screen stays drawn).
+  // Back goes to the previous tab without reloading it (a screen stays drawn once opened).
   await page.goBack();
   await expect(page).toHaveURL(/\/platform$/);
-  ui = await screenFrame(page, '/platform');
+  ui = await screenFrame(page);
   await expect(ui.getByText('스킬').filter({ visible: true }).first()).toBeVisible();
-  expect(await page.locator('iframe.tabframe[title="/platform.html"]').count()).toBe(REACT_SCREENS.has('/platform') ? 0 : 1);
   await page.goBack();
   await expect(page).toHaveURL(/\/messenger$/);
   await page.goBack();
   await expect(page).toHaveURL(/\/workspace(#.*)?$/);
-  // No screen is an old document any more: no frame was ever created.
-  expect(await page.locator('iframe.tabframe').count()).toBe(0);
+  // Every screen is drawn in the page itself — no frame is ever created.
+  expect(await page.locator('iframe').count()).toBe(0);
   expect(errors).toEqual([]);
 });
 
@@ -64,19 +59,18 @@ test('TC-006 옛 화면 주소는 화면 앱의 같은 화면으로 열린다(# 
   // Old documents opened outside the app (bookmarks, notification links) move into the app.
   await page.goto('/research.html#r=1');
   await expect(page).toHaveURL(/\/research#r=1$/);
-  const ui = await screenFrame(page, '/research');
+  const ui = await screenFrame(page);
   await expect(ui.getByText('아직 스레드가 없습니다').filter({ visible: true }).first()).toBeVisible();
   expect(new URL(ui.url()).hash).toBe('#r=1');
-  // A screen already moved to React: the server sends the old address to the new one (notification links: /agent.html#ref=…).
+  // The server sends an old address to the new one (notification links: /agent.html#ref=…).
   await page.goto('/agent.html#ref=qa-group%2Fqa-sample%231');
   await expect(page).toHaveURL(/\/agent(#.*)?$/);
   await expect(page.getByText('세션을 선택하세요').filter({ visible: true }).first()).toBeVisible();
-  expect(await page.locator('iframe.tabframe').count()).toBe(0);
-  // The last screen moved to React: notification links (/workspace.html#w=…&t=…) keep opening it with the #.
+  // Notification links (/workspace.html#w=…&t=…) keep opening the screen with the #.
   await page.goto('/workspace.html#w=1&t=2');
   await expect(page).toHaveURL(/\/workspace#w=1&t=2$/);
   await expect(page.getByText(WORKSPACE_MARKER).filter({ visible: true }).first()).toBeVisible();
-  expect(await page.locator('iframe.tabframe').count()).toBe(0);
+  expect(await page.locator('iframe').count()).toBe(0);
   await page.goto('/messenger.html');
   await expect(page).toHaveURL(/\/messenger$/);
   await expect(page.getByText('메신저 알림').filter({ visible: true }).first()).toBeVisible();

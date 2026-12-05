@@ -3,11 +3,11 @@ import { useEffect, useRef } from 'react';
 import { useAsleep } from './awake.tsx';
 
 /**
- * 화면 사이의 변경 신호(옛 `UI.changed`·`UI.onChange`·`UI.onShow` 와 같은 규칙 — 옛 화면과 함께 쓴다).
+ * 화면 사이의 변경 신호.
  * 처음 한 번만 읽는 데이터(대상 프로젝트 목록 등)를 다른 화면에서 바꿨을 때 다시 읽게 한다. 새 주기 조회는 없다.
  *
- * - `changed(kind)`: 같은 출처의 다른 문서(틀 안의 옛 화면·다른 브라우저 탭)에는 localStorage `da-changed` 의 `storage` 이벤트로,
- *   같은 문서의 다른 React 화면에는 직접 알린다.
+ * - `changed(kind)`: 같은 문서의 다른 화면에는 직접, 같은 출처의 다른 문서(다른 브라우저 탭·창)에는 localStorage `da-changed` 의
+ *   `storage` 이벤트로 알린다.
  * - `useOnChange(kind, fn)`: 받은 화면이 지금 보이면 바로, 가려져 있으면 다음에 보일 때 한 번 부른다.
  * - `useOnShow(fn)`: 가려졌던 화면이 다시 보일 때(탭 전환·브라우저 탭 복귀) 한 번. 처음 그릴 때는 부르지 않는다.
  */
@@ -61,7 +61,7 @@ export function useOnShow(fn: () => unknown): void {
 }
 
 /**
- * 다시 보일 때 한 번 + 보이는 동안 받은 변경 신호마다 다시 읽는다(옛 `UI.onShow` + `UI.onChange` 를 함께 건 것과 같다).
+ * 다시 보일 때 한 번 + 보이는 동안 받은 변경 신호마다 다시 읽는다(`useOnShow` 에 신호 구독을 더한 것).
  * 가려진 동안 받은 신호는 따로 세지 않는다 — 다시 보일 때 어차피 한 번 읽으므로 두 번 읽지 않는다.
  */
 export function useRefresh(kinds: readonly string[], fn: () => unknown): void {

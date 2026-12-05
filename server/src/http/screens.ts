@@ -5,12 +5,11 @@ import { serveStatic } from './static.ts';
 /**
  * 화면 주소 처리. 화면 앱(`web/` 의 빌드 결과 — 정적 파일 폴더의 `app/`)이 상단바와 탭을 맡는다:
  * - 화면 주소(`/home`·`/agent` …) → 화면 앱의 첫 문서(`app/index.html`). 화면 앱이 주소를 보고 탭을 고른다.
- * - React 로 옮긴 화면의 옛 문서 주소(`/messenger.html` 등) → 화면 주소로 넘긴다(알림 링크·즐겨찾기). `#…` 는 브라우저가 이어 붙인다.
- * - 아직 옮기지 않은 화면(`legacy`)의 옛 문서는 정적 파일로 그대로 낸다 — 화면 앱이 그것을 틀(iframe)로 띄운다(지금은 남은 것이 없다).
+ * - 옛 화면 문서의 주소(`/messenger.html` 등) → 화면 주소로 넘긴다(알림 링크·즐겨찾기). `#…` 는 브라우저가 이어 붙인다.
  */
 export type ScreenRoute = { readonly kind: 'app'; readonly screen: Screen } | { readonly kind: 'moved'; readonly to: string } | null;
 
-/** 주소의 경로가 화면 주소인가. 화면이 아니거나 아직 옛 문서를 내주는 경로면 null. */
+/** 주소의 경로가 화면 주소(app)인가, 옛 문서 주소(moved)인가. 화면이 아니면 null. */
 export function screenRoute(pathname: string): ScreenRoute {
   const screen = pathname === '/' ? null : screenOf(pathname);
   if (screen === null) {
@@ -19,7 +18,7 @@ export function screenRoute(pathname: string): ScreenRoute {
   if (pathname === screen.path) {
     return { kind: 'app', screen };
   }
-  return screen.legacy ? null : { kind: 'moved', to: screen.path };
+  return { kind: 'moved', to: screen.path };
 }
 
 export const APP_INDEX = `${APP_DIR}/index.html`;

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-import type { ScreenProps } from '../../shell/react-screens.tsx';
+import type { ScreenProps } from '../../shell/screen-views.tsx';
 import { AgentCard } from './AgentCard.tsx';
 import { McpCard } from './McpCard.tsx';
 import { PortsCard } from './PortsCard.tsx';

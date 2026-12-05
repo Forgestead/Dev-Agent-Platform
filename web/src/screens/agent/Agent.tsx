@@ -9,7 +9,7 @@ import { useRefresh } from '../../lib/changes.ts';
 import { ago, stateClass } from '../../lib/format.ts';
 import { KEYS, readText, writeText } from '../../lib/storage.ts';
 import { useAgentStream } from '../../lib/stream.ts';
-import type { ScreenProps } from '../../shell/react-screens.tsx';
+import type { ScreenProps } from '../../shell/screen-views.tsx';
 import { shell } from '../../shell/shell.ts';
 import { Clock, Plus, Refresh, Search } from '../../ui/icons.tsx';
 import { SplitBody } from '../../ui/SplitBody.tsx';

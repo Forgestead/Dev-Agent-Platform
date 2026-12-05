@@ -1,6 +1,6 @@
 /**
  * 선택 상자: 브라우저 기본 펼침 목록 대신 공통 스타일의 목록(`ui.css` 의 `.selpop`)을 띄운다. 항목이 많으면(8개 이상) 검색칸.
- * 옛 `ui.js` 의 같은 기능을 옮긴 것이다 — `<select>` 요소는 그대로 두고(값·change 이벤트·React 의 onChange 가 그대로 돈다)
+ * `<select>` 요소는 그대로 두고(값·change 이벤트·React 의 onChange 가 그대로 돈다)
  * 목록은 열 때의 option 으로 만든다. 고르면 `selectedIndex` 를 바꾸고 input·change 이벤트를 보낸다.
  * 제외: multiple · size>1 · data-native 속성 · 비활성. 문서마다 한 번 `installSelectPopup()` 한다.
  */

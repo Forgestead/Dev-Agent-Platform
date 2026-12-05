@@ -1,12 +1,12 @@
 {
   "name": "dev-agent-server",
-  "version": "3.1.4",
+  "version": "3.1.5",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "bun --no-env-file run src/main.ts",
     "check": "bun --no-env-file run src/main.ts --check",
-    "test": "bun test",
+    "test": "bun test --no-env-file",
     "typecheck": "tsc --noEmit",
     "build": "bun --no-env-file scripts/build.ts",
     "db:generate": "bun --no-env-file scripts/db-generate.ts",

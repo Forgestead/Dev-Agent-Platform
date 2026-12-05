@@ -7,7 +7,7 @@ import { useAsleep, useEvery } from '../../lib/awake.tsx';
 import { useOnShow, useRefresh } from '../../lib/changes.ts';
 import { ago } from '../../lib/format.ts';
 import { KEYS, readJson, readText, writeJson, writeText } from '../../lib/storage.ts';
-import type { ScreenProps } from '../../shell/react-screens.tsx';
+import type { ScreenProps } from '../../shell/screen-views.tsx';
 import { shell } from '../../shell/shell.ts';
 import { Folder, Gear, Plus, Send, Sidebar, Terminal, Warn } from '../../ui/icons.tsx';
 import { SplitBody } from '../../ui/SplitBody.tsx';

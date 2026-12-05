@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { api } from '../../lib/api.ts';
 import { useEvery } from '../../lib/awake.tsx';
 import { ago, fmt, kfmt } from '../../lib/format.ts';
-import type { ScreenProps } from '../../shell/react-screens.tsx';
+import type { ScreenProps } from '../../shell/screen-views.tsx';
 import { Arrow, Branch, Pulse, Search, Terminal, Warn } from '../../ui/icons.tsx';
 import { isUsageSummary } from '../../ui/views.ts';
 import './home.css';

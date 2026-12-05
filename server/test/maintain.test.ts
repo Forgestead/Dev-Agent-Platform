@@ -192,10 +192,12 @@ describe('플랫폼 관리: 순수 함수', () => {
     expect(sys).toContain('git push 는 하지 않습니다');
     expect(sys).toContain('/api/system/restart·shutdown 을 호출하거나');
     expect(sys).toContain('.env 는 읽지도');
-    expect(sys).toContain('`bun --no-env-file --cwd server test`');
+    expect(sys).toContain('`bun test --no-env-file --cwd server`');
     // Java 판을 지웠다 — 이 저장소에는 Gradle 이 없다
     expect(sys).not.toContain('gradlew');
-    expect(sys).toContain('화면 스크립트(`server/static`)는 `node --check`');
+    // 화면은 화면 앱(web/) — 확인과 다시 빌드를 안내한다(server/static 에는 스크립트가 없다)
+    expect(sys).toContain('`bun run --no-env-file --cwd web build`');
+    expect(sys).not.toContain('node --check');
     // 작업 공간 API 는 이 세션에서 막혀 있으므로 안내하지 않는다
     expect(sys).not.toContain('/api/workspaces');
     expect(sys).toContain('`/api/system/status` 의 `busy`');
@@ -218,7 +220,7 @@ describe('플랫폼 관리: 접수·실행', () => {
     const req = h.agent.requests[0]!;
     expect([req.cwd, req.sessionId, req.resume, req.stage, req.prompt]).toEqual([h.repo, 'sid-1', false, 'FIX', '버그 고쳐 줘']);
     expect(req.overrides).toEqual({ model: 'opus', effort: 'high', timeoutMs: 7_200_000, maxTurns: 300, source: 'maintain' });
-    expect(req.allowedTools).toContain('Bash(bun --no-env-file --cwd server test:*)');
+    expect(req.allowedTools).toContain('Bash(bun test --no-env-file --cwd server:*)');
     expect(req.systemAppend).toContain(`작업 디렉터리(${h.repo.replaceAll('\\', '/')})`); // 프롬프트는 / 로 적는다(Windows)
     expect(h.log(t.id)).toEqual(
       expect.arrayContaining(['STATE 플랫폼 관리 요청 접수 → NEW', 'STATE NEW → RUNNING', 'CLAUDE ▶ 플랫폼 관리 세션 시작 (상한 120분/300턴)', 'STATE → DONE']),

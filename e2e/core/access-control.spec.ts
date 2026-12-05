@@ -42,7 +42,7 @@ test('TC-023 다른 출처의 상태 변경 요청은 경로 표기와 무관하
   expect(llmGet.status()).toBe(404);
 
   // Final screen: the platform tab still works for the same-origin screen.
-  ui = await reloadScreen(page, '/platform');
+  ui = await reloadScreen(page);
   await expect(ui.locator('#skillList')).not.toContainText('불러오는 중');
   await expect(ui.getByRole('button', { name: '+ 스킬 추가' })).toBeVisible();
   await shot(page, testInfo, 'after-reload');

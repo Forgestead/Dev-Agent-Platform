@@ -5,19 +5,19 @@ import { shot } from '../support/shot.ts';
 import { openScreen, screenFrame } from '../support/screen.ts';
 
 // TC-032: tab return re-read of the target project list (06 section 3.7, T-034).
-// The target list and the repo list are faked at the context level (frames and a second page
-// included). The real target list of the app is never changed.
+// The target list and the repo list are faked at the context level (a second page included). The real target list
+// of the app is never changed.
 const TAG = { tag: ['@task:T-034'] };
 const REPO_ROOT = path.resolve(process.cwd(), '..');
 const FIVE = ['demo-user/alpha', 'demo-user/bravo', 'demo-user/charlie', 'demo-user/delta', 'demo-user/echo'];
 const EMPTY_TEXT = '대상 프로젝트가 없습니다';
-// Home, agent, research, platform and messenger are React screens drawn in the page itself (agent: .scr-agent,
-// research: .scr-research). The page's address follows the shown tab, so requests are counted by API, not by frame.
-// The wait below dates from the old frames (ui.js skipped the first show of a hidden-created frame within 3 s of load);
-// it is kept so a stray timer has time to fire before the hidden-screen counts are taken.
+// Every screen is drawn in the page itself (agent: .scr-agent, research: .scr-research). The page's address follows
+// the shown tab, so requests are counted by API.
+// The wait below gives a stray timer time to fire before the hidden-screen counts are taken.
 const PAST_INITIAL_MS = 3300;
 
-type Mock = { targets: string[]; failRead: boolean; sets: string[][]; log: { frame: string; api: string }[] };
+// hold: while set, a read answers with the targets as they were when it was sent, only once hold settles (a late response)
+type Mock = { targets: string[]; failRead: boolean; hold: Promise<void> | null; sets: string[][]; log: { api: string }[] };
 type Scope = Page | Frame | Locator;
 
 async function maskSystemPaths(ctx: BrowserContext): Promise<void> {
@@ -33,14 +33,13 @@ async function maskSystemPaths(ctx: BrowserContext): Promise<void> {
 }
 
 async function mockTargets(ctx: BrowserContext, initial: string[]): Promise<Mock> {
-  const m: Mock = { targets: [...initial], failRead: false, sets: [], log: [] };
+  const m: Mock = { targets: [...initial], failRead: false, hold: null, sets: [], log: [] };
   const json = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   await ctx.route(/\/api\/(issues-projects|issues-repos|research\/options|research\/branches)(\/set)?(\?|$)/, async (route) => {
     const req = route.request();
     const url = new URL(req.url());
-    const frameUrl = (() => { try { return new URL(req.frame().url()).pathname; } catch { return ''; } })();
-    m.log.push({ frame: frameUrl, api: url.pathname });
+    m.log.push({ api: url.pathname });
     if (url.pathname === '/api/issues-projects/set') {
       const paths = new URLSearchParams(req.postData() ?? '').getAll('path');
       m.sets.push(paths); m.targets = paths;
@@ -51,10 +50,12 @@ async function mockTargets(ctx: BrowserContext, initial: string[]): Promise<Mock
     }
     if (url.pathname === '/api/research/branches') return json(route, { defaultBranch: 'main', branches: ['main'] });
     if (m.failRead) return json(route, { error: 'forced' }, 500);
-    if (url.pathname === '/api/issues-projects') return json(route, { enabled: true, projects: m.targets.map((p) => ({ path: p })) });
+    const targets = [...m.targets];
+    if (m.hold !== null) await m.hold;
+    if (url.pathname === '/api/issues-projects') return json(route, { enabled: true, projects: targets.map((p) => ({ path: p })) });
     const res = await route.fetch();
     const real = await res.json();
-    return json(route, { ...real, projects: m.targets, enabled: true });
+    return json(route, { ...real, projects: targets, enabled: true });
   });
   return m;
 }
@@ -81,6 +82,7 @@ async function pastInitial(page: Page): Promise<void> {
 }
 const addOptions = (scope: Scope) => scope.locator('#projChips select[aria-label="프로젝트 추가"] option:not([hidden])');
 // Only the research screen reads its options; screens share the page, whose address follows the shown tab, so count by API.
+const LIST_READS = ['/api/issues-projects', '/api/research/options'];
 const optionsReads = (m: Mock) => m.log.filter((l) => l.api === '/api/research/options').length;
 // The agent screen reads the target list (the platform screen too, but it stays hidden or idle while these are counted).
 const targetReads = (m: Mock) => m.log.filter((l) => l.api === '/api/issues-projects').length;
@@ -254,6 +256,51 @@ test('TC-032 ④ 다시 읽기 응답이 500이면 이전 목록 유지(빈 문�
   expect(errors).toEqual([]);
 });
 
+test('TC-032 ⑧ 늦게 온 옛 목록 응답은 버린다(나중에 보낸 다시 읽기가 이긴다)', TAG, async ({ page, context }) => {
+  const errors = collectErrors(page);
+  await maskSystemPaths(context);
+  const m = await mockTargets(context, FIVE.slice(0, 2));
+  const { agent, research } = await warmAgentAndResearch(page);
+  await expect(addOptions(research)).toHaveCount(2);
+  await pastInitial(page);
+  // Another same-origin page sends the change signal (a storage event reaches this page). A plain JSON document — no screens
+  // of its own reading the lists.
+  const other = await context.newPage();
+  await other.goto('/api/system/status');
+  const signal = () => other.evaluate(() => localStorage.setItem('da-changed', `projects:${Date.now()}:${Math.random()}`));
+  for (const [name, count] of [
+    ['리서치', () => addOptions(research)],
+    ['에이전트', () => agent.locator('#pfilter option')],
+  ] as const) {
+    if (name === '에이전트') {
+      m.targets = FIVE.slice(0, 2);
+      await goTab(page, name);
+      await expect(count()).toHaveCount(2 + 1);
+      await pastInitial(page);
+    }
+    // 1st re-read is held and will answer with the 2 targets of its time; the 2nd answers 5 at once
+    let release = () => {};
+    m.hold = new Promise<void>((res) => (release = res));
+    const before = targetReads(m) + optionsReads(m);
+    await signal();
+    await expect.poll(() => targetReads(m) + optionsReads(m)).toBeGreaterThan(before);
+    m.hold = null;
+    m.targets = [...FIVE];
+    await signal();
+    const extra = name === '에이전트' ? 1 : 0; // the agent's filter has an "all" option
+    await expect(count()).toHaveCount(FIVE.length + extra);
+    // The late old answer: wait until the page has it, give React two frames to apply it, then look once (a fixed wait
+    // could look before it arrived and pass with the order check gone)
+    const late = page.waitForResponse((r) => LIST_READS.includes(new URL(r.url()).pathname));
+    release();
+    await late;
+    await page.evaluate(() => new Promise<void>((res) => requestAnimationFrame(() => requestAnimationFrame(() => res()))));
+    expect(await count().count()).toBe(FIVE.length + extra);
+  }
+  await other.close();
+  expect(errors).toEqual([]);
+});
+
 test('TC-032 ⑤⑥ 가려진 동안 요청 0, 보일 때 1회 · 홈 오가기에 오류 문구 없음', TAG, async ({ page, context }, testInfo) => {
   const errors = collectErrors(page);
   await maskSystemPaths(context);
@@ -300,7 +347,7 @@ test('TC-032 ⑦ 일반 새로고침(F5)에 서버 응답이 반영된다 · 390
   let ui = await openScreen(page, '/research');
   await expect(addOptions(ui)).toHaveCount(FIVE.length);
   await page.reload();
-  ui = await screenFrame(page, '/research');
+  ui = await screenFrame(page);
   await expect(addOptions(ui)).toHaveCount(FIVE.length);
   await expect(ui.getByText(EMPTY_TEXT)).toHaveCount(0);
 

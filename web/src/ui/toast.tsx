@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react';
 import { notices } from '../lib/notices.ts';
 
 /**
- * 토스트: 화면 오른쪽 아래에 잠깐 떴다 사라지는 한 줄. 알림함에도 남는다(옛 `UI.toast` 와 같다).
+ * 토스트: 화면 오른쪽 아래에 잠깐 떴다 사라지는 한 줄. 알림함에도 남는다.
  * 종류: '' · ok · err · warn · info(테두리 색).
  */
 interface Item {

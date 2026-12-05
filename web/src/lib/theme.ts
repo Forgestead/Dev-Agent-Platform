@@ -4,7 +4,7 @@ import { KEYS, writeText } from './storage.ts';
 
 /**
  * 테마(어두움·밝음). `<html data-theme>` 와 localStorage `mb-theme` 하나로 정한다 — 첫 그리기 전 값은 `index.html` 의 짧은 스크립트가 넣는다.
- * 한 창 안의 옛 문서(틀)가 바꿔도 `storage` 이벤트로 따라간다(옛 화면도 이 앱의 변경을 같은 방법으로 따라간다).
+ * 다른 문서(다른 브라우저 탭·작업 공간의 별도 창)가 바꿔도 `storage` 이벤트로 따라간다.
  */
 export type Theme = 'dark' | 'light';
 

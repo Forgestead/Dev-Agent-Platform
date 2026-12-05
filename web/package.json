@@ -6,7 +6,7 @@
     "dev": "bun --no-env-file --bun vite",
     "build": "bun --no-env-file --bun vite build",
     "typecheck": "tsc --noEmit",
-    "test": "bun test"
+    "test": "bun test --no-env-file"
   },
   "dependencies": {
     "react": "19.3.1",
