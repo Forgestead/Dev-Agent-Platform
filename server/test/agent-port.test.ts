@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
+import { readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { AgentTimeoutError, inputTotal, type RunResult, tokensText, UsageLimitError } from '../src/agent/coding-agent.ts';
 import { parseVersion, probeVersion } from '../src/agent/claude/probe.ts';
-import { sessionEnv } from '../src/agent/claude/session-env.ts';
+import { credentialBlock, emptyGhConfigDir, sessionEnv } from '../src/agent/claude/session-env.ts';
 import { cleanEnv } from '../src/platform/child-env.ts';
 
 describe('포트의 결과·오류', () => {
@@ -71,6 +72,53 @@ describe('세션 환경', () => {
     expect(max(60_000)).toBe('600000');
     expect(max(3_600_000)).toBe('3000000');
     expect(max(14_400_000)).toBe('3000000');
+  });
+
+  test('자격 차단: 도우미·askpass·ssh·gh 를 끊고, 물려받은 GIT_CONFIG_* 는 지운다', () => {
+    const env = sessionEnv(
+      {
+        PATH: '/bin',
+        GIT_ASKPASS: '/Applications/Code.app/askpass.sh',
+        ssh_askpass: '/usr/bin/ssh-askpass',
+        GIT_CONFIG_COUNT: '3',
+        GIT_CONFIG_KEY_2: 'x.y',
+        GIT_CONFIG_PARAMETERS: "'credential.helper'='store'",
+      },
+      { port: 1, teams: true, timeoutMs: 600_000, blockCredentials: '/tmp/dev-agent-gh-x' },
+    );
+    expect(env).toMatchObject(credentialBlock('/tmp/dev-agent-gh-x'));
+    expect(credentialBlock('/g')).toEqual({
+      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_KEY_0: 'credential.helper',
+      GIT_CONFIG_VALUE_0: '',
+      GIT_CONFIG_KEY_1: 'core.askPass',
+      GIT_CONFIG_VALUE_1: '',
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_SSH_COMMAND: 'false',
+      GH_CONFIG_DIR: '/g',
+    });
+    for (const gone of ['GIT_ASKPASS', 'ssh_askpass', 'GIT_CONFIG_KEY_2', 'GIT_CONFIG_PARAMETERS']) {
+      expect(env[gone], gone).toBeUndefined();
+    }
+    expect(env.PATH).toBe('/bin');
+  });
+
+  test('막지 않는 세션(작업 공간·플랫폼 관리)은 그대로 둔다', () => {
+    const env = sessionEnv({ PATH: '/bin', GIT_ASKPASS: '/askpass' }, { port: 1, teams: true, timeoutMs: 600_000, blockCredentials: null });
+    expect(env.GIT_ASKPASS).toBe('/askpass');
+    expect(env.GIT_CONFIG_COUNT).toBeUndefined();
+    expect(env.GH_CONFIG_DIR).toBeUndefined();
+  });
+
+  test('빈 gh 설정 폴더: 비어 있으면 같은 폴더, 무엇이 생기면 새 폴더', () => {
+    const a = emptyGhConfigDir();
+    expect(readdirSync(a)).toEqual([]);
+    expect(emptyGhConfigDir()).toBe(a);
+    writeFileSync(join(a, 'hosts.yml'), 'github.com: {}\n');
+    const b = emptyGhConfigDir();
+    expect(b).not.toBe(a);
+    expect(readdirSync(b)).toEqual([]);
+    rmSync(a, { recursive: true, force: true });
   });
 });
 

@@ -27,7 +27,7 @@ import {
 } from '../coding-agent.ts';
 import { findClaude } from './locator.ts';
 import { probeVersion } from './probe.ts';
-import { sessionEnv } from './session-env.ts';
+import { emptyGhConfigDir, sessionEnv } from './session-env.ts';
 import { parseResult, RunStream, type StreamMessage } from './stream.ts';
 import { ASK_INTERNAL_TOOLS, allowList, askFreeNames, disallowedTools, permissionMode, skillStageKey, stageNote } from './tools.ts';
 
@@ -280,7 +280,14 @@ export class ClaudeSdkAgent implements CodingAgent {
       cwd: request.cwd,
       pathToClaudeCodeExecutable: this.#executable(),
       // 비밀 변수를 지운 환경에 앱이 일부러 주는 값만 얹는다. `env` 를 주지 않으면 SDK 가 process.env 를 통째로 넘긴다
-      env: sessionEnv(cleanEnv(this.#deps.osEnv ?? process.env), { mcpEnv: mcp?.env, port: this.#deps.port, teams, timeoutMs }),
+      env: sessionEnv(cleanEnv(this.#deps.osEnv ?? process.env), {
+        mcpEnv: mcp?.env,
+        port: this.#deps.port,
+        teams,
+        timeoutMs,
+        // 이슈 에이전트·질의 세션은 사용자의 git·gh 인증을 끊는다(작업 공간·플랫폼 관리는 사용자의 도구를 그대로 쓴다)
+        blockCredentials: maintain || source === 'workspace' ? null : emptyGhConfigDir(),
+      }),
       abortController: controller,
       spawnClaudeCodeProcess: (spawnOptions) => this.#track(child, Date.now(), this.#spawn(spawnOptions)),
       // 사용자·프로젝트의 MCP 설정과 claude.ai 커넥터를 싣지 않는다(주는 서버만)

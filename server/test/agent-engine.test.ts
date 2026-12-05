@@ -228,6 +228,25 @@ describe('용도별 실행 구성', () => {
     expect(env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS).toBeUndefined();
   });
 
+  test('세션 환경: 이슈 에이전트·질의 세션은 git·gh 자격을 끊고, 작업 공간·플랫폼 관리는 그대로', async () => {
+    const e = engine([ok(), ok(), ok(), ok()]);
+    await e.agent.run(request());
+    await e.agent.run(request({ overrides: { source: 'research' } }));
+    await e.agent.run(request({ overrides: { source: 'workspace', access: { permission: { mode: 'bypass' } } } }));
+    await e.agent.run(request({ stage: 'FIX', overrides: { source: 'maintain' } }));
+    const envs = e.calls.map((c) => c.options.env!);
+    for (const env of envs.slice(0, 2)) {
+      expect(env.GIT_CONFIG_KEY_0).toBe('credential.helper');
+      expect(env.GIT_TERMINAL_PROMPT).toBe('0');
+      expect(env.GIT_SSH_COMMAND).toBe('false');
+      expect(env.GH_CONFIG_DIR).toBeString();
+    }
+    for (const env of envs.slice(2)) {
+      expect(env.GIT_CONFIG_COUNT).toBeUndefined();
+      expect(env.GH_CONFIG_DIR).toBeUndefined();
+    }
+  });
+
   test('수정: 편집 허용, 개발 모델, 이어 쓰기, 수정 단계의 턴 상한', async () => {
     const e = engine(ok());
     e.settings.set('agent_dev_model', 'opus');
