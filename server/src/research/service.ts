@@ -642,7 +642,7 @@ export class ResearchService {
       done ? 'ok' : aborted ? 'warn' : 'err',
       `리서치 #${j.id} ${done ? '완료' : aborted ? '중단' : '실패'}: ${abbreviate(j.question, 80)}`,
       error,
-      `/research.html#r=${j.rootId}`,
+      `/research#r=${j.rootId}`,
     );
     if (j.notify) {
       this.#notifySelf(j);
@@ -654,7 +654,7 @@ export class ResearchService {
     if (!this.#channel.enabled()) {
       return;
     }
-    const link = `http://localhost:${this.#d.port}/research.html#r=${j.rootId}`;
+    const link = `http://localhost:${this.#d.port}/research#r=${j.rootId}`;
     let text: string;
     if (j.state === DONE) {
       const summary = section(j.resultMd, '요약');
@@ -857,7 +857,7 @@ export class ResearchService {
     const j = await this.submit({ question: parsed.question, projects: parsed.projects, notify: true, requester: 'messenger' });
     return (
       `#${j.id} 접수 (${projectList(j.projects).join(', ')} · ${j.model}/${j.effort}). ` +
-      `소스를 훑어 문서로 정리한 뒤 알려드립니다(보통 5~20분). 진행: http://localhost:${this.#d.port}/research.html#r=${j.id}`
+      `소스를 훑어 문서로 정리한 뒤 알려드립니다(보통 5~20분). 진행: http://localhost:${this.#d.port}/research#r=${j.id}`
     );
   }
 }

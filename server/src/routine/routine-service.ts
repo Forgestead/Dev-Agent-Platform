@@ -78,7 +78,7 @@ export class RoutineService {
         this.#store.markRun(r.id, null);
         const reason = e instanceof Error ? e.message : String(e);
         log.warn(`루틴 '${r.name}' 접수 실패: ${reason}`);
-        this.#notifications.add('research', 'err', `루틴 '${r.name}' 접수 실패`, reason, '/research.html');
+        this.#notifications.add('research', 'err', `루틴 '${r.name}' 접수 실패`, reason, '/research');
       }
     }
   }

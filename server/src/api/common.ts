@@ -43,7 +43,7 @@ export interface NotificationItem {
   readonly level: string;
   readonly title: string;
   readonly body: string | null;
-  /** 화면 주소(`/agent.html#ref=…`) 또는 `#maintain`(플랫폼 관리 창). 없으면 null. */
+  /** 화면 주소(`/agent#ref=…` — 옛 기록에는 `/agent.html#…` 도 있다) 또는 `#maintain`(플랫폼 관리 창). 없으면 null. */
   readonly link: string | null;
   readonly at: number;
 }

@@ -358,7 +358,7 @@ describe('수신 루프', () => {
       logs.restore();
     }
 
-    expect(t.notices).toEqual([['system', 'err', '메신저 수신 루프가 멈췄습니다', 'Error — 앱을 재시작해 주세요', '/platform.html']]);
+    expect(t.notices).toEqual([['system', 'err', '메신저 수신 루프가 멈췄습니다', 'Error — 앱을 재시작해 주세요', '/platform']]);
     expect(t.messenger.health().details.receiver).toBe('died: Error');
     expect(logs.lines().some((l) => l.includes('메신저 수신 루프가 예기치 않게 끝났습니다(Error)'))).toBe(true);
   });

@@ -143,7 +143,7 @@ describe('질의 실행', () => {
     expect(log.at(-1)).toBe('STATE RUNNING → DONE');
 
     const [notice] = h.notifications.recent();
-    expect([notice!.kind, notice!.level, notice!.title, notice!.link]).toEqual(['research', 'ok', `리서치 #${j.id} 완료: Batch job 목록 정리해줘`, `/research.html#r=${j.id}`]);
+    expect([notice!.kind, notice!.level, notice!.title, notice!.link]).toEqual(['research', 'ok', `리서치 #${j.id} 완료: Batch job 목록 정리해줘`, `/research#r=${j.id}`]);
     expect(h.sent).toEqual([]); // 화면에서 올린 질문은 메신저로 알리지 않는다
     expect(h.service.busy()).toBe(false);
   });
@@ -510,7 +510,7 @@ describe('중단', () => {
     const done = h.job(a.id);
     expect([done.state, done.resultMd, done.lastError]).toEqual([ABORTED, null, '사용자 중단']);
     expect(h.log(a.id)).toContain('INFO 중단 요청 — 실행 중인 Claude 프로세스 종료');
-    expect(h.sent).toEqual([`[질의] #${a.id} 중단: 하나\n사용자 중단\nhttp://localhost:8777/research.html#r=${a.id}`]);
+    expect(h.sent).toEqual([`[질의] #${a.id} 중단: 하나\n사용자 중단\nhttp://localhost:8777/research#r=${a.id}`]);
     expect(h.notifications.recent().find((n) => n.title.includes(`#${a.id}`))!.level).toBe('warn');
     // 다음 질의는 이어서 돈다
     expect(h.job(b.id).state).toBe(DONE);
@@ -618,11 +618,11 @@ describe('메신저', () => {
     const reply = await h.service.submitFromMessenger('batch: 스케줄 job 목록');
     const [root] = h.jobs.findRoots(1);
     expect(reply).toBe(
-      `#${root!.id} 접수 (acme/batch · opus/high). 소스를 훑어 문서로 정리한 뒤 알려드립니다(보통 5~20분). 진행: http://localhost:8777/research.html#r=${root!.id}`,
+      `#${root!.id} 접수 (acme/batch · opus/high). 소스를 훑어 문서로 정리한 뒤 알려드립니다(보통 5~20분). 진행: http://localhost:8777/research#r=${root!.id}`,
     );
     expect([root!.notify, root!.requester]).toEqual([true, 'messenger']);
     await h.settle();
-    expect(h.sent).toEqual([`[질의] #${root!.id} 완료: 스케줄 job 목록\n- 총 3개 job\n전체 문서: http://localhost:8777/research.html#r=${root!.id}`]);
+    expect(h.sent).toEqual([`[질의] #${root!.id} 완료: 스케줄 job 목록\n- 총 3개 job\n전체 문서: http://localhost:8777/research#r=${root!.id}`]);
   });
 
   test('요약 절이 없으면 문서 앞부분을, 실패하면 이유를 알린다', async () => {
@@ -633,8 +633,8 @@ describe('메신저', () => {
     await h.settle();
     const [second, first] = h.jobs.findRoots(2);
     expect(h.sent).toEqual([
-      `[질의] #${first!.id} 완료: 하나\n절 없는 답\n전체 문서: http://localhost:8777/research.html#r=${first!.id}`,
-      `[질의] #${second!.id} 실패: 둘\nclaude(agent) 실패 (exit=1): 끊김\nhttp://localhost:8777/research.html#r=${second!.id}`,
+      `[질의] #${first!.id} 완료: 하나\n절 없는 답\n전체 문서: http://localhost:8777/research#r=${first!.id}`,
+      `[질의] #${second!.id} 실패: 둘\nclaude(agent) 실패 (exit=1): 끊김\nhttp://localhost:8777/research#r=${second!.id}`,
     ]);
   });
 

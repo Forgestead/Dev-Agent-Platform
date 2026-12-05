@@ -120,7 +120,7 @@ export function PortsCard({ reload }: { readonly reload: number }) {
                 <div className="r1">
                   <span className={`badge ${b[0]}`}>{b[1]}</span>
                   <b>{x.label}</b>
-                  <span className="prov" title={`${x.envKey}=${x.provider}`}>
+                  <span className="prov" title={x.envKey === null ? x.provider : `${x.envKey}=${x.provider}`}>
                     {x.provider}
                   </span>
                   <span className="sp" style={{ flex: 1 }} />

@@ -78,7 +78,7 @@ function ConnectionCard() {
               <div className="r1">
                 <span className={`badge ${badge[0]}`}>{badge[1]}</span>
                 <b>{x.label}</b>
-                <span className="prov" title={`${x.envKey}=${x.provider}`}>
+                <span className="prov" title={x.envKey === null ? x.provider : `${x.envKey}=${x.provider}`}>
                   {x.provider}
                 </span>
               </div>

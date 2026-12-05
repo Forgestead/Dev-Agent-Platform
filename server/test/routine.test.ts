@@ -174,7 +174,7 @@ describe('루틴 실행기', () => {
     expect(h.jobs.findRoots(10)).toHaveLength(0);
     // 지켜보는 사람이 없으니 알림함에 남긴다
     const n = h.notifications.recent()[0]!;
-    expect([n.kind, n.level, n.title, n.link]).toEqual(['research', 'err', "루틴 '없는 프로젝트' 접수 실패", '/research.html']);
+    expect([n.kind, n.level, n.title, n.link]).toEqual(['research', 'err', "루틴 '없는 프로젝트' 접수 실패", '/research']);
     expect(n.body).toContain('gone/repo');
     // 다음 틱에는 되풀이하지 않는다
     wall = at(16, 9, 2);

@@ -175,7 +175,7 @@ try {
 }
 
 if (process.argv.includes('--serve')) {
-  console.log(`\n화면: ${BASE}/home.html  (렌치 버튼 — Ctrl+C 로 끝낸다)`);
+  console.log(`\n화면: ${BASE}/home  (렌치 버튼 — Ctrl+C 로 끝낸다)`);
   await new Promise<void>((done) => {
     process.on('SIGINT', done);
     process.on('SIGTERM', done);

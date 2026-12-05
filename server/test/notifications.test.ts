@@ -27,7 +27,7 @@ describe('이슈 안내문 분류', () => {
     expect(n.level).toBe('info');
     expect(n.title).toBe('분석 시작: shop#12 — 로그인 오류');
     expect(n.body).toBe('소스를 받아 원인/설계를 정리합니다.');
-    expect(n.link).toBe('/agent.html');
+    expect(n.link).toBe('/agent');
   });
 
   test('확인을 기다리는 알림은 wait', () => {
@@ -54,10 +54,10 @@ describe('이슈 안내문 분류', () => {
   });
 
   test('글에 이슈 참조가 있으면 그 세션으로 가는 주소', () => {
-    expect(issueLink('설계안 grp/sub/repo#12 — 로그인 오류\n본문')).toBe('/agent.html#ref=grp%2Fsub%2Frepo%2312');
-    expect(issueLink('분석 시작: g/r#7 — 제목')).toBe('/agent.html#ref=g%2Fr%237');
-    expect(issueLink('진행 중인 이슈: 없음')).toBe('/agent.html');
-    expect(issueLink(null)).toBe('/agent.html');
+    expect(issueLink('설계안 grp/sub/repo#12 — 로그인 오류\n본문')).toBe('/agent#ref=grp%2Fsub%2Frepo%2312');
+    expect(issueLink('분석 시작: g/r#7 — 제목')).toBe('/agent#ref=g%2Fr%237');
+    expect(issueLink('진행 중인 이슈: 없음')).toBe('/agent');
+    expect(issueLink(null)).toBe('/agent');
   });
 });
 
@@ -72,7 +72,7 @@ describe('알림함 기록', () => {
     expect(list[0]!.kind).toBe('issue');
     expect(list[0]!.level).toBe('ok');
     expect(list[0]!.body).toBe('브랜치: fix/3');
-    expect(list[0]!.link).toBe('/agent.html#ref=acme%2Fshop%233');
+    expect(list[0]!.link).toBe('/agent#ref=acme%2Fshop%233');
     expect(list[0]!.createdAt.toISOString()).toBe('2026-11-17T00:00:00.000Z');
     expect(list[1]!.body).toBeNull();
   });

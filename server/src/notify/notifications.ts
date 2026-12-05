@@ -117,7 +117,7 @@ const ISSUE_REF = /([\w.-]+(?:\/[\w.-]+)+#\d+)/;
 /** 안내문에 이슈 참조(group/repo#12)가 있으면 그 세션으로 바로 가는 주소(에이전트 화면이 `#ref=` 를 세션으로 푼다), 없으면 대시보드. */
 export function issueLink(text: string | null | undefined): string {
   const m = ISSUE_REF.exec(text ?? '');
-  return m === null ? '/agent.html' : `/agent.html#ref=${encodeURIComponent(m[1]!)}`;
+  return m === null ? '/agent' : `/agent#ref=${encodeURIComponent(m[1]!)}`;
 }
 
 export function issueLevel(title: string): string {

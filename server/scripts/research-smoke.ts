@@ -200,7 +200,7 @@ try {
 }
 
 if (process.argv.includes('--serve')) {
-  console.log(`\n화면: ${BASE}/research.html#r=1  (Ctrl+C 로 끝낸다)`);
+  console.log(`\n화면: ${BASE}/research#r=1  (Ctrl+C 로 끝낸다)`);
   await new Promise<void>((done) => {
     process.on('SIGINT', done);
     process.on('SIGTERM', done);

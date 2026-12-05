@@ -34,7 +34,7 @@ export interface PlatformRoutesDeps {
   readonly now?: () => Date;
 }
 
-function entry(port: string, label: string, role: string, envKey: string, h: PortHealth, testHint: string): PortEntry {
+function entry(port: string, label: string, role: string, envKey: string | null, h: PortHealth, testHint: string): PortEntry {
   return { port, label, role, envKey, provider: h.provider, status: h.status, summary: h.summary, details: h.details, testHint };
 }
 
@@ -64,7 +64,7 @@ export function platformRoutes(d: PlatformRoutesDeps): (app: Hono) => void {
       return c.json({
         ports: [
           entry('messenger', '메신저', '자기 대화 수신 · 알림·답 전송', 'PLATFORM_MESSENGER', d.messenger.health(), '자기방에 테스트 메시지 전송'),
-          entry('agent', '코딩 에이전트', '이슈 분석 · 수정 · 검증, 질의', 'PLATFORM_CODING_AGENT', agentHealth, 'CLI 실행 확인(토큰 없음)'),
+          entry('agent', '코딩 에이전트', '이슈 분석 · 수정 · 검증, 질의', null, agentHealth, 'CLI 실행 확인(토큰 없음)'),
         ],
         // 예전 형식(이름만)도 유지
         messenger: d.messenger.provider,
