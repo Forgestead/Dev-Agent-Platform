@@ -16,7 +16,8 @@ const EMPTY_TEXT = '대상 프로젝트가 없습니다';
 // The wait below gives a stray timer time to fire before the hidden-screen counts are taken.
 const PAST_INITIAL_MS = 3300;
 
-type Mock = { targets: string[]; failRead: boolean; sets: string[][]; log: { frame: string; api: string }[] };
+// hold: while set, a read answers with the targets as they were when it was sent, only once hold settles (a late response)
+type Mock = { targets: string[]; failRead: boolean; hold: Promise<void> | null; sets: string[][]; log: { frame: string; api: string }[] };
 type Scope = Page | Frame | Locator;
 
 async function maskSystemPaths(ctx: BrowserContext): Promise<void> {
@@ -32,7 +33,7 @@ async function maskSystemPaths(ctx: BrowserContext): Promise<void> {
 }
 
 async function mockTargets(ctx: BrowserContext, initial: string[]): Promise<Mock> {
-  const m: Mock = { targets: [...initial], failRead: false, sets: [], log: [] };
+  const m: Mock = { targets: [...initial], failRead: false, hold: null, sets: [], log: [] };
   const json = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   await ctx.route(/\/api\/(issues-projects|issues-repos|research\/options|research\/branches)(\/set)?(\?|$)/, async (route) => {
@@ -50,10 +51,12 @@ async function mockTargets(ctx: BrowserContext, initial: string[]): Promise<Mock
     }
     if (url.pathname === '/api/research/branches') return json(route, { defaultBranch: 'main', branches: ['main'] });
     if (m.failRead) return json(route, { error: 'forced' }, 500);
-    if (url.pathname === '/api/issues-projects') return json(route, { enabled: true, projects: m.targets.map((p) => ({ path: p })) });
+    const targets = [...m.targets];
+    if (m.hold !== null) await m.hold;
+    if (url.pathname === '/api/issues-projects') return json(route, { enabled: true, projects: targets.map((p) => ({ path: p })) });
     const res = await route.fetch();
     const real = await res.json();
-    return json(route, { ...real, projects: m.targets, enabled: true });
+    return json(route, { ...real, projects: targets, enabled: true });
   });
   return m;
 }
@@ -250,6 +253,48 @@ test('TC-032 ④ 다시 읽기 응답이 500이면 이전 목록 유지(빈 문�
   await expect(addOptions(research)).toHaveCount(2);
   await expect(page.locator('#toasts .toast.err')).toHaveCount(0);
   await shot(page, testInfo, 'research-list-kept-after-500');
+  expect(errors).toEqual([]);
+});
+
+test('TC-032 ⑧ 늦게 온 옛 목록 응답은 버린다(나중에 보낸 다시 읽기가 이긴다)', TAG, async ({ page, context }) => {
+  const errors = collectErrors(page);
+  await maskSystemPaths(context);
+  const m = await mockTargets(context, FIVE.slice(0, 2));
+  const { agent, research } = await warmAgentAndResearch(page);
+  await expect(addOptions(research)).toHaveCount(2);
+  await pastInitial(page);
+  // Another same-origin page sends the change signal (a storage event reaches this page). A plain JSON document — no screens
+  // of its own reading the lists.
+  const other = await context.newPage();
+  await other.goto('/api/system/status');
+  const signal = () => other.evaluate(() => localStorage.setItem('da-changed', `projects:${Date.now()}:${Math.random()}`));
+  for (const [name, count] of [
+    ['리서치', () => addOptions(research)],
+    ['에이전트', () => agent.locator('#pfilter option')],
+  ] as const) {
+    if (name === '에이전트') {
+      m.targets = FIVE.slice(0, 2);
+      await goTab(page, name);
+      await expect(count()).toHaveCount(2 + 1);
+      await pastInitial(page);
+    }
+    // 1st re-read is held and will answer with the 2 targets of its time; the 2nd answers 5 at once
+    let release = () => {};
+    m.hold = new Promise<void>((res) => (release = res));
+    const before = targetReads(m) + optionsReads(m);
+    await signal();
+    await expect.poll(() => targetReads(m) + optionsReads(m)).toBeGreaterThan(before);
+    m.hold = null;
+    m.targets = [...FIVE];
+    await signal();
+    const extra = name === '에이전트' ? 1 : 0; // the agent's filter has an "all" option
+    await expect(count()).toHaveCount(FIVE.length + extra);
+    release();
+    // the late old answer arrives and is dropped
+    await page.waitForTimeout(500);
+    await expect(count()).toHaveCount(FIVE.length + extra);
+  }
+  await other.close();
   expect(errors).toEqual([]);
 });
 
