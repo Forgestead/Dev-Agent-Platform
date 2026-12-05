@@ -15,6 +15,13 @@ test('앱 설정의 비밀 키를 목록이 덮는다', () => {
   }
 });
 
+test('gh·GitHub Enterprise 토큰도 지운다(세션이 사용자의 gh 인증으로 푸시·병합하지 못하게)', () => {
+  for (const key of ['GH_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN']) {
+    expect(SECRET_KEYS, key).toContain(key);
+  }
+  expect(cleanEnv({ GH_TOKEN: 'x', gh_enterprise_token: 'y', GITHUB_ENTERPRISE_TOKEN: 'z', PATH: '/bin' })).toEqual({ PATH: '/bin' });
+});
+
 test('대소문자 변형도 지우고 나머지는 남긴다', () => {
   const env = { TELEGRAM_BOT_TOKEN: '111111:fake', telegram_bot_token: 'x', Db_Password: 'p', TELEGRAM_CHAT_ID: '1', PATH: '/bin' };
   expect(cleanEnv(env)).toEqual({ TELEGRAM_CHAT_ID: '1', PATH: '/bin' });

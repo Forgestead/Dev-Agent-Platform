@@ -19,6 +19,10 @@ export const SECRET_KEYS: readonly string[] = [
   'SPRING_DATASOURCE_USERNAME',
   'SPRING_DATASOURCE_PASSWORD',
   'GITHUB_TOKEN',
+  // gh CLI 가 읽는 토큰: 세션(또는 세션이 돌린 스크립트)이 사용자의 gh 인증으로 푸시·병합하지 못하게(설계서 9-1)
+  'GH_TOKEN',
+  'GH_ENTERPRISE_TOKEN',
+  'GITHUB_ENTERPRISE_TOKEN',
   'TELEGRAM_BOT_TOKEN',
   'GITLAB_TOKEN',
 ];
