@@ -972,16 +972,16 @@ export class IssueAgentService {
     }
     events.emit(id, STATE, `${NEW} → ${ANALYZING}`, ANALYZING);
     notifier.sendSelf(`${PFX}분석 시작: ${sessionRef(s)} — ${s.issueTitle}\n소스를 받아 원인/설계를 정리합니다. (수 분 소요)`);
-    let auto = false;
+    // 설계 확인 자동일 때 보낼 안내(「바로 수정을 시작합니다」). 중단되지 않은 것을 확인한 뒤에 보낸다
+    let autoText: string | null = null;
     try {
       const r = await this.#analyzeCore(s, '분석');
       s.designText = r.text;
-      auto = this.#autoDesign(s, r.text);
-      if (auto) {
+      if (this.#autoDesign(s, r.text)) {
         // 설계 확인 자동: 기다리는 상태(DESIGN_WAIT)를 거치지 않는다 — 설계안은 알리기만 하고(답변 버튼 없음) 바로 수정한다.
         // 대기 세대도 오르지 않는다(답변을 받는 상태가 아니다)
         this.#saveIfStateUnchanged(s);
-        notifier.sendSelf(await this.#designMessage(s, r.text, true));
+        autoText = await this.#designMessage(s, r.text, true);
       } else {
         this.#toWait(s, DESIGN_WAIT);
         this.#notifyWait(s, await this.#designMessage(s, r.text));
@@ -997,11 +997,17 @@ export class IssueAgentService {
       await this.#fail(s, '분석 단계', e);
       return;
     }
-    if (auto) {
-      // 설계안을 알리는 동안(await) DB 의 상태가 바뀌었으면 잇지 않는다(중단 요청은 #proceedDesignAuto 가 본다)
+    if (autoText !== null) {
+      // 분석·안내를 만드는 동안(await) DB 의 상태가 바뀌었거나 중단을 눌렀으면 「바로 수정을 시작합니다」를 보내지 않는다 —
+      // 중단된 세션이 수정을 시작한다는 안내와 중단 안내를 함께 받지 않게
       if (sessions.find(id)?.state !== ANALYZING) {
         return;
       }
+      if (this.#abortRequested.has(id)) {
+        await this.#abort(id, '사용자 요청');
+        return;
+      }
+      notifier.sendSelf(autoText);
       await this.#proceedDesignAuto(s);
     }
   }
@@ -1751,9 +1757,17 @@ export class IssueAgentService {
    */
   async #autoPush(s: IssueSession, verifyLine: string): Promise<void> {
     const { git, events, notifier } = this.#d;
-    const stat = (await git.diffStat(this.#dirOf(s))).trim();
+    const dir = this.#dirOf(s);
+    const changed = await git.hasChanges(dir);
+    const stat = changed ? (await git.diffStat(dir)).trim() : '';
     if (this.#abortRequested.has(s.id)) {
       throw new Error('검증 뒤 중단 요청'); // 부르는 쪽의 #fail 이 중단으로 처리한다
+    }
+    if (!changed) {
+      // 올릴 변경이 없다(「검증」으로 다시 돌렸는데 작업트리가 비었다 등): 「바로 커밋·푸시」를 알리지 않고 사람이 본다
+      events.emit(s.id, INFO, '리뷰 확인 자동 건너뜀 — 올릴 변경이 없음');
+      await this.#toReviewWait(s, `${verifyLine} — 올릴 변경이 없어 자동으로 올리지 않았습니다`);
+      return;
     }
     events.emit(s.id, REPLY, '자동 진행: 리뷰 확인 — 봇 검사 통과 · 리뷰어 PASS(설정 → 이슈 자동화)');
     notifier.sendSelf(

@@ -153,6 +153,23 @@ describe('설계 확인 자동', () => {
     expect(h.agent.requests).toHaveLength(1);
   });
 
+  test('분석 중에 중단한 세션은 「설계안(자동 진행)… 바로 수정을 시작합니다」를 받지 않는다', async () => {
+    const h = setup();
+    h.automation.setAutoDesign(true);
+    h.agent.script.push(async () => {
+      await h.service.abortSession(1);
+      return result(DESIGN);
+    });
+    await scanAndSettle(h);
+
+    expect(h.session(1).state).toBe('ABORTED');
+    expect(states(h)).toEqual(['NEW → ANALYZING', 'ANALYZING → ABORTED']);
+    expect(h.sent.some((m) => m.text.includes('설계안(자동 진행)') || m.text.includes('바로 수정을 시작합니다'))).toBe(false);
+    expect(h.sent.some((m) => m.text.includes('설계 확인 자동 — 코드 수정을 시작합니다'))).toBe(false);
+    expect(h.sent.at(-1)!.text).toStartWith('[이슈] 중단됨 acme/shop#1 (사용자 요청)');
+    expect(h.log(1)).not.toContain('REPLY 자동 진행: 설계 확인 — 확인 필요 없음(설정 → 이슈 자동화)');
+  });
+
   test('자동으로 시작한 수정이 한도로 아무것도 못 고치면 설계 확인 대기로 돌아가고, 「진행」은 그 새 대기에 적용된다', async () => {
     const h = setup();
     h.automation.setAutoDesign(true);
@@ -308,6 +325,31 @@ describe('리뷰 확인 자동', () => {
     expect(h.session(1).state).toBe('DONE');
     expect(states(h).slice(-3)).toEqual(['REVIEW_WAIT → VERIFYING', 'VERIFYING → PUSHING', 'PUSHING → DONE']);
     expect(h.github.pulls).toHaveLength(1);
+  });
+
+  test('「검증」이 통과·PASS 여도 올릴 변경이 없으면 「바로 커밋·푸시」를 알리지 않고 리뷰 확인을 기다린다', async () => {
+    const h = setup();
+    await toDesignWait(h);
+    h.agent.script.push(result(SUMMARY), PASS);
+    await reply(h, '진행');
+    expect(h.session(1).state).toBe('REVIEW_WAIT');
+
+    // 그 사이 작업트리의 변경이 사라졌다
+    h.git.stat = '';
+    h.automation.setAutoReview(true);
+    h.agent.script.push(PASS);
+    await reply(h, '검증');
+
+    expect(h.session(1).state).toBe('REVIEW_WAIT');
+    expect(states(h).slice(-2)).toEqual(['REVIEW_WAIT → VERIFYING', 'VERIFYING → REVIEW_WAIT']);
+    expect(h.sent.some((m) => m.text.startsWith('[이슈] 수정 완료(자동 진행)'))).toBe(false);
+    const last = h.sent.at(-1)!;
+    expect(last.text).toStartWith('[이슈] 수정 완료 acme/shop#1');
+    expect(last.text).toContain('## 검증\n✅ 검증 통과 (2회차) — 올릴 변경이 없어 자동으로 올리지 않았습니다');
+    expect(last.wait).toMatchObject({ sessionId: 1, state: 'REVIEW_WAIT' });
+    expect(h.log(1)).toContain('INFO 리뷰 확인 자동 건너뜀 — 올릴 변경이 없음');
+    expect(h.git.calls.some((c) => c.startsWith('commitAndPush'))).toBe(false);
+    expect(h.github.pulls).toHaveLength(0);
   });
 
   test('리뷰어가 한도로 생략되면 묻고, 한도가 풀려 자동으로 다시 돈 검증이 PASS 면 그때 올린다', async () => {
