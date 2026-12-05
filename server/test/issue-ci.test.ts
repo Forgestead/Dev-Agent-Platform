@@ -142,11 +142,27 @@ describe('워크플로 파일(§2-1)', () => {
     expect(workflowApplies('on: [pull_request\n  ::: 깨진 글', 'pull_request', 'main', changed)).toBe(true);
   });
 
-  test('pull_request 는 PR head 의 파일, pull_request_target 은 base 의 파일, 꺼진 워크플로는 뺀다', () => {
+  test('pull_request 는 PR head 의 파일, pull_request_target 은 base 의 파일, 꺼진 워크플로만 뺀다', () => {
     const head = [{ path: '.github/workflows/ci.yml', text: 'on: pull_request\njobs: {}' }, { path: '.github/workflows/t.yml', text: 'on: pull_request_target\njobs: {}' }];
     const base = [{ path: '.github/workflows/t.yml', text: 'on: push\njobs: {}' }, { path: '.github/workflows/label.yml', text: 'on: pull_request_target\njobs: {}' }];
-    expect(workflowsApplying(head, base, 'main', changed, null)).toEqual(['.github/workflows/ci.yml', '.github/workflows/label.yml']);
-    expect(workflowsApplying(head, base, 'main', changed, new Set(['.github/workflows/label.yml']))).toEqual(['.github/workflows/label.yml']);
+    expect(workflowsApplying(head, base, 'main', changed, null, 'fix/1')).toEqual(['.github/workflows/ci.yml', '.github/workflows/label.yml']);
+    expect(workflowsApplying(head, base, 'main', changed, new Set(['.github/workflows/label.yml']), 'fix/1')).toEqual(['.github/workflows/ci.yml']);
+    // 등록 목록에 없는 경로(이 PR 이 처음 더한 워크플로)는 빼지 않는다 — 꺼진 목록이 비어도 그대로
+    expect(workflowsApplying(head, base, 'main', changed, new Set(), 'fix/1')).toEqual(['.github/workflows/ci.yml', '.github/workflows/label.yml']);
+  });
+
+  test('push 워크플로도 PR 브랜치 푸시에 돌면 친다 — branches 는 PR 브랜치로 보고, 태그만 거르면 돌지 않는다', () => {
+    expect(workflowApplies('on: push\njobs: {}', 'push', 'fix/1', changed)).toBe(true);
+    expect(workflowApplies('on: [push]\njobs: {}', 'push', 'fix/1', changed)).toBe(true);
+    expect(workflowApplies('on:\n  push:\n    branches: [main]\njobs: {}', 'push', 'fix/1', changed)).toBe(false);
+    expect(workflowApplies('on:\n  push:\n    branches: ["fix/**"]\njobs: {}', 'push', 'fix/1', changed)).toBe(true);
+    expect(workflowApplies('on:\n  push:\n    tags: ["v*"]\njobs: {}', 'push', 'fix/1', changed)).toBe(false);
+    expect(workflowApplies('on:\n  push:\n    tags: ["v*"]\n    branches: ["**"]\njobs: {}', 'push', 'fix/1', changed)).toBe(true);
+    expect(workflowApplies('on:\n  push:\n    paths: ["server/**"]\njobs: {}', 'push', 'fix/1', changed)).toBe(false);
+    const head = [{ path: '.github/workflows/push.yml', text: 'on:\n  push:\n    branches: ["**"]\njobs: {}' }];
+    expect(workflowsApplying(head, [], 'main', changed, null, 'fix/1')).toEqual(['.github/workflows/push.yml']);
+    // base 의 push 워크플로는 PR 에서 돌지 않는다(head 의 파일이 돈다)
+    expect(workflowsApplying([], head, 'main', changed, null, 'fix/1')).toEqual([]);
   });
 });
 

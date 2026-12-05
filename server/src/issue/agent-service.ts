@@ -158,7 +158,7 @@ export interface IssueAgentDeps {
     | 'openPullRequest'
     | 'pullStatus'
     | 'requiredChecks'
-    | 'activeWorkflows'
+    | 'disabledWorkflows'
     | 'jobLogTail'
     | 'mergePullRequest'
     | 'closeIssue'

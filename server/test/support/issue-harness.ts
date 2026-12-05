@@ -208,7 +208,8 @@ export class FakeGitHub {
   /** 브랜치 → 마지막으로 푸시된 SHA(가짜 git 이 알린다). */
   readonly heads = new Map<string, string>();
   required: string[] = [];
-  workflows: ReadonlySet<string> | null = null;
+  /** 꺼진 워크플로 경로(null = 목록을 읽지 못함). */
+  workflowsOff: ReadonlySet<string> | null = new Set();
   /** 작업 id → 로그 끝 */
   readonly logs = new Map<number, string>();
   /** 병합 응답을 차례로(비면 성공). */
@@ -264,9 +265,9 @@ export class FakeGitHub {
     return [...this.required];
   }
 
-  async activeWorkflows(repo: string): Promise<ReadonlySet<string> | null> {
-    this.#enter('activeWorkflows', repo);
-    return this.workflows;
+  async disabledWorkflows(repo: string): Promise<ReadonlySet<string> | null> {
+    this.#enter('disabledWorkflows', repo);
+    return this.workflowsOff;
   }
 
   async jobLogTail(repo: string, jobId: number, _lines: number): Promise<string | null> {

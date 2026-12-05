@@ -434,19 +434,56 @@ describe('PR 뒤 자동화 호출', () => {
     expect(e.message).not.toContain(TOKEN);
   });
 
-  test('필수 체크: rulesets 와 고전 보호를 합치고, 실패한 쪽은 무시한다', async () => {
+  test('필수 체크: rulesets(쪽을 넘겨)와 고전 보호를 합친다, 규칙 API 가 없으면(404 — 옛 GHES) 고전 보호만', async () => {
+    const rule = (context: string) => `{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"${context}"}]}}`;
+    const first = Array.from({ length: 100 }, (_, i) => (i === 0 ? rule('test') : '{"type":"deletion"}')).join(',');
     server
-      .on('GET /repos/own/repo/rules/branches/develop', json(200, '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"},{"context":"lint"}]}},{"type":"deletion"}]'))
+      .on('GET /repos/own/repo/rules/branches/develop?per_page=100&page=1', json(200, `[${first}]`))
+      .on('GET /repos/own/repo/rules/branches/develop?per_page=100&page=2', json(200, `[${rule('lint')}]`))
       .on('GET /repos/own/repo/branches/develop', json(200, '{"name":"develop","protected":true,"protection":{"required_status_checks":{"contexts":["test","build"],"checks":[{"context":"e2e"}]}}}'));
     expect((await client().requiredChecks('own/repo', 'develop')).sort()).toEqual(['build', 'e2e', 'lint', 'test']);
-    server.on('GET /repos/own/repo/rules/branches/main', json(403, '{"message":"Resource not accessible by personal access token"}'));
-    expect(await client().requiredChecks('own/repo', 'main')).toEqual([]); // 고전 보호도 없음(404)
+    server.on('GET /repos/own/repo/branches/main', json(200, '{"name":"main","protected":false}'));
+    expect(await client().requiredChecks('own/repo', 'main')).toEqual([]); // 규칙 API 404 + 보호 없음
   });
 
-  test('워크플로: active 인 경로만, 실패면 null', async () => {
-    server.on('GET /repos/own/repo/actions/workflows', json(200, '{"workflows":[{"path":".github/workflows/ci.yml","state":"active"},{"path":".github/workflows/old.yml","state":"disabled_manually"}]}'));
-    expect([...(await client().activeWorkflows('own/repo'))!]).toEqual(['.github/workflows/ci.yml']);
-    expect(await client().activeWorkflows('own/other')).toBeNull();
+  test('필수 체크: 읽지 못하면 삼키지 않고 던진다 — 부르는 쪽이 「모름」(CI 있음)으로 본다', async () => {
+    server.on('GET /repos/own/repo/rules/branches/main', json(403, `{"message":"Resource not accessible ${TOKEN}"}`));
+    const e = await failure(() => client().requiredChecks('own/repo', 'main'));
+    expect(e.status).toBe(403);
+    expect(e.message).not.toContain(TOKEN);
+    // 규칙 API 가 404 여도 브랜치를 읽지 못하면 던진다
+    server.on('GET /repos/own/repo/branches/gone', json(404, '{"message":"Branch not found"}'));
+    expect((await failure(() => client().requiredChecks('own/repo', 'gone'))).status).toBe(404);
+  });
+
+  test('브랜치 이름의 / 는 경로에 그대로 둔다(%2F 로 바꾸지 않는다) — 그 밖의 특수 문자는 조각마다 인코딩', async () => {
+    server
+      .on('GET /repos/own/repo/rules/branches/release/1.0', json(200, '[]'))
+      .on('GET /repos/own/repo/branches/release/1.0', json(200, '{"name":"release/1.0"}'));
+    expect(await client().requiredChecks('own/repo', 'release/1.0')).toEqual([]);
+    expect(await client().branchExists('own/repo', 'release/1.0')).toBe(true);
+    expect(await client().branchExists('own/repo', 'feat/a#b')).toBe(false); // 404
+    expect(server.requests.map((r) => r.pathAndQuery)).toEqual([
+      '/repos/own/repo/rules/branches/release/1.0?per_page=100&page=1',
+      '/repos/own/repo/branches/release/1.0',
+      '/repos/own/repo/branches/release/1.0',
+      '/repos/own/repo/branches/feat/a%23b',
+    ]);
+    // 경로를 바꾸는 조각은 보내지 않는다
+    expect((await failure(() => client().requiredChecks('own/repo', 'a/../b'))).message).toContain('브랜치 이름이 올바르지 않습니다');
+    expect(server.requests).toHaveLength(4);
+  });
+
+  test('워크플로: 꺼진(disabled_*) 경로만 쪽을 넘겨 끝까지 모은다, 실패면 null', async () => {
+    const many = Array.from({ length: 100 }, (_, i) => `{"path":".github/workflows/w${i}.yml","state":"${i === 5 ? 'disabled_inactivity' : 'active'}"}`).join(',');
+    server
+      .on('GET /repos/own/repo/actions/workflows?per_page=100&page=1', json(200, `{"total_count":102,"workflows":[${many}]}`))
+      .on(
+        'GET /repos/own/repo/actions/workflows?per_page=100&page=2',
+        json(200, '{"total_count":102,"workflows":[{"path":".github/workflows/old.yml","state":"disabled_manually"},{"path":".github/workflows/gone.yml","state":"deleted"}]}'),
+      );
+    expect([...(await client().disabledWorkflows('own/repo'))!].sort()).toEqual(['.github/workflows/old.yml', '.github/workflows/w5.yml']);
+    expect(await client().disabledWorkflows('own/other')).toBeNull();
   });
 
   test('작업 로그: 넘겨받은 주소를 토큰 없이 받아 끝 N줄만', async () => {

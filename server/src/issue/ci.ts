@@ -48,7 +48,8 @@ export type CiVerdict =
   | { readonly kind: 'success' }
   | { readonly kind: 'failure'; readonly failed: readonly RollupCheck[] };
 
-export type PrEvent = 'pull_request' | 'pull_request_target';
+/** PR 에 체크를 다는 워크플로 사건. `push` 는 봇이 PR 브랜치에 올리는 푸시(그 커밋의 체크가 PR 에 보인다). */
+export type PrEvent = 'pull_request' | 'pull_request_target' | 'push';
 
 export interface WorkflowFile {
   readonly path: string;
@@ -217,9 +218,11 @@ export function rollupVerdict(checks: readonly RollupCheck[], requiredNames: rea
 
 /**
  * 워크플로 파일 하나가 이 PR 에서 도는가(§2-1): `on` 의 세 모양(글·목록·객체), `types`·`branches`(-ignore)·`paths`(-ignore).
+ * `branch` 는 거르기에 견줄 브랜치 — `pull_request`(`_target`)은 PR 의 base, `push` 는 푸시한 브랜치(PR head)다. `push` 에 `tags` 만 있고
+ * `branches` 가 없으면 브랜치 푸시에는 돌지 않는다. `push` 의 `paths` 는 PR 전체의 바뀐 파일로 어림한다(푸시 하나의 차이가 아니다).
  * 못 읽는 YAML 은 돈다고 본다 — 체크가 안 생기면 10분 뒤 사람에게 간다(못 읽어서 CI 없음으로 치는 쪽보다 안전).
  */
-export function workflowApplies(text: string, event: PrEvent, base: string, changed: readonly string[]): boolean {
+export function workflowApplies(text: string, event: PrEvent, branch: string, changed: readonly string[]): boolean {
   let doc: unknown;
   try {
     doc = Bun.YAML.parse(text);
@@ -244,13 +247,17 @@ export function workflowApplies(text: string, event: PrEvent, base: string, chan
   if (!isRecord(f)) {
     return true; // `pull_request:`(값 없음)
   }
-  if (Array.isArray(f.types) && !f.types.some((t) => RUN_TYPES.has(String(t)))) {
+  if (event !== 'push' && Array.isArray(f.types) && !f.types.some((t) => RUN_TYPES.has(String(t)))) {
     return false;
   }
-  if (Array.isArray(f.branches) && !matchList(f.branches, base)) {
+  const byBranch = Array.isArray(f.branches) || Array.isArray(f['branches-ignore']);
+  if (event === 'push' && !byBranch && (Array.isArray(f.tags) || Array.isArray(f['tags-ignore']))) {
+    return false; // 태그 푸시에만 도는 워크플로
+  }
+  if (Array.isArray(f.branches) && !matchList(f.branches, branch)) {
     return false;
   }
-  if (Array.isArray(f['branches-ignore']) && matchList(f['branches-ignore'], base)) {
+  if (Array.isArray(f['branches-ignore']) && matchList(f['branches-ignore'], branch)) {
     return false;
   }
   const paths = f.paths;
@@ -282,24 +289,26 @@ function matchList(patterns: readonly unknown[], value: string): boolean {
 }
 
 /**
- * 이 PR 에서 도는 워크플로 경로: PR head 의 파일 중 `pull_request` 로 도는 것 + base 의 파일 중 `pull_request_target` 으로
- * 도는 것(경로 중복 없이, head 쪽 먼저). `active` 가 있으면(켜진 워크플로 경로) 그 안의 것만.
+ * 이 PR 에서 도는 워크플로 경로: PR head 의 파일 중 `pull_request`(base 로 거름)나 `push`(PR 브랜치로 거름)로 도는 것 + base 의
+ * 파일 중 `pull_request_target` 으로 도는 것(경로 중복 없이, head 쪽 먼저). `disabled`(꺼진 워크플로 경로)에 든 것만 뺀다 —
+ * 켜진 목록으로 거르면 이 PR 이 처음 더한(아직 등록되지 않은) 워크플로가 빠져 CI 가 있는 PR 을 「CI 없음」으로 읽는다(N10).
  */
 export function workflowsApplying(
   head: readonly WorkflowFile[],
   baseFiles: readonly WorkflowFile[],
   base: string,
   changed: readonly string[],
-  active: ReadonlySet<string> | null,
+  disabled: ReadonlySet<string> | null,
+  headBranch: string,
 ): string[] {
   const out: string[] = [];
   const add = (path: string): void => {
-    if (!out.includes(path) && (active === null || active.has(path))) {
+    if (!out.includes(path) && !(disabled?.has(path) ?? false)) {
       out.push(path);
     }
   };
   for (const w of head) {
-    if (workflowApplies(w.text, 'pull_request', base, changed)) {
+    if (workflowApplies(w.text, 'pull_request', base, changed) || workflowApplies(w.text, 'push', headBranch, changed)) {
       add(w.path);
     }
   }

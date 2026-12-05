@@ -163,6 +163,8 @@ const MAX_PER_PAGE = 100;
 const MAX_MESSAGE_CHARS = 200;
 /** 내 저장소 목록 쪽 수 상한(쪽당 100개 → 1,000개). */
 export const MAX_REPO_PAGES = 10;
+/** 브랜치 규칙·워크플로 목록의 쪽 수 상한(쪽당 100개). */
+const MAX_LIST_PAGES = 10;
 const API_VERSION = '2022-11-28';
 /** 응답 본문 상한(바이트). 이보다 크면 연결 실패로 본다(메모리 보호). */
 export const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
@@ -278,7 +280,7 @@ export class GitHubClient {
     }
     const [o, r] = ownerRepo(repo);
     try {
-      const b = (await this.#send('GET', `/repos/${seg(o)}/${seg(r)}/branches/${seg(branch)}`)).body;
+      const b = (await this.#send('GET', `/repos/${seg(o)}/${seg(r)}/branches/${branchPath(branch)}`)).body;
       return isRecord(b) && b.name != null;
     } catch (e) {
       if (e instanceof GitHubError && e.status === 404) {
@@ -438,22 +440,39 @@ export class GitHubClient {
     return mergePages(first!, more, true);
   }
 
-  /** 필수 체크 이름: rulesets + 고전 보호(§2-1 의 1). 호출이 실패하면 그쪽은 없는 것으로 본다(권한이 없을 수 있다 — 정한 것 (r)). */
+  /**
+   * 필수 체크 이름: rulesets + 고전 보호(§2-1 의 1). **읽지 못하면 예외** — 부르는 쪽이 「모름」, 곧 CI 가 있다고 본다(N10:
+   * 실패를 「필수 체크 없음」으로 삼키면 CI 가 있는 저장소를 「CI 없음」으로 읽을 수 있다). 규칙 API 가 없는 GHES(404)만 「규칙 없음」이다.
+   * 규칙은 쪽을 넘겨 읽는다(쪽마다 100개).
+   */
   async requiredChecks(repo: string, branch: string): Promise<string[]> {
     const [o, r] = ownerRepo(repo);
+    const path = branchPath(branch);
     const names = new Set<string>();
-    const rules = await this.#exchange('GET', `/repos/${seg(o)}/${seg(r)}/rules/branches/${seg(branch)}`).catch(() => null);
-    for (const rule of rules !== null && isSuccess(rules.status) ? records(rules.body) : []) {
-      if (rule.type === 'required_status_checks' && isRecord(rule.parameters)) {
-        for (const c of records(rule.parameters.required_status_checks)) {
-          if (typeof c.context === 'string') {
-            names.add(c.context);
+    for (let page = 1; page <= MAX_LIST_PAGES; page++) {
+      const raw = await this.#exchange('GET', `/repos/${seg(o)}/${seg(r)}/rules/branches/${path}?per_page=${MAX_PER_PAGE}&page=${page}`);
+      if (raw.status === 404) {
+        break; // 규칙 집합을 모르는 GHES — 고전 보호만 본다
+      }
+      if (!isSuccess(raw.status)) {
+        throw this.#failure(raw);
+      }
+      const rules = records(raw.body);
+      for (const rule of rules) {
+        if (rule.type === 'required_status_checks' && isRecord(rule.parameters)) {
+          for (const c of records(rule.parameters.required_status_checks)) {
+            if (typeof c.context === 'string') {
+              names.add(c.context);
+            }
           }
         }
       }
+      if (rules.length < MAX_PER_PAGE) {
+        break;
+      }
     }
-    const b = await this.#exchange('GET', `/repos/${seg(o)}/${seg(r)}/branches/${seg(branch)}`).catch(() => null);
-    const rsc = b !== null && isSuccess(b.status) && isRecord(b.body) && isRecord(b.body.protection) ? b.body.protection.required_status_checks : null;
+    const b = (await this.#send('GET', `/repos/${seg(o)}/${seg(r)}/branches/${path}`)).body;
+    const rsc = isRecord(b) && isRecord(b.protection) ? b.protection.required_status_checks : null;
     if (isRecord(rsc)) {
       for (const c of Array.isArray(rsc.contexts) ? rsc.contexts : []) {
         if (typeof c === 'string') {
@@ -469,16 +488,25 @@ export class GitHubClient {
     return [...names];
   }
 
-  /** 켜져 있는(active) 워크플로 파일 경로. 읽지 못하면 null(거르지 않는다). */
-  async activeWorkflows(repo: string): Promise<ReadonlySet<string> | null> {
+  /**
+   * 꺼진(`disabled_*`) 워크플로 파일 경로 — CI 유무 판정에서 이것만 뺀다(N10). 목록에 없는 경로(이 PR 이 처음 더해 아직 등록되지 않은
+   * 워크플로)는 남는다 — Actions 는 PR head 의 워크플로를 돌린다. 쪽을 넘겨 끝까지 읽는다. 읽지 못하면 null(아무것도 빼지 않는다).
+   */
+  async disabledWorkflows(repo: string): Promise<ReadonlySet<string> | null> {
     const [o, r] = ownerRepo(repo);
     try {
-      const raw = await this.#send('GET', `/repos/${seg(o)}/${seg(r)}/actions/workflows?per_page=${MAX_PER_PAGE}`);
-      const list = isRecord(raw.body) ? records(raw.body.workflows) : [];
       const paths = new Set<string>();
-      for (const w of list) {
-        if (w.state === 'active' && typeof w.path === 'string') {
-          paths.add(w.path);
+      for (let page = 1; page <= MAX_LIST_PAGES; page++) {
+        const body = (await this.#send('GET', `/repos/${seg(o)}/${seg(r)}/actions/workflows?per_page=${MAX_PER_PAGE}&page=${page}`)).body;
+        const list = isRecord(body) ? records(body.workflows) : [];
+        for (const w of list) {
+          if (typeof w.state === 'string' && w.state.startsWith('disabled') && typeof w.path === 'string') {
+            paths.add(w.path);
+          }
+        }
+        const total = isRecord(body) && typeof body.total_count === 'number' ? body.total_count : 0;
+        if (list.length < MAX_PER_PAGE || page * MAX_PER_PAGE >= total) {
+          break;
         }
       }
       return paths;
@@ -559,8 +587,7 @@ export class GitHubClient {
   /** 브랜치 지우기. 이미 없으면(404·422) false. 그 밖의 실패는 예외. */
   async deleteBranch(repo: string, branch: string): Promise<boolean> {
     const [o, r] = ownerRepo(repo);
-    const ref = branch.split('/').map(seg).join('/'); // fix/12 의 / 는 경로 그대로
-    const raw = await this.#exchange('DELETE', `/repos/${seg(o)}/${seg(r)}/git/refs/heads/${ref}`);
+    const raw = await this.#exchange('DELETE', `/repos/${seg(o)}/${seg(r)}/git/refs/heads/${branchPath(branch)}`);
     if (isSuccess(raw.status)) {
       log.info(`GitHub 브랜치 지움 repo=${repo} branch=${branch}`);
       return true;
@@ -799,6 +826,19 @@ async function readTail(response: Response, keep: number, maxStream: number): Pr
 /** 경로·질의에 넣을 값 하나. */
 function seg(value: string): string {
   return encodeURIComponent(value);
+}
+
+/**
+ * 브랜치 이름을 REST 경로에 넣는다: `/` 는 그대로 두고 조각마다 인코딩한다(`release/1.0` → `release/1.0`).
+ * GitHub 문서는 ref 를 `heads/<branch name>` 꼴로 경로에 그대로 쓰고(Git refs), 인코딩은 `#`·`&` 같은 특수 문자에만 말한다 —
+ * `/` 를 `%2F` 로 바꾸라는 곳은 없다. 빈 조각·`.`·`..` 은 경로를 바꾸므로 받지 않는다(git 도 그런 브랜치 이름을 만들지 않는다).
+ */
+function branchPath(branch: string): string {
+  const parts = branch.split('/');
+  if (parts.some((p) => p === '' || p === '.' || p === '..')) {
+    throw new GitHubError('OTHER', 0, `브랜치 이름이 올바르지 않습니다: ${branch}`);
+  }
+  return parts.map(seg).join('/');
 }
 
 function issueNumber(n: number): string {
