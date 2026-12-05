@@ -133,9 +133,13 @@ function inline(raw: string, o: DocOptions): string {
   });
   // 4) 맨 주소(따옴표·꺾쇠·괄호·역따옴표 앞에서 끝, 끝의 문장 부호는 뺀다)
   s = s.replace(/(^|[^\w/])(https?:\/\/[^\s<>"'`)\]\u0000]+)/g, (_m, pre: string, url: string) => {
-    const tail = /[.,;:!?]+$/.exec(url)?.[0] ?? '';
-    const u = tail === '' ? url : url.slice(0, -tail.length);
-    return pre + hold(externalLink(u, esc(u)), u) + tail;
+    // 끝의 문장 부호는 뒤에서부터 센다(정규식 `[.,;:!?]+$` 는 `…...b` 같은 긴 줄에서 되짚기가 제곱으로 는다)
+    let end = url.length;
+    while (end > 0 && '.,;:!?'.includes(url.charAt(end - 1))) {
+      end--;
+    }
+    const u = url.slice(0, end);
+    return pre + hold(externalLink(u, esc(u)), u) + url.slice(end);
   });
   const restore = (t: string): string => t.replace(SLOT_RE, (_m, i: string) => restore(html[Number(i)] ?? ''));
   return restore(rich(s));
@@ -145,6 +149,29 @@ const TABLE_ROW = /^\s*\|.*\|\s*$/;
 /** 표 머리 아래 구분선(`|---|:-:|`). 정규식 하나로 쓰면 `||||…x` 같은 긴 줄에서 되짚기가 제곱으로 늘어 글자 확인으로 나눴다 */
 const TABLE_SEP = { test: (l: string) => /^[\s:|-]+$/.test(l) && l.includes('|') && l.includes('-') };
 const LIST = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+
+/**
+ * 제목 줄의 글(`# 제목 ##` → `제목`): 끝의 공백과 닫는 `#` 를 뒤에서부터 뺀다. `(.*?)\s*#*$` 한 줄로 쓰면
+ * 공백이 길게 이어진 제목에서 되짚기가 제곱으로 는다(4만 칸에 2초).
+ */
+function headingText(t: string): string {
+  let end = t.length;
+  while (end > 0 && /\s/.test(t.charAt(end - 1))) {
+    end--;
+  }
+  let hashes = end;
+  while (hashes > 0 && t.charAt(hashes - 1) === '#') {
+    hashes--;
+  }
+  // 닫는 # 는 앞이 공백이거나 줄 전체가 # 일 때만(`C#` 은 그대로)
+  if (hashes < end && (hashes === 0 || /\s/.test(t.charAt(hashes - 1)))) {
+    end = hashes;
+    while (end > 0 && /\s/.test(t.charAt(end - 1))) {
+      end--;
+    }
+  }
+  return t.slice(0, end);
+}
 const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
 /** 문단·목록 항목을 끝내는 줄 */
 const special = (l: string) => /^(#{1,6}\s|```|~~~|>|\$\$)/.test(l) || RULE.test(l) || LIST.test(l);
@@ -197,9 +224,9 @@ function render(src: string, o: DocOptions, depth: number): string {
       out += `<pre class="math">${esc(buf.join('\n'))}</pre>`;
       continue;
     }
-    if ((m = /^(#{1,6})\s+(.*?)\s*#*$/.exec(l)) !== null) {
+    if ((m = /^(#{1,6})\s+(.*)$/.exec(l)) !== null) {
       const n = (m[1] ?? '#').length;
-      out += `<h${n}>${inline(m[2] ?? '', o)}</h${n}>`;
+      out += `<h${n}>${inline(headingText(m[2] ?? ''), o)}</h${n}>`;
       i++;
       continue;
     }
@@ -248,7 +275,8 @@ function render(src: string, o: DocOptions, depth: number): string {
           if (top !== undefined && top.i === ind) {
             out += '</li>';
           } else {
-            out += tag === 'ol' ? `<ol start="${Math.min(parseInt(marker, 10) || 1, 1_000_000_000)}">` : '<ul>';
+            const n = parseInt(marker, 10);
+            out += tag === 'ol' ? `<ol start="${Number.isNaN(n) ? 1 : Math.min(n, 1_000_000_000)}">` : '<ul>';
             stack.push({ t: tag, i: ind });
           }
           const body = k[3] ?? '';

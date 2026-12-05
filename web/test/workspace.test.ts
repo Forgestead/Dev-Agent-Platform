@@ -180,7 +180,18 @@ describe('작업 공간 문서 미리보기(mdDoc) — 스크립트를 끼워 �
     doc(`${'*a '.repeat(50_000)}`);
     doc(`${'`'.repeat(100_001)}`);
     doc(`x ${'https://a.b/'.repeat(20_000)}`);
+    doc(`http://x${'.'.repeat(80_000)}b`); // 맨 주소 끝의 문장 부호 떼기(리뷰: 8만 자에 6.7초)
+    doc(`# a${' '.repeat(80_000)}b`); // 제목 끝의 공백·# 떼기(리뷰: 4만 자에 2.2초)
     expect(performance.now() - t0).toBeLessThan(2000);
+  });
+
+  test('제목 끝의 닫는 #·공백과 맨 주소 끝의 문장 부호는 뺀다, 0 부터 세는 목록', () => {
+    expect(doc('## 제목 ##  ')).toBe('<h2>제목</h2>');
+    expect(doc('# C#')).toBe('<h1>C#</h1>'); // 닫는 # 는 앞이 공백일 때만
+    expect(doc('# ###')).toBe('<h1></h1>');
+    expect(doc('보기 https://a.com/x. 끝')).toBe('<p>보기 <a href="https://a.com/x" target="_blank" rel="noopener noreferrer">https://a.com/x</a>. 끝</p>');
+    expect(doc('https://a.com/x?!.;')).toBe('<p><a href="https://a.com/x" target="_blank" rel="noopener noreferrer">https://a.com/x</a>?!.;</p>');
+    expect(doc('0. init\n1. run')).toBe('<ol start="0"><li>init</li><li>run</li></ol>');
   });
 
   test('끝없이 깊은 인용도 스택을 넘기지 않는다', () => {
