@@ -28,7 +28,7 @@ export const HIDDEN_TL: ReadonlySet<string> = new Set(['TOOL', 'TOOL_RESULT', 'T
 export const ISSUE_EVENT_MAX = RESEARCH_EVENT_BASE;
 
 export const isActive = (st: string | null | undefined): boolean => !(st === 'DONE' || st === 'FAILED' || st === 'ABORTED');
-export const isWaiting = (st: string | null | undefined): boolean => st === 'DESIGN_WAIT' || st === 'REVIEW_WAIT';
+export const isWaiting = (st: string | null | undefined): boolean => st === 'DESIGN_WAIT' || st === 'REVIEW_WAIT' || st === 'MERGE_WAIT';
 export const repoName = (path: string): string => path.split('/').pop() ?? path;
 export const stateName = (st: string): string => STATE_NAMES[st] ?? st;
 

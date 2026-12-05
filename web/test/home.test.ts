@@ -120,6 +120,19 @@ describe('홈 화면 숫자 칸', () => {
   test('이슈 에이전트가 꺼져 있으면 그렇게 적는다', () => {
     expect(kpis({ ...empty, overview: overview([], { enabled: false }) })[0]?.sub).toBe('이슈 에이전트 비활성');
   });
+
+  test('PR 단계 세션은 칸을 쥐지 않는다 — 「작업 중 N / 동시 · PR 진행 M」, 병합 대기도 확인 대기다', () => {
+    const d: HomeData = {
+      ...empty,
+      overview: overview([session(7, 'MERGE_WAIT'), session(8, 'FIXING'), session(9, 'CI_WAIT')], { slotIds: [8], prIds: [7, 9] }),
+    };
+    const k = kpis(d);
+    expect(k.find((x) => x.label === '진행 중 이슈')).toMatchObject({ value: '1', small: ' / 2', sub: '작업 중 · PR 진행 2' });
+    expect(k.find((x) => x.label === '확인 대기')).toMatchObject({ value: '1', sub: 'shop#7', href: '/agent#s=7', hot: true });
+    expect(alerts(d).map((a) => [a.kind, a.title, a.href, a.action])).toEqual([['warn', '병합 대기', '/agent#s=7', '병합 검토']]);
+    // 칸을 쥔 세션이 없어도 PR 단계가 있으면 함께 적는다
+    expect(kpis({ ...empty, overview: overview([session(9, 'CI_WAIT')], { slotIds: [], prIds: [9] }) })[0]?.sub).toBe('유휴 · PR 진행 1');
+  });
 });
 
 describe('홈 화면 주의할 것', () => {
