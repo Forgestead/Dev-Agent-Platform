@@ -2,6 +2,7 @@ import { type GitHubConfig, apiUrlPolicy, cloneUrl, repoUrl } from '../config/gi
 import { log } from '../log.ts';
 import { deadline } from '../platform/deadline.ts';
 import { MAX_CONTEXT_PAGES, PULL_STATUS_QUERY, type PullStatus, graphqlUrl, mergePages, parsePullStatusPage, tailLines } from './ci.ts';
+import type { MergeMethod } from './project-settings.ts';
 
 /**
  * GitHub REST API 최소 클라이언트(fine-grained PAT, Bearer 인증).
@@ -123,8 +124,8 @@ export interface PullRequestRef {
   readonly number: number;
 }
 
-/** 병합 방식(GitHub `merge_method`). */
-export type MergeMethod = 'merge' | 'squash' | 'rebase';
+/** 병합 방식(GitHub `merge_method`). 정의는 프로젝트 설정 쪽 한 곳(`project-settings.ts`)이다. */
+export type { MergeMethod };
 
 /** 저장소가 허용하는 병합 방식·병합 뒤 브랜치 자동 삭제. 쓰기 권한이 없는 토큰이면 값이 빠져 null. */
 export interface MergeOptions {
