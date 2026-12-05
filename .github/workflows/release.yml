@@ -14,6 +14,7 @@ on:
       - 'server/release/**'
       # 실행 파일 기동·화면·재시작 종료 코드·감시자 판정(--check·systemd 확인이 보는 것)과 런타임·의존성
       - 'server/static/**'
+      - 'web/**'
       - 'server/src/main.ts'
       - 'server/src/http/embedded-static.ts'
       - 'server/src/http/system-routes.ts'
@@ -60,6 +61,12 @@ jobs:
         if: matrix.asset == 'dev-agent-windows-x64.exe'
         with:
           bun-download-url: https://github.com/oven-sh/bun/releases/download/bun-v${{ steps.bun.outputs.version }}/bun-windows-x64-baseline.zip
+      # 화면 앱(web/)을 먼저 빌드한다 — 결과(server/static/app)를 실행 파일이 넣고, 화면 시험·--check 가 본다
+      - name: 화면 앱 빌드
+        working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          bun run build
       - name: 의존성 설치
         run: bun install --frozen-lockfile
       - name: 타입 검사

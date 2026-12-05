@@ -5,12 +5,14 @@ on:
   pull_request:
     paths:
       - 'server/**'
+      - 'web/**'
       - 'e2e/**'
       - '.github/workflows/e2e.yml'
   push:
     branches: [main]
     paths:
       - 'server/**'
+      - 'web/**'
       - 'e2e/**'
       - '.github/workflows/e2e.yml'
 
@@ -32,7 +34,11 @@ jobs:
       - name: 의존성 설치
         run: |
           (cd server && bun install --frozen-lockfile)
+          (cd web && bun install --frozen-lockfile)
           (cd e2e && npm ci && npx playwright install --with-deps chromium)
+      # 화면 앱(web/) — 서버가 화면 주소에 이 빌드 결과(server/static/app)를 낸다
+      - name: 화면 앱 빌드
+        run: cd web && bun run build
       # QA 홈은 /tmp 아래에 둔다 — 실행기의 임시 폴더(/home/runner/…)는 계정 이름(runner)이 들어 있어, 화면에 경로가 보이면
       # 「계정 이름이 화면에 없다」 시험(T-033·T-034)이 실패한다
       - name: 시드 없이 — core·T-034

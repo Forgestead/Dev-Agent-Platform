@@ -1,15 +1,18 @@
 # 새 백엔드(server/)를 세 OS 에서 확인한다: 타입 검사, 단위 테스트, 실행 파일 빌드와 기동.
+# 화면 앱(web/)은 타입 검사·단위 테스트를 따로 돌리고(web 작업), 서버 작업은 그 빌드 결과를 실행 파일에 넣는다.
 name: server
 
 on:
   pull_request:
     paths:
       - 'server/**'
+      - 'web/**'
       - '.github/workflows/server.yml'
   push:
     branches: [main]
     paths:
       - 'server/**'
+      - 'web/**'
       - '.github/workflows/server.yml'
 
 permissions:
@@ -33,6 +36,12 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: server/.bun-version
+      # 화면 앱(web/)을 먼저 빌드한다 — 결과(server/static/app)를 실행 파일이 넣고, 화면 시험·--check 가 본다
+      - name: 화면 앱 빌드
+        working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          bun run build
       - name: 의존성 설치
         run: bun install --frozen-lockfile
       - name: 타입 검사
@@ -48,3 +57,25 @@ jobs:
         run: bun run build
       - name: 실행 파일 기동 확인
         run: ./dist/dev-agent --check
+
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: server/.bun-version
+      - name: 의존성 설치
+        run: bun install --frozen-lockfile
+      - name: 타입 검사
+        run: bun run typecheck
+      - name: 단위 테스트
+        run: bun test
+        timeout-minutes: 10
+      - name: 빌드
+        run: bun run build

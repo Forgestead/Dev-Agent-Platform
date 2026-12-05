@@ -20,6 +20,12 @@ import type { RunningProgram } from '../src/platform/running-build.ts';
 import { realPath } from '../src/platform/real-path.ts';
 import { FakeAgent, result } from './support/issue-harness.ts';
 
+/** 켜진 설치의 응답으로 좁힌다(꺼져 있으면 시험 실패). */
+function on<T extends { readonly enabled: boolean }>(x: T): Extract<T, { enabled: true }> {
+  expect(x.enabled).toBe(true);
+  return x as Extract<T, { enabled: true }>;
+}
+
 /** Java `MaintainServiceTest` 를 옮긴 것 + 저장소 찾기·접수·실행·중단·푸시·화면 API. */
 
 let root: string;
@@ -223,7 +229,7 @@ describe('플랫폼 관리: 접수·실행', () => {
     await h.service.idle();
     expect([next.threadId, h.agent.requests[1]!.sessionId, h.agent.requests[1]!.resume, h.agent.requests[1]!.overrides?.model]).toEqual([t.id, 'sid-1', true, null]);
     const thread = h.service.thread(t.id, 0)!;
-    expect((thread.turns as { answerMd: string }[]).map((x) => x.answerMd)).toEqual(['고쳤습니다', '이어서 했습니다']);
+    expect(thread.turns.map((x) => x.answerMd)).toEqual(['고쳤습니다', '이어서 했습니다']);
     expect(thread.liveId).toBe(next.id);
     expect(h.service.thread(999, 0)).toBeNull();
   });
@@ -252,7 +258,7 @@ describe('플랫폼 관리: 접수·실행', () => {
     database?.close();
     const h = harness({ MAINTAIN_MODEL: 'gpt-4' });
     expect(h.service.normalizeModel(' ')).toBeNull();
-    expect(h.service.overview(5).defaultModel).toBe('sonnet');
+    expect(on(h.service.overview(5)).defaultModel).toBe('sonnet');
   });
 
   test('꺼져 있거나 저장소가 아니면 받지 않고 이유를 알린다', () => {
@@ -346,9 +352,9 @@ describe('플랫폼 관리: 현황·저장소 상태·푸시', () => {
     await h.service.idle();
     const live = h.service.submit('둘째 대화', null, null);
     await run.started;
-    const ov = h.service.overview(30);
+    const ov = on(h.service.overview(30));
     expect(ov).toMatchObject({ enabled: true, runningId: live.id, runningThread: live.id, models: ['fable', 'opus', 'sonnet', 'haiku'], defaultModel: 'sonnet', repo: h.repo, limited: false, limitUntil: null });
-    expect((ov.threads as { id: number; title: string; state: string; turns: number }[]).map((r) => [r.id, r.title, r.state, r.turns])).toEqual([
+    expect(ov.threads.map((r) => [r.id, r.title, r.state, r.turns])).toEqual([
       [live.id, '둘째 대화', RUNNING, 1],
       [first.id, '첫 요청', DONE, 1],
     ]);
@@ -360,7 +366,7 @@ describe('플랫폼 관리: 현황·저장소 상태·푸시', () => {
   test('저장소 상태와 푸시(강제 없음): 올릴 커밋이 없으면 알리고, 요청 처리 중에는 올리지 않는다', async () => {
     const h = harness();
     // upstream 없는 새 브랜치: 푸시하면 -u 로 연결된다
-    let st = await h.service.status();
+    let st = on(await h.service.status());
     expect(st).toMatchObject({ enabled: true, branch: 'main', upstream: null, ahead: 0, dirty: 0, busy: false });
     expect(st.head).toEndWith(' init');
     expect(await h.service.push()).toEqual({ ok: true, result: 'main 브랜치를 origin 에 올렸습니다.' });
@@ -370,9 +376,9 @@ describe('플랫폼 관리: 현황·저장소 상태·푸시', () => {
     git(h.repo, 'add', 'a.txt');
     git(h.repo, 'commit', '-q', '-m', '두 번째');
     writeFileSync(join(h.repo, 'dirty.txt'), 'x');
-    st = await h.service.status(); // 푸시한 뒤에는 기억해 둔 상태를 버린다
+    st = on(await h.service.status()); // 푸시한 뒤에는 기억해 둔 상태를 버린다
     expect(st).toMatchObject({ branch: 'main', upstream: 'origin/main', ahead: 1, dirty: 1, files: ['dirty.txt'] });
-    expect((st.unpushed as string[])[0]).toEndWith(' 두 번째');
+    expect(st.unpushed![0]).toEndWith(' 두 번째');
     expect(await h.service.push()).toEqual({ ok: true, result: 'main 브랜치를 origin 에 올렸습니다 (커밋 1건).' });
 
     const run = held();
@@ -396,7 +402,7 @@ describe('플랫폼 관리: 현황·저장소 상태·푸시', () => {
     expect(await h.service.status()).toMatchObject({ builtAt: 900, restartNeeded: true });
     program.built = null; // 알 수 없으면 버튼을 띄우지 않는다
     h.advance(10_000);
-    const st = await h.service.status();
+    const st = on(await h.service.status());
     expect(st.restartNeeded).toBeUndefined();
     expect(st.builtAt).toBeUndefined();
   });

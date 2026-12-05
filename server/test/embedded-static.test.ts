@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { listFiles, STATIC_SOURCE, staticAssetsModule } from '../scripts/build.ts';
+import { embeddedFiles, listFiles, STATIC_SOURCE, staticAssetsModule } from '../scripts/build.ts';
 import { loadConfig } from '../src/config/config.ts';
 import { createHandler } from '../src/http/app.ts';
 import { embeddedStatic, registerEmbeddedStatic, serveEmbedded } from '../src/http/embedded-static.ts';
@@ -118,7 +118,7 @@ describe.skipIf(process.env.SLOW_TESTS !== '1')('빌드한 실행 파일', () =>
     const exe = existsSync(outfile) ? outfile : `${outfile}.exe`;
     // 함께 배포하는 서드파티 목록: 빌드가 실제로 묶은 것
     const notices = readFileSync(join(root, 'bin', 'THIRD_PARTY_NOTICES.md'), 'utf8');
-    for (const name of ['## Bun ', '## hono ', '## drizzle-orm ', '## @anthropic-ai/claude-agent-sdk ', '## highlight.js ']) {
+    for (const name of ['## Bun ', '## hono ', '## drizzle-orm ', '## @anthropic-ai/claude-agent-sdk ', '## highlight.js ', '## react ', '## react-dom ']) {
       expect(notices, name).toContain(name);
     }
 
@@ -141,15 +141,19 @@ describe.skipIf(process.env.SLOW_TESTS !== '1')('빌드한 실행 파일', () =>
         }
       }
       expect(up, '빌드한 실행 파일이 30초 안에 뜨지 않았습니다').toBe(true);
-      const names = listFiles(STATIC_SOURCE);
+      const names = embeddedFiles(STATIC_SOURCE);
       expect(names.length).toBeGreaterThan(5);
+      // 화면 앱 빌드의 부산물(라이선스 목록)은 넣지 않는다
+      expect((await fetch(`${base}/app/.vite/license.json`)).status).toBe(404);
       for (const name of names) {
         const res = await fetch(`${base}/${name.split('/').map(encodeURIComponent).join('/')}`);
         expect(res.status, name).toBe(200);
         expect(Buffer.from(await res.arrayBuffer()).equals(readFileSync(join(STATIC_SOURCE, name))), name).toBe(true);
       }
-      // 첫 화면은 홈으로
-      expect(new URL((await fetch(`${base}/`)).url).pathname).toBe('/home.html');
+      // 첫 화면은 홈(화면 앱의 첫 문서)으로
+      const first = await fetch(`${base}/`);
+      expect(new URL(first.url).pathname).toBe('/home');
+      expect(await first.text()).toBe(readFileSync(join(STATIC_SOURCE, 'app', 'index.html'), 'utf8'));
     } finally {
       app.kill();
       await app.exited;

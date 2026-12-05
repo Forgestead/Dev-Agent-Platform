@@ -51,7 +51,14 @@ describe('상태 API', () => {
 
 describe('화면', () => {
   test('첫 화면과 예전 주소는 옮겨 보낸다', async () => {
-    for (const [from, to] of [['/', '/home.html'], ['/index.html', '/messenger.html'], ['/admin.html', '/messenger.html']] as const) {
+    const moved = [
+      ['/', '/home'],
+      ['/index.html', '/messenger'],
+      ['/admin.html', '/messenger'],
+      // React 로 옮긴 화면의 옛 문서 주소(알림 링크·즐겨찾기) — `#…` 는 브라우저가 이어 붙인다
+      ['/messenger.html', '/messenger'],
+    ] as const;
+    for (const [from, to] of moved) {
       const res = await call('GET', from);
       expect(res.status, from).toBe(302);
       expect(res.headers.get('Location'), from).toBe(to);
@@ -89,6 +96,32 @@ describe('화면', () => {
     expect(resolveInside(staticDir, '/..\\secret.txt')?.startsWith(staticDir) ?? true).toBe(true);
     expect(resolveInside(staticDir, '/%E0%A4%A')).toBeNull();
     expect(resolveInside(staticDir, '/')).toBeNull();
+  });
+
+  test('화면 주소는 화면 앱의 첫 문서를 낸다(빌드가 없으면 안내 503)', async () => {
+    const missing = await call('GET', '/agent');
+    expect(missing.status).toBe(503);
+    expect(await missing.text()).toContain('bun run build');
+
+    const dir = join(root, 'static-with-app');
+    mkdirSync(join(dir, 'app', 'assets'), { recursive: true });
+    writeFileSync(join(dir, 'app', 'index.html'), '<!doctype html><title>앱</title>', 'utf8');
+    writeFileSync(join(dir, 'app', 'assets', 'main.js'), 'export {};', 'utf8');
+    writeFileSync(join(dir, 'agent.html'), '<!doctype html><title>옛 에이전트</title>', 'utf8');
+    const withApp = createHandler(loadConfig({ DEV_AGENT_STATIC_DIR: dir }, new Map(), root));
+    const get = (path: string) => withApp(new Request(BASE + path));
+    for (const path of ['/home', '/agent', '/research', '/workspace', '/messenger', '/platform']) {
+      const res = await get(path);
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get('Cache-Control'), path).toBe('no-cache');
+      expect(await res.text(), path).toContain('<title>앱</title>');
+    }
+    // 아직 옮기지 않은 화면의 옛 문서는 그대로(화면 앱이 틀로 띄운다), 화면 앱의 파일도 그대로
+    expect(await (await get('/agent.html')).text()).toContain('옛 에이전트');
+    expect((await get('/app/assets/main.js')).status).toBe(200);
+    // 화면 주소 아래 경로·대소문자가 다른 주소는 화면이 아니다
+    expect((await get('/agent/x')).status).toBe(404);
+    expect((await get('/Agent')).status).toBe(404);
   });
 
   test('없는 화면·없는 API·폴더는 404', async () => {

@@ -1,3 +1,4 @@
+import type { SystemStatus } from '../api/common.ts';
 import type { AppConfig } from '../config/config.ts';
 import { osName } from '../platform/os.ts';
 import { supervised } from '../platform/run-mode.ts';
@@ -21,7 +22,7 @@ export const NO_SOURCES: StatusSources = {
   db: () => 'none',
 };
 
-export function systemStatus(config: AppConfig, sources: StatusSources): Record<string, unknown> {
+export function systemStatus(config: AppConfig, sources: StatusSources): SystemStatus {
   return {
     name: 'Dev Agent',
     version: config.version,

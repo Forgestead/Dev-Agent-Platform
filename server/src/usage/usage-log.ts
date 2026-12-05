@@ -1,8 +1,12 @@
 import { asc, gte } from 'drizzle-orm';
 
+import type { LimitInfo } from '../api/usage.ts';
+
 import type { Db } from '../db/database.ts';
 import { claudeUsage } from '../db/schema.ts';
 import { log } from '../log.ts';
+
+export type { LimitInfo } from '../api/usage.ts';
 
 /** 한도에 걸렸는데 리셋 시각을 알 수 없을 때 기다릴 시간. */
 const UNKNOWN_RESET_MS = 30 * 60 * 1000;
@@ -35,14 +39,6 @@ export interface LimitState {
   readonly text: string;
 }
 
-/** 화면에 내려 주는 한도 상태. */
-export interface LimitInfo {
-  readonly active: boolean;
-  readonly until: string | null;
-  readonly untilText: string | null;
-  readonly lastHitAt: string | null;
-  readonly message: string | null;
-}
 
 /** 엔진이 사용량을 알리는 곳. 엔진은 이 모양만 안다. */
 export interface UsageSink {

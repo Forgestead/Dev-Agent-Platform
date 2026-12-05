@@ -1,5 +1,7 @@
 import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm';
 
+import type { IssueEventView } from '../api/common.ts';
+
 import type { Db } from '../db/database.ts';
 import { issueEvent } from '../db/schema.ts';
 import { log } from '../log.ts';
@@ -27,17 +29,8 @@ export const GIT = 'GIT';
 export const REMOTE = 'REMOTE';
 export const ERROR = 'ERROR';
 
-/** 화면에 내려가는 이벤트 모양(API·SSE 가 같다). 목록에서는 `detail` 이 null 이고 `hasDetail` 로 본문이 있는지만 알린다. */
-export interface IssueEventView {
-  readonly id: number;
-  readonly sessionId: number;
-  readonly kind: string;
-  readonly message: string | null;
-  readonly detail: string | null;
-  readonly hasDetail: boolean;
-  /** ISO 문자열(`…Z`) */
-  readonly createdAt: string;
-}
+/** 화면에 내려가는 이벤트 모양(API·SSE 가 같다) — 화면과 함께 쓴다(`api/common.ts`). */
+export type { IssueEventView } from '../api/common.ts';
 
 export type EventListener = (event: IssueEventView) => void;
 

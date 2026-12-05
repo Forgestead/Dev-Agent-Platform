@@ -42,5 +42,8 @@ pg-bin/
 # SQLite DB of the app (home folder = where it was started) and its upgrade/import copies
 dev-agent.db*
 
+# 화면 앱(web/) 빌드 결과 — 서버의 정적 파일 폴더 아래에 놓인다(web 에서 bun run build)
+server/static/app/
+
 # Claude Code 서브 에이전트의 임시 작업트리(`git add -A` 에 딸려 들어가지 않게)
 .claude/worktrees/

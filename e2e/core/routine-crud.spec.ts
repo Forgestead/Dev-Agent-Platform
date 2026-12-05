@@ -1,23 +1,24 @@
 import { test, expect } from '@playwright/test';
 import { shot } from '../support/shot.ts';
 import { collectConsoleErrors } from '../support/console.ts';
+import { openScreen } from '../support/screen.ts';
 
 test('TC-008 리서치에서 루틴을 등록하고 삭제한다(예약 전이라 실행되지 않음)', { tag: ['@core'] }, async ({ page }, testInfo) => {
   const errors = collectConsoleErrors(page);
   const name = `qa-routine-${Date.now().toString(36)}`;
   page.on('dialog', (dialog) => dialog.accept());
-  const item = page.locator('#rlist .ritem', { hasText: name });
+  // The launch script registers one fake target project (ISSUE_PROJECTS); a routine needs one.
+  const ui = await openScreen(page, '/research');
+  const item = ui.locator('#rlist .ritem', { hasText: name });
   try {
-    // The launch script registers one fake target project (ISSUE_PROJECTS); a routine needs one.
-    await page.goto('/research.html');
-    await expect(page.locator('#projChips')).toContainText('qa-sample');
-    await page.locator('#qIn').fill('QA 확인용 질문입니다');
-    await page.locator('#rtBtn').click();
-    await page.locator('#rfName').fill(name);
+    await expect(ui.locator('#projChips')).toContainText('qa-sample');
+    await ui.locator('#qIn').fill('QA 확인용 질문입니다');
+    await ui.locator('#rtBtn').click();
+    await ui.locator('#rfName').fill(name);
     // Late time of day: a time already past would run once at the next tick.
-    await page.locator('#rfTime').fill('23:59');
+    await ui.locator('#rfTime').fill('23:59');
     await shot(page, testInfo, 'form-filled');
-    await page.getByRole('button', { name: '루틴 저장' }).click();
+    await ui.getByRole('button', { name: '루틴 저장' }).click();
     await expect(item).toBeVisible();
     await expect(item).toContainText('23:59');
     await shot(page, testInfo, 'registered');

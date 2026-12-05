@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { shot } from '../support/shot.ts';
 import { collectConsoleErrors } from '../support/console.ts';
+import { openScreen, reloadScreen } from '../support/screen.ts';
 
 // TC-023: real Tomcat path handling must not bypass the Origin check (FR-104).
 const EVIL = 'https://evil.example';
@@ -16,8 +17,8 @@ const PATHS = [
 
 test('TC-023 다른 출처의 상태 변경 요청은 경로 표기와 무관하게 403', { tag: ['@core'] }, async ({ page, request }, testInfo) => {
   const errors = collectConsoleErrors(page);
-  await page.goto('/platform.html');
-  await expect(page.locator('#skillList')).not.toContainText('불러오는 중');
+  let ui = await openScreen(page, '/platform');
+  await expect(ui.locator('#skillList')).not.toContainText('불러오는 중');
   await shot(page, testInfo, 'before');
 
   for (const path of PATHS) {
@@ -41,9 +42,9 @@ test('TC-023 다른 출처의 상태 변경 요청은 경로 표기와 무관하
   expect(llmGet.status()).toBe(404);
 
   // Final screen: the platform tab still works for the same-origin screen.
-  await page.reload();
-  await expect(page.locator('#skillList')).not.toContainText('불러오는 중');
-  await expect(page.getByRole('button', { name: '+ 스킬 추가' })).toBeVisible();
+  ui = await reloadScreen(page, '/platform');
+  await expect(ui.locator('#skillList')).not.toContainText('불러오는 중');
+  await expect(ui.getByRole('button', { name: '+ 스킬 추가' })).toBeVisible();
   await shot(page, testInfo, 'after-reload');
   expect(errors).toEqual([]);
 });

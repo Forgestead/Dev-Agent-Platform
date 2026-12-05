@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 
+import type { AgentOverview } from '../api/agent.ts';
 import type { IssueAgentService } from '../issue/agent-service.ts';
 import type { IssueEventBus } from '../issue/event-bus.ts';
 import { sessionView } from '../issue/session-store.ts';
@@ -46,7 +47,7 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
         nextRef: next === null ? null : sessionRef(next),
         subscribers: events.subscribers(),
         sessions: service.enabled() ? service.recentLight(clamp(limit, 1, 200)).map(sessionView) : [],
-      });
+      } satisfies AgentOverview);
     });
 
     /** 세션 상세 + 이벤트(afterId 뒤). */

@@ -1,5 +1,6 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Frame, type Page } from '@playwright/test';
 import { shot } from '../support/shot.ts';
+import { openScreen } from '../support/screen.ts';
 
 // TC-039: Diff syntax highlighting on the agent screen (06 section 3.3 S-02, T-041).
 // Needs one review-wait session seeded by e2e/seed/issue-sessions.ts (QA_SEED=1 start-app.sh — run apart from @core).
@@ -109,20 +110,23 @@ function watch(page: Page, origin: string): Watch {
   return w;
 }
 
-async function openDiff(page: Page, theme: 'light' | 'dark'): Promise<void> {
+// The agent screen is an old document in a frame of the web app: DOM checks run in that frame (ui),
+// request routing, init scripts and event watching stay on the page.
+async function openDiff(page: Page, theme: 'light' | 'dark'): Promise<Frame> {
   await page.addInitScript((t) => { try { localStorage.setItem('mb-theme', t); } catch { /* ignore */ } }, theme);
   const fixture = buildFixture();
   await page.route(/\/api\/agent\/sessions\/\d+\/diff/, (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ available: true, diff: fixture }) }));
-  await page.goto('/agent.html');
-  await page.locator('.sitem', { hasText: SESSION_TITLE }).first().click();
-  await page.locator('.tabs .tab[data-p="diff"]').click();
-  await expect(page.locator('#diff details.df').first()).toBeVisible();
+  const ui = await openScreen(page, '/agent');
+  await ui.locator('.sitem', { hasText: SESSION_TITLE }).first().click();
+  await ui.locator('.tabs .tab[data-p="diff"]').click();
+  await expect(ui.locator('#diff details.df').first()).toBeVisible();
+  return ui;
 }
 
-const fileBox = (page: Page, name: string) => page.locator('#diff details.df', { hasText: name }).first();
-async function expand(page: Page, name: string) {
-  const box = fileBox(page, name);
+const fileBox = (ui: Frame, name: string) => ui.locator('#diff details.df', { hasText: name }).first();
+async function expand(ui: Frame, name: string) {
+  const box = fileBox(ui, name);
   await box.locator('summary').click();
   await expect(box.locator('.dfb .l').first()).toBeVisible();
   return box;
@@ -132,9 +136,9 @@ const bgOf = (loc: ReturnType<Page['locator']>) => loc.first().evaluate((el) => 
 
 test('TC-039 (1)(2)(3) java: colors, line backgrounds, theme switch on same nodes, comment across lines', TAG, async ({ page }, testInfo) => {
   const w = watch(page, new URL(testInfo.project.use.baseURL ?? 'http://127.0.0.1:8778').origin);
-  await openDiff(page, 'light');
+  const ui = await openDiff(page, 'light');
   await shot(page, testInfo, 'diff-collapsed');
-  const box = await expand(page, 'Demo.java');
+  const box = await expand(ui, 'Demo.java');
   await shot(page, testInfo, 'java-light');
 
   // (1) spans exist, token colors differ, add/del backgrounds and prefix/number cells intact
@@ -172,8 +176,8 @@ test('TC-039 (1)(2)(3) java: colors, line backgrounds, theme switch on same node
 
   // (2) theme switch to dark: same DOM node, different color, no redraw
   await box.locator('.hljs-keyword').first().evaluate((el) => { (window as unknown as { __n: Element }).__n = el; });
-  await page.locator('#themeBtn').click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await ui.locator('#themeBtn').click();
+  await expect(ui.locator('html')).toHaveAttribute('data-theme', 'dark');
   const same = await box.locator('.hljs-keyword').first().evaluate((el) => (window as unknown as { __n: Element }).__n === el && el.isConnected);
   expect(same).toBe(true);
   const kwDark = await colorOf(box.locator('.hljs-keyword'));
@@ -187,15 +191,15 @@ test('TC-039 (1)(2)(3) java: colors, line backgrounds, theme switch on same node
 
 test('TC-039 (4) ts sql yml css md tsx html are highlighted', TAG, async ({ page }, testInfo) => {
   const w = watch(page, new URL(testInfo.project.use.baseURL ?? 'http://127.0.0.1:8778').origin);
-  await openDiff(page, 'light');
+  const ui = await openDiff(page, 'light');
   for (const n of ['app.ts', 'q.sql', 'app.yml', 's.css', 'readme.md', 'View.tsx', 'page.html']) {
-    const box = await expand(page, n);
+    const box = await expand(ui, n);
     expect(await box.locator('.dfb [class*="hljs-"]').count(), `${n} has hljs spans`).toBeGreaterThan(0);
   }
   // JSX tag and script/style code are coloured, not plain
-  const tsx = fileBox(page, 'View.tsx');
+  const tsx = fileBox(ui, 'View.tsx');
   expect(await tsx.locator('.dfb .hljs-tag, .dfb .hljs-name').count()).toBeGreaterThan(0);
-  const html = fileBox(page, 'page.html');
+  const html = fileBox(ui, 'page.html');
   expect(await html.locator('.dfb .language-javascript .hljs-keyword').count()).toBeGreaterThan(0);
   expect(await html.locator('.dfb .language-css [class*="hljs-"]').count()).toBeGreaterThan(0);
   await html.scrollIntoViewIfNeeded();
@@ -206,26 +210,26 @@ test('TC-039 (4) ts sql yml css md tsx html are highlighted', TAG, async ({ page
 
 test('TC-039 (5) no extension and unknown extension stay plain', TAG, async ({ page }, testInfo) => {
   const w = watch(page, new URL(testInfo.project.use.baseURL ?? 'http://127.0.0.1:8778').origin);
-  await openDiff(page, 'light');
+  const ui = await openDiff(page, 'light');
   for (const n of ['Makefile', 'blob.xyz']) {
-    const box = await expand(page, n);
+    const box = await expand(ui, n);
     expect(await box.locator('.dfb [class*="hljs-"]').count(), `${n} plain`).toBe(0);
     expect(await box.locator('.dfb .l.add').count()).toBeGreaterThan(0);
   }
-  await expect(fileBox(page, 'blob.xyz').locator('.dfb')).toContainText('String b');
+  await expect(fileBox(ui, 'blob.xyz').locator('.dfb')).toContainText('String b');
   await shot(page, testInfo, 'plain-files');
   expect(w.errors).toEqual([]);
 });
 
 test('TC-039 (6)(8) 2001-line file is plain with a notice, collapsed files are not drawn', TAG, async ({ page }, testInfo) => {
   const w = watch(page, new URL(testInfo.project.use.baseURL ?? 'http://127.0.0.1:8778').origin);
-  await openDiff(page, 'light');
+  const ui = await openDiff(page, 'light');
   // (8) nothing drawn before opening
-  expect(await fileBox(page, 'Big.java').locator('.dfb').innerHTML()).toBe('');
-  expect(await fileBox(page, 'Demo.java').locator('.dfb').innerHTML()).toBe('');
-  expect(await page.locator('#diff [class*="hljs-"]').count()).toBe(0);
+  expect(await fileBox(ui, 'Big.java').locator('.dfb').innerHTML()).toBe('');
+  expect(await fileBox(ui, 'Demo.java').locator('.dfb').innerHTML()).toBe('');
+  expect(await ui.locator('#diff [class*="hljs-"]').count()).toBe(0);
   // (6)
-  const big = await expand(page, 'Big.java');
+  const big = await expand(ui, 'Big.java');
   expect(await big.locator('.dfb [class*="hljs-"]').count()).toBe(0);
   await expect(big.locator('.dfb')).toContainText('문법 강조 생략');
   expect(await big.locator('.dfb .l.add').count()).toBe(BIG_LINES);
@@ -235,13 +239,13 @@ test('TC-039 (6)(8) 2001-line file is plain with a notice, collapsed files are n
 
 test('TC-039 (7) malicious strings stay literal text and never run', TAG, async ({ page }, testInfo) => {
   const w = watch(page, new URL(testInfo.project.use.baseURL ?? 'http://127.0.0.1:8778').origin);
-  await openDiff(page, 'light');
-  const box = await expand(page, 'evil.js');
+  const ui = await openDiff(page, 'light');
+  const box = await expand(ui, 'evil.js');
   await expect(box.locator('.dfb')).toContainText('<img src=x onerror=alert(1)>');
   await expect(box.locator('.dfb')).toContainText('</span><script>window.__x=1</script>');
   await expect(box.locator('.dfb')).toContainText('"><svg onload=window.__y=1>');
-  expect(await page.locator('#diff img, #diff script, #diff svg').count()).toBe(0);
-  const flags = await page.evaluate(() => {
+  expect(await ui.locator('#diff img, #diff script, #diff svg').count()).toBe(0);
+  const flags = await ui.evaluate(() => {
     const g = window as unknown as { __x?: unknown; __y?: unknown };
     return { x: typeof g.__x, y: typeof g.__y };
   });
@@ -257,11 +261,11 @@ for (const theme of ['light', 'dark'] as const) {
     test(`TC-039 (9) ${theme} ${width}px no page overflow, code scrolls inside block`, TAG, async ({ page }, testInfo) => {
       const w = watch(page, new URL(testInfo.project.use.baseURL ?? 'http://127.0.0.1:8778').origin);
       await page.setViewportSize({ width, height: 900 });
-      await openDiff(page, theme);
-      const box = await expand(page, 'Demo.java');
+      const ui = await openDiff(page, theme);
+      const box = await expand(ui, 'Demo.java');
       await box.scrollIntoViewIfNeeded();
-      const m = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
-      const offenders = await page.evaluate((iw) => Array.from(document.querySelectorAll('body *')).filter((el) => !el.closest('.dfb') && el.getBoundingClientRect().right > iw + 0.5).slice(0, 6).map((el) => el.tagName + '.' + String((el as HTMLElement).className).slice(0, 40) + (el.closest('#diff') ? ' [in #diff]' : ' [outside #diff]')), m.iw);
+      const m = await ui.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
+      const offenders = await ui.evaluate((iw) => Array.from(document.querySelectorAll('body *')).filter((el) => !el.closest('.dfb') && el.getBoundingClientRect().right > iw + 0.5).slice(0, 6).map((el) => el.tagName + '.' + String((el as HTMLElement).className).slice(0, 40) + (el.closest('#diff') ? ' [in #diff]' : ' [outside #diff]')), m.iw);
       console.log('OVERFLOW-CHECK ' + JSON.stringify({ sw: m.sw, iw: m.iw, offenders }));
       expect(offenders.filter((o) => o.includes('[in #diff]'))).toEqual([]);
       expect.soft(m.sw, 'page scrollWidth').toBeLessThanOrEqual(m.iw);
