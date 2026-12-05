@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 
 import { kindOf } from '../src/lib/changes.ts';
-import { detailValue } from '../src/screens/platform/PortsCard.tsx';
-import { upFmt } from '../src/screens/platform/SystemCard.tsx';
+import { detailValue } from '../src/screens/settings/PortsCard.tsx';
+import { SECTIONS, sectionHash, sectionOf } from '../src/screens/settings/sections.ts';
+import { upFmt } from '../src/screens/settings/SystemCard.tsx';
 
-describe('플랫폼 화면의 글 만들기', () => {
+describe('설정 화면의 글 만들기', () => {
   test('연동 부가 정보: 시각은 「전」, 걸린 시간은 ms·s, CLI 는 파일 이름만, 참거짓은 예/아니오', () => {
     expect(detailValue('lastElapsedMs', 420)).toBe('420ms');
     expect(detailValue('lastElapsedMs', 1530)).toBe('1.5s');
@@ -24,5 +25,17 @@ describe('플랫폼 화면의 글 만들기', () => {
     expect(kindOf('projects:1700000000000:abc')).toBe('projects');
     expect(kindOf('')).toBeNull();
     expect(kindOf(null)).toBeNull();
+  });
+});
+
+describe('설정 구획', () => {
+  test('주소의 #s= 로 구획을 고르고, 없거나 모르면 시스템', () => {
+    expect(SECTIONS.map((s) => s.id)).toEqual(['system', 'agent', 'projects', 'skills', 'mcp']);
+    expect(sectionOf('')).toBe('system');
+    expect(sectionOf('#s=mcp')).toBe('mcp');
+    expect(sectionOf('#s=projects&p=a%2Fb')).toBe('projects');
+    expect(sectionOf('#s=nope')).toBe('system');
+    expect(sectionOf('#r=12')).toBe('system');
+    expect(sectionHash('skills')).toBe('#s=skills');
   });
 });

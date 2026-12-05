@@ -334,12 +334,12 @@ export function WorkspaceDialog({
         </label>
       </div>
       <label className="l">
-        스킬 <span style={{ fontWeight: 400 }}>— 이 작업 공간의 세션에 실을 작업 지침(플랫폼 탭에서 등록·수정)</span>
+        스킬 <span style={{ fontWeight: 400 }}>— 이 작업 공간의 세션에 실을 작업 지침(설정 탭에서 등록·수정)</span>
       </label>
       <div className="wskills">
         {skills.length === 0 ? (
           <span className="none">
-            등록된 스킬이 없습니다. <a href="/platform">플랫폼 탭</a>의 스킬 카드에서 등록하면 여기서 고를 수 있습니다.
+            등록된 스킬이 없습니다. <a href="/settings#s=skills">설정 탭</a>의 스킬 구획에서 등록하면 여기서 고를 수 있습니다.
           </span>
         ) : (
           skills.map((s) =>
@@ -358,14 +358,14 @@ export function WorkspaceDialog({
       {mcpServers.length > 0 ? (
         <>
           <label className="l">
-            MCP <span style={{ fontWeight: 400 }}>— 이 작업 공간의 세션에 실을 MCP 서버(플랫폼 탭에서 등록). 고르지 않으면 싣지 않습니다</span>
+            MCP <span style={{ fontWeight: 400 }}>— 이 작업 공간의 세션에 실을 MCP 서버(설정 탭에서 등록). 고르지 않으면 싣지 않습니다</span>
           </label>
           <div className="wskills">
             {mcpServers.map((m) => (
               <span
                 key={m.name}
                 className={`sk${mcp.has(m.name) ? ' on' : ''}`}
-                title={`${m.description ?? ''}${m.enabled ? '' : '\n플랫폼 탭에서 꺼 둔 서버 — 켜야 실립니다'}`}
+                title={`${m.description ?? ''}${m.enabled ? '' : '\n설정 탭에서 꺼 둔 서버 — 켜야 실립니다'}`}
                 onClick={() => setMcp(toggled(mcp, m.name))}
               >
                 {m.name}

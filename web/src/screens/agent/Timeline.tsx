@@ -140,7 +140,7 @@ export const Subagents = memo(function Subagents({ events, alive }: { readonly e
       ))}
       <div className="note">
         서브 에이전트 {list.length}개{msgs ? ` · 팀 메시지 ${msgs}회` : ''}. 각 서브 에이전트는 자기 맥락으로 돌아 토큰을 병렬로 쓰며, 그 안의 도구 호출은 이 로그에 나오지 않습니다(부모가 받은
-        결과만 기록). 플랫폼 탭 「에이전트 설정」의 「서브 에이전트 허용」을 끄면 다음 실행부터 Agent/Task 도구가 금지됩니다.
+        결과만 기록). 설정 탭 「에이전트」의 「서브 에이전트 허용」을 끄면 다음 실행부터 Agent/Task 도구가 금지됩니다.
       </div>
     </div>
   );

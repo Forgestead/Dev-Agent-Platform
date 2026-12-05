@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { argLines, countsOf, isRemote, parseBundle, stdioOf, strip, visible } from '../src/screens/platform/bundle.ts';
+import { argLines, countsOf, isRemote, parseBundle, stdioOf, strip, visible } from '../src/screens/settings/bundle.ts';
 
 describe('구성 묶음 확인 창의 판별(서버와 같은 기준)', () => {
   test('원격은 type 이 정확히 http·sse 일 때만 — 공백·대소문자는 정리, 그 밖(누락·배열·stdio)은 실행 명령', () => {

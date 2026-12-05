@@ -189,5 +189,5 @@ export const TAB_ICONS: Readonly<Record<string, () => ReactNode>> = {
   research: () => <Search />,
   workspace: () => <Terminal size={14} />,
   messenger: () => <Rooms />,
-  platform: () => <Branch />,
+  settings: () => <Branch />,
 };

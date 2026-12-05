@@ -43,7 +43,8 @@ export interface NoticeView {
 
 export const NOTICE_MAX = 100;
 const MESSAGE_MAX = 500;
-const PAGE_NAMES: Readonly<Record<string, string>> = Object.fromEntries(SCREENS.map((s) => [s.id, s.label]));
+// platform: 3.3.0 전에 남긴 토스트 기록(화면 id 가 settings 로 바뀌었다)
+const PAGE_NAMES: Readonly<Record<string, string>> = { platform: '설정', ...Object.fromEntries(SCREENS.map((s) => [s.id, s.label])) };
 const KIND_NAMES: Readonly<Record<string, string>> = {
   issue: '이슈 에이전트',
   research: '리서치',

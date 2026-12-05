@@ -15,7 +15,7 @@ import { findRepo, initialRepo, issueAction, type RepoEntry, repoEntries, repoEn
  * 있으면 요청이 없다(닫으면 읽던 조회를 끊는다). 시작·다시 시작은 `POST /api/issues-start` — 대상이 아니면 서버가 검사 뒤 대상에
  * 추가하고, 그러면 다른 화면에 알린다(`changed('projects')`).
  */
-const NO_REPOS = '고를 저장소가 없습니다 — 플랫폼 탭 「연동」에서 GitHub 토큰을 확인하세요';
+const NO_REPOS = '고를 저장소가 없습니다 — 설정 탭 「시스템」의 연동 카드에서 GitHub 토큰을 확인하세요';
 /** 시작 뒤 이슈·목록을 다시 읽기까지(서버가 세션을 만들 틈) */
 const AFTER_START_MS = 700;
 
@@ -240,7 +240,7 @@ export function IssueListDialog({
       setMsg({ text: line, err: !ok });
     }
     if (added) {
-      // 다른 화면(플랫폼 칩·리서치 목록)과 이 화면의 거르기가 다시 읽도록. 창의 ★ 는 여기서 바로 고친다
+      // 다른 화면(설정의 대상 프로젝트 칩·리서치 목록)과 이 화면의 거르기가 다시 읽도록. 창의 ★ 는 여기서 바로 고친다
       changed('projects');
       try {
         const pj = await api.projects.list();
