@@ -386,6 +386,33 @@ test('TC-044 작업 공간: 파일 보기를 별도 창으로 떼고 창 사이�
   expect(errors).toEqual([]);
 });
 
+test('TC-044 작업 공간: 한 번 실패한 대화·파일 읽기는 다음 주기에 다시 읽는다', { tag: ['@core'] }, async ({ page }) => {
+  const errors = collectErrors(page);
+  let threadFails = 1;
+  let fileFails = 1;
+  await page.route('**/api/workspaces/threads/9001**', (route) => {
+    if (threadFails-- > 0) return route.fulfill({ status: 503, body: 'busy' });
+    return route.fulfill({ json: conversation(false) });
+  });
+  await page.route(`**/api/workspaces/${wsId}/file?path=README.md**`, (route) => {
+    if (fileFails-- > 0) return route.fulfill({ status: 503, body: 'busy' });
+    return route.fallback();
+  });
+  await page.setViewportSize({ width: 1600, height: 900 });
+  const ui = await openScreen(page, `/workspace#w=${wsId}&t=9001`);
+  const root = ui.locator('.scr-workspace');
+  // The finished conversation is not polled, yet the failed first read is retried (2 s tick)
+  await expect(root.locator('.wq .bub')).toHaveText(['요청 9001', '요청 9002', '요청 9003'], { timeout: 6000 });
+  // The opened file's failed read is retried (3 s tick) instead of staying on 「불러오는 중…」
+  await root.locator('.ftree [data-file="README.md"]').click();
+  await expect(root.locator('.fbar .fp')).toHaveText('README.md');
+  await expect(root.locator('.fview')).toContainText('hello', { timeout: 7000 });
+  expect(threadFails).toBeLessThan(0);
+  expect(fileFails).toBeLessThan(0);
+  // the two 503s are the point of this test
+  expect(errors.filter((e) => !/status of 503/.test(e))).toEqual([]);
+});
+
 test('TC-044 작업 공간: 등록 창에서 폴더를 바꾸면 파일 패널이 새 폴더를 처음부터 읽는다', { tag: ['@core'] }, async ({ page, request }) => {
   const errors = collectErrors(page);
   const dirA = mkdtempSync(join(tmpdir(), 'qa-ws-a-'));

@@ -396,8 +396,11 @@ export function Workspace({ hash }: ScreenProps) {
     }
   }, 15_000);
   useEvery(() => {
-    if (isLiveTurn(convRef.current.turns.at(-1))) {
+    const c = convRef.current;
+    if (isLiveTurn(c.turns.at(-1))) {
       void loadThread(true);
+    } else if (c.thread !== null && !c.loaded && fullPending.current === null) {
+      void loadThread(false); // 처음 읽기가 실패했다(연결 오류) — 「불러오는 중…」에 머물지 않게 다시
     }
   }, 2000);
 

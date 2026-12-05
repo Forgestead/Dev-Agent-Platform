@@ -370,6 +370,8 @@ export function useFilePanel(ws: number | null, open: boolean, live: boolean, ro
       const s = stRef.current;
       if (s.file !== null && s.data !== null) {
         void loadFile(false);
+      } else if (s.file !== null && s.data === null && s.err === null && !fileBusy.current) {
+        void loadFile(true); // 연 파일 읽기가 실패했다(연결 오류) — 「불러오는 중…」에 머물지 않게 다시
       }
       if (liveRef.current && tick.current % 2 === 0) {
         reloadDirs();
