@@ -1,12 +1,12 @@
-import type { BundleImportResult } from '../api/settings.ts';
+import type { BundleImportResult, ProjectBranchSettings } from '../api/settings.ts';
 import type { RoutineService } from '../routine/routine-service.ts';
 import { AGENT_EFFORTS, AGENT_MODELS, type AgentSettings } from '../setting/agent-settings.ts';
 import { stageList } from '../skill/skill.ts';
 import type { SkillService } from '../skill/skill-service.ts';
 
 /**
- * 구성 묶음(번들) 내보내기·가져오기: 스킬 · 사용자 정의 MCP 서버 · 루틴 · 에이전트 설정(모델·서브/팀 에이전트) · 대상 프로젝트를
- * JSON 한 파일로(Java `BundleController` 와 같은 모양·글). 다른 PC 에 같은 구성을 옮기거나 팀에 공유할 때 쓴다.
+ * 구성 묶음(번들) 내보내기·가져오기: 스킬 · 사용자 정의 MCP 서버 · 루틴 · 에이전트 설정(모델·서브/팀 에이전트) · 대상 프로젝트 ·
+ * 프로젝트별 개발·배포 브랜치를 JSON 한 파일로(Java `BundleController` 와 같은 모양·글). 다른 PC 에 같은 구성을 옮기거나 팀에 공유할 때 쓴다.
  *
  * **비밀값은 들어가지 않는다** — MCP 서버의 인증 헤더는 저장 단계에서 이미 `${ENV}` 자리표시자만 허용되고(가져올 때도 같은 검증을
  * 탄다), 계정·토큰(`.env`)은 묶음 대상이 아니다. 가져오기는 같은 이름을 덮어쓰고 없는 것은 그대로 둔다(삭제 없음).
@@ -32,10 +32,17 @@ export interface BundleMcp {
   save(server: BundleMcpServer): void;
 }
 
-/** 대상 프로젝트: 지금 목록과 합치기(이 PC 에만 있는 것을 지우지 않는다). 합친 결과 한 줄을 돌려준다. */
+/**
+ * 대상 프로젝트: 지금 목록과 합치기(이 PC 에만 있는 것을 지우지 않는다) + 프로젝트마다 개발·배포 브랜치(검사 명령은 싣지 않는다 —
+ * 가져오기가 곧 셸 명령 실행이 된다). 합친 결과 한 줄을 돌려준다.
+ */
 export interface BundleProjects {
   projects(): readonly string[];
   mergeProjects(incoming: readonly string[]): Promise<string>;
+  /** 프로젝트마다 개발·배포 브랜치(검사 명령은 싣지 않는다). */
+  branchSettings(): Readonly<Record<string, ProjectBranchSettings>>;
+  /** 받은 프로젝트 설정을 합친다. 받을 것이 없으면 null. */
+  mergeBranchSettings(incoming: unknown): Promise<string | null>;
 }
 
 export interface BundleDeps {
@@ -103,6 +110,7 @@ export function exportBundle(d: BundleDeps): Record<string, unknown> {
       subagents: d.agent.subagents(),
       teams: d.agent.teams(),
       projects: [...d.projects.projects()],
+      projectSettings: d.projects.branchSettings(),
     },
   };
 }
@@ -227,7 +235,7 @@ export async function importBundle(d: BundleDeps, b: unknown): Promise<ImportRes
   };
 }
 
-/** 설정을 적용하고, 대상 프로젝트를 합쳤으면 그 결과 한 줄(없으면 null). 모델·노력 값이 하나라도 틀리면 아무것도 바꾸지 않는다. */
+/** 설정을 적용하고, 대상 프로젝트·프로젝트 설정을 합쳤으면 그 결과 한 줄(없으면 null). 모델·노력 값이 하나라도 틀리면 아무것도 바꾸지 않는다. */
 async function applySettings(d: BundleDeps, st: Json): Promise<string | null> {
   const cur = d.agent.models();
   const pick = (key: string, current: string, allowed: readonly string[], what: string) => {
@@ -256,8 +264,16 @@ async function applySettings(d: BundleDeps, st: Json): Promise<string | null> {
     d.agent.setTeams(bool(st.teams, false));
   }
   // 대상 프로젝트는 합친다(이 PC 에만 있는 프로젝트를 지우지 않는다). 새 대상은 일괄 저장과 같은 규칙으로 확인한다
+  const notes: string[] = [];
   if (Array.isArray(st.projects)) {
-    return d.projects.mergeProjects(st.projects.map((p) => (typeof p === 'string' ? p.trim() : '')));
+    notes.push(await d.projects.mergeProjects(st.projects.map((p) => (typeof p === 'string' ? p.trim() : ''))));
   }
-  return null;
+  // 프로젝트 설정은 대상 프로젝트를 합친 뒤에 — 새로 들어온 대상의 브랜치도 받게. 개발·배포 브랜치만(검사 명령은 무시)
+  if (isObject(st.projectSettings) && Object.keys(st.projectSettings).length > 0) {
+    const note = await d.projects.mergeBranchSettings(st.projectSettings);
+    if (note !== null) {
+      notes.push(note);
+    }
+  }
+  return notes.length === 0 ? null : notes.join(' · ');
 }

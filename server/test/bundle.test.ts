@@ -52,6 +52,8 @@ function setup(projects: string[] = []) {
   const agent = agentSettings(settings, config.agent);
   const mcp = new FakeMcp();
   const merged: string[][] = [];
+  const branches: Record<string, { devBranch?: string; deployBranch?: string }> = {};
+  const mergedBranches: unknown[] = [];
   const deps: BundleDeps = {
     skills,
     mcp,
@@ -63,10 +65,15 @@ function setup(projects: string[] = []) {
         merged.push([...incoming]);
         return `대상 프로젝트 추가 ${incoming.length}`;
       },
+      branchSettings: () => branches,
+      mergeBranchSettings: async (incoming) => {
+        mergedBranches.push(incoming);
+        return `프로젝트 설정 ${Object.keys(incoming as object).length} · 거부 0`;
+      },
     },
     now: () => new Date(2026, 11, 4, 9, 30),
   };
-  return { deps, skills, routines, agent, mcp, merged };
+  return { deps, skills, routines, agent, mcp, merged, branches, mergedBranches };
 }
 
 describe('구성 묶음', () => {
@@ -146,10 +153,34 @@ describe('구성 묶음', () => {
   /** Java TC-026 R1: 대상 프로젝트는 합치기(IssueProjects.mergeProjects)를 거친다 — 목록을 직접 덮어쓰지 않는다. */
   test('대상 프로젝트는 합치기를 거치고 그 결과를 알린다', async () => {
     const h = setup(['me/old']);
-    h.deps = { ...h.deps, projects: { projects: () => ['me/old'], mergeProjects: async (p) => (h.merged.push([...p]), '대상 프로젝트 추가 1 · 거부 1 — 조직 저장소는 대상으로 할 수 없습니다.') } };
+    h.deps = { ...h.deps, projects: { ...h.deps.projects, projects: () => ['me/old'], mergeProjects: async (p) => (h.merged.push([...p]), '대상 프로젝트 추가 1 · 거부 1 — 조직 저장소는 대상으로 할 수 없습니다.') } };
     const r = await importBundle(h.deps, { format: FORMAT, settings: { projects: [' me/a ', 'org/o', 3] } });
     expect(h.merged).toEqual([['me/a', 'org/o', '']]);
     expect(r.result).toContain('대상 프로젝트 추가 1 · 거부 1');
+  });
+
+  test('프로젝트 설정은 개발·배포 브랜치만 싣고, 가져올 때 대상 프로젝트를 합친 뒤에 합친다', async () => {
+    const a = setup(['me/a']);
+    a.branches['me/a'] = { devBranch: 'develop', deployBranch: 'main' };
+    const bundle = exportBundle(a.deps) as { settings: Record<string, unknown> };
+    expect(bundle.settings.projectSettings).toEqual({ 'me/a': { devBranch: 'develop', deployBranch: 'main' } });
+    const json = JSON.parse(JSON.stringify(bundle));
+    database.close();
+    rmSync(tmp, { recursive: true, force: true });
+
+    const b = setup();
+    const r = await importBundle(b.deps, json);
+
+    expect(b.merged).toEqual([['me/a']]);
+    expect(b.mergedBranches).toEqual([{ 'me/a': { devBranch: 'develop', deployBranch: 'main' } }]);
+    expect(r.result).toEndWith(' · 대상 프로젝트 추가 1 · 프로젝트 설정 1 · 거부 0');
+  });
+
+  test('빈 프로젝트 설정은 합치지 않는다(결과 글이 바뀌지 않는다)', async () => {
+    const h = setup();
+    const r = await importBundle(h.deps, { format: FORMAT, version: 1, settings: { projects: [], projectSettings: {} } });
+    expect(h.mergedBranches).toEqual([]);
+    expect(r.result).not.toContain('프로젝트 설정');
   });
 
   test('파일 이름은 이 PC 의 날짜', () => {
