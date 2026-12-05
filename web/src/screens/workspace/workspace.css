@@ -1,0 +1,269 @@
+/* 작업 공간 화면(옛 workspace.html 의 <style> — 다른 화면과 겹치지 않게 .scr-workspace 아래로. 화면 뿌리가 .body 라 그 규칙만 .body.scr-workspace.
+   옛 body.sideoff/sidepop/pop · #main.files/fmax/narrow 는 화면 뿌리(.scr-workspace.sideoff …)·본문(.wmain.files …)의 클래스로 옮겼다) */
+
+/* ---------- layout: 왼쪽 작업 공간·대화 목록, 오른쪽 대화(화면 높이에 맞춰 안에서만 스크롤) ---------- */
+.body.scr-workspace { display: grid; grid-template-columns: var(--side-w, 320px) minmax(0, 1fr); gap: 18px; padding: 18px 22px 48px; flex: 1; }
+.scr-workspace .wside { padding: 14px; position: sticky; top: 78px; height: calc(100vh - 96px); display: flex; flex-direction: column; gap: 12px; }
+.scr-workspace .wmain { position: sticky; top: 78px; height: calc(100vh - 96px); display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-width: 0; overflow: hidden; }
+/* 대화 | 파일: 경계(.wsplit)를 끌어 비율(--chat-w)을 바꾼다. 본문이 좁거나(.narrow — 본문 폭을 보고 붙임) 「파일만 크게」(.fmax)면 파일만.
+   격자 폭과 손잡이 위치가 같은 clamp() 식을 쓴다 — 한쪽을 바꾸면 같이 바꿀 것 */
+.scr-workspace .wmain.files { grid-template-columns: clamp(320px, var(--chat-w, 42%), calc(100% - 380px)) minmax(0, 1fr); }
+.scr-workspace .wcol { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.scr-workspace .wfiles { display: none; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); }
+.scr-workspace .wmain.files .wfiles { display: flex; }
+.scr-workspace .wmain.files.narrow, .scr-workspace .wmain.files.fmax { grid-template-columns: minmax(0, 1fr); }
+.scr-workspace .wmain.files.narrow .wcol, .scr-workspace .wmain.files.fmax .wcol { display: none; }
+.scr-workspace .wmain.files.narrow .wfiles, .scr-workspace .wmain.files.fmax .wfiles { border-left: 0; }
+.scr-workspace .wsplit { display: none; position: absolute; top: 0; bottom: 0; left: clamp(320px, var(--chat-w, 42%), calc(100% - 380px)); width: 11px; margin-left: -5px; cursor: col-resize; z-index: 7; touch-action: none; }
+.scr-workspace .wmain.files:not(.narrow):not(.fmax) .wsplit { display: block; }
+.scr-workspace .wsplit::after { content: ""; position: absolute; top: 0; bottom: 0; left: 5px; width: 2px; background: var(--accent); opacity: 0; transition: opacity .15s; }
+.scr-workspace .wsplit:hover::after, .scr-workspace .wsplit.drag::after { opacity: .6; }
+@media (max-width: 980px) {
+  .body.scr-workspace { grid-template-columns: minmax(0, 1fr); }
+  .scr-workspace .wside { position: static; height: auto; max-height: 46vh; }
+  .scr-workspace .wmain { position: static; height: 78vh; }
+}
+
+/* 작업 목록 접기(.sideoff): 목록을 숨겨 본문을 넓히고, 머리줄의 이름을 누르면 목록이 위에 겹쳐 뜬다(.sidepop) */
+.body.scr-workspace.sideoff { grid-template-columns: minmax(0, 1fr); }
+.scr-workspace.sideoff .wside, .scr-workspace.sideoff .splitter { display: none; }
+.scr-workspace.sideoff.sidepop .wside { display: flex; position: fixed; left: 22px; top: 74px; width: min(360px, calc(100vw - 44px)); height: auto; max-height: calc(100vh - 110px); z-index: 40; box-shadow: 0 22px 50px -14px rgba(0,0,0,.6); border-color: var(--line2); animation: up .12s ease-out; }
+.scr-workspace.sideoff .whead .wt { cursor: pointer; border-radius: 9px; padding: 3px 9px; margin: -3px -9px; }
+.scr-workspace.sideoff .whead .wt:hover, .scr-workspace.sidepop .whead .wt { background: var(--surface2); }
+.scr-workspace.sideoff .whead .wpath { font-family: var(--font); font-size: 12px; }
+.scr-workspace.sideoff .whead .wname::after { content: " ▾"; color: var(--muted); font-size: 11px; font-weight: 400; }
+.scr-workspace .icon-btn.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+
+/* 파일만 별도 창으로 뗀 것(.pop — Pop.tsx): 상단바·목록·대화 없이 파일 패널만 창 가득 */
+.scr-workspace.pop { height: 100vh; display: flex; }
+.scr-workspace.pop .wmain.files { position: static; flex: 1; height: 100vh; border-radius: 0; border: 0; grid-template-columns: minmax(0, 1fr); }
+.scr-workspace.pop .wfiles { display: flex; border-left: 0; }
+
+/* ---------- sidebar ---------- */
+.scr-workspace .wside .btn.add { justify-content: center; }
+.scr-workspace .wlist { overflow: auto; flex: 1; display: flex; flex-direction: column; gap: 4px; padding-right: 2px; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.scr-workspace .wsp { border-radius: 12px; border: 1px solid transparent; }
+.scr-workspace .wsp.sel { background: var(--surface2); border-color: var(--line2); }
+.scr-workspace .wsp .wh { display: flex; align-items: center; gap: 8px; padding: 9px 8px 9px 12px; cursor: pointer; border-radius: 12px; }
+.scr-workspace .wsp:not(.sel) .wh:hover { background: var(--surface2); }
+.scr-workspace .wsp .wn { flex: 1; min-width: 0; }
+.scr-workspace .wsp .wn b { display: block; font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scr-workspace .wsp .wn span { display: block; font-family: var(--mono); font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.scr-workspace .wsp .wdot { width: 8px; height: 8px; border-radius: 50%; background: var(--run); animation: blink 1.2s infinite; flex: none; }
+.scr-workspace .wsp .wdot.ask { background: var(--warn); }
+.scr-workspace .wsp .wgear { width: 26px; height: 26px; border-radius: 8px; border: 0; background: transparent; color: var(--muted); display: grid; place-items: center; cursor: pointer; flex: none; opacity: 0; }
+.scr-workspace .wsp .wh:hover .wgear, .scr-workspace .wsp.sel .wgear, .scr-workspace .wsp .wgear:focus-visible { opacity: 1; }
+.scr-workspace .wsp .wgear:hover { background: var(--raised); color: var(--text); }
+.scr-workspace .wsp.gone .wn b { color: var(--err); }
+.scr-workspace .wths { padding: 0 6px 8px 12px; display: flex; flex-direction: column; gap: 2px; }
+.scr-workspace .wth { display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 8px; cursor: pointer; font-size: 12.5px; color: var(--text2); }
+.scr-workspace .wth:hover { background: var(--raised); color: var(--text); }
+.scr-workspace .wth.sel { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent) inset; }
+.scr-workspace .wth .tt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scr-workspace .wth .tw { color: var(--muted); font-size: 11px; font-weight: 400; flex: none; }
+.scr-workspace .wth .ts { width: 6px; height: 6px; border-radius: 50%; background: var(--line2); flex: none; }
+.scr-workspace .wth .ts.run { background: var(--run); animation: blink 1.2s infinite; }
+.scr-workspace .wth .ts.err { background: var(--err); }
+.scr-workspace .wth .ts.ok { background: var(--ok); }
+.scr-workspace .wth.new { color: var(--muted); }
+.scr-workspace .wnone { color: var(--muted); font-size: 12.5px; line-height: 1.7; padding: 16px 8px; text-align: center; }
+
+/* ---------- main: head / chat / input ---------- */
+.scr-workspace .whead { flex: none; display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); min-width: 0; }
+.scr-workspace .whead .wt { min-width: 0; flex: 1; }
+.scr-workspace .whead .wt b { font-size: 15px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scr-workspace .whead .wt span { font-family: var(--mono); font-size: 11.5px; color: var(--muted); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scr-workspace .whead select.in { width: auto; height: 32px; font-size: 12.5px; flex: none; }
+.scr-workspace .wchat { flex: 1; min-height: 0; overflow: auto; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; overscroll-behavior: contain; }
+.scr-workspace .wturn { display: contents; }
+.scr-workspace .wq { display: flex; justify-content: flex-end; flex: none; }
+.scr-workspace .wq .bub { max-width: 78%; background: var(--accent); color: var(--accent-ink); padding: 9px 13px; border-radius: 14px 14px 4px 14px; white-space: pre-wrap; word-break: break-word; font-size: 14px; line-height: 1.55; }
+.scr-workspace .wa { flex: none; min-width: 0; max-width: 1100px; background: var(--surface2); border: 1px solid var(--line); border-radius: 14px 14px 14px 4px; padding: 12px 16px; }
+.scr-workspace .wa.bad { border-color: color-mix(in srgb, var(--err) 35%, transparent); }
+.scr-workspace .wa .md { font-size: 14px; line-height: 1.7; max-width: none; word-break: break-word; }
+.scr-workspace .wa .md > :first-child { margin-top: 0; }
+.scr-workspace .wa .md > :last-child { margin-bottom: 0; }
+.scr-workspace .wa .md table { border-collapse: collapse; font-size: 13px; margin: 6px 0 10px; display: block; overflow-x: auto; max-width: 100%; }
+.scr-workspace .wa .md th, .scr-workspace .wa .md td { border: 1px solid var(--line2); padding: 4px 9px; text-align: left; vertical-align: top; }
+.scr-workspace .wa .md th { background: var(--raised); font-weight: 600; }
+.scr-workspace .wa .werr { color: var(--err); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+.scr-workspace .wa .wmeta { font-size: 11.5px; color: var(--muted); margin-top: 8px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.scr-workspace .wa .wmeta .btn.ghost, .scr-workspace .wchg .btn.ghost { height: 24px; padding: 0 8px; font-size: 11.5px; background: transparent; border-color: transparent; color: var(--muted); box-shadow: none; }
+.scr-workspace .wa .wmeta .btn.ghost:hover, .scr-workspace .wchg .btn.ghost:hover { color: var(--text); border-color: var(--line2); background: var(--surface); }
+.scr-workspace .wa.live { border-color: color-mix(in srgb, var(--run) 35%, transparent); background: var(--runbg); }
+.scr-workspace .wa .wlh { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.scr-workspace .wa .wlh .mm { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.scr-workspace .wa .wlh .sp { flex: 1; }
+.scr-workspace .wspin { width: 13px; height: 13px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--run) 30%, transparent); border-top-color: var(--run); animation: ws-spin .8s linear infinite; flex: none; }
+@keyframes ws-spin { to { transform: rotate(360deg); } }
+.scr-workspace .wlog { margin-top: 10px; font-family: var(--mono); font-size: 12px; line-height: 1.75; color: var(--text2); }
+.scr-workspace .wlog div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scr-workspace .wlog div.t { color: var(--text); font-family: var(--font); font-size: 13px; white-space: normal; }
+.scr-workspace .wlog div.e { color: var(--err); }
+.scr-workspace .wempty { margin: auto; max-width: 560px; text-align: center; color: var(--text2); font-size: 13.5px; line-height: 1.75; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.scr-workspace .wempty > b { font-size: 16px; color: var(--text); }
+.scr-workspace .wempty .wic { width: 48px; height: 48px; border-radius: 14px; display: grid; place-items: center; color: #fff; background: linear-gradient(135deg, var(--accent), var(--accent2)); }
+.scr-workspace .whints { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 4px; }
+.scr-workspace .whints .chip { cursor: pointer; font-weight: 500; }
+.scr-workspace .whints .chip:hover { border-color: var(--accent); color: var(--text); }
+.scr-workspace .winput { flex: none; display: flex; gap: 8px; align-items: flex-end; padding: 10px 16px 14px; border-top: 1px solid var(--line); }
+.scr-workspace .winput textarea.in { min-height: 56px; max-height: 240px; resize: none; font-size: 14px; line-height: 1.5; }
+.scr-workspace .winput .btn { height: 56px; width: 54px; justify-content: center; padding: 0; flex: none; }
+.scr-workspace .wwarn { flex: none; margin: 10px 16px 0; }
+
+/* ---------- 답변 아래: 이 차례에 바뀐 파일 ---------- */
+.scr-workspace .wchg { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--line2); font-size: 12px; color: var(--muted); }
+.scr-workspace .wchg .cf { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface); color: var(--text2); font-family: var(--mono); font-size: 11.5px; cursor: pointer; max-width: 320px; }
+.scr-workspace .wchg .cf span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scr-workspace .wchg .cf:hover { border-color: var(--accent); color: var(--text); }
+.scr-workspace .wchg .cf b { font-weight: 700; }
+.scr-workspace .wchg .cf.A b { color: var(--ok); }
+.scr-workspace .wchg .cf.M b { color: var(--warn); }
+.scr-workspace .wchg .cf.D b { color: var(--err); }
+.scr-workspace .wchg .cf.D { cursor: default; text-decoration: line-through; opacity: .7; }
+.scr-workspace .wchg .cf.D:hover { border-color: var(--line); color: var(--text2); }
+.scr-workspace .wchg .rv { margin-left: auto; }
+
+/* ---------- 파일 패널: 폴더 트리 | 파일 보기(원문·미리보기·변경분) ---------- */
+.scr-workspace .fbar { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px; height: 57px; border-bottom: 1px solid var(--line); min-width: 0; }
+.scr-workspace .fbar .fp { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12px; color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.scr-workspace .fbar .fp b { color: var(--text); font-weight: 600; }
+.scr-workspace .fbar .seg { flex-wrap: nowrap; flex: none; }
+.scr-workspace .fbar .seg .tab { height: 28px; padding: 0 10px; font-size: 12.5px; }
+.scr-workspace .fbar .icon-btn { width: 30px; height: 30px; flex: none; }
+/* 폴더 트리: 평소에는 접혀 있고, 열면 파일 위에 겹쳐 떴다가(.treeopen) 파일을 고르면 닫힌다. 핀으로 옆에 고정(.pin)할 수 있다 */
+.scr-workspace .fbody { flex: 1; min-height: 0; position: relative; display: grid; grid-template-columns: minmax(0, 1fr); }
+.scr-workspace .ftw { display: none; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface); border-right: 1px solid var(--line); }
+.scr-workspace .wfiles.treeopen .ftw { display: flex; position: absolute; left: 0; top: 0; bottom: 0; width: min(320px, 88%); z-index: 6; box-shadow: 18px 0 34px -20px rgba(0,0,0,.65); }
+.scr-workspace .wfiles.pin .fbody { grid-template-columns: 240px minmax(0, 1fr); }
+.scr-workspace .wfiles.pin .ftw { display: flex; position: static; width: auto; box-shadow: none; }
+.scr-workspace .fth { flex: none; display: flex; gap: 6px; padding: 8px; border-bottom: 1px solid var(--line); }
+.scr-workspace .fth .icon-btn { width: 30px; height: 30px; flex: none; }
+.scr-workspace .fth .fq { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 9px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface2); color: var(--muted); font-size: 12.5px; cursor: pointer; }
+.scr-workspace .fth .fq:hover { border-color: var(--line2); color: var(--text); }
+.scr-workspace .fth .fq span { flex: 1; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scr-workspace .fth .fq kbd, .scr-workspace .qft kbd { font-size: 10.5px; border: 1px solid var(--line2); border-radius: 4px; padding: 0 4px; color: var(--muted); }
+.scr-workspace .ftree { flex: 1; min-height: 0; overflow: auto; padding: 8px 6px; font-size: 12.5px; overscroll-behavior: contain; }
+.scr-workspace .fr { display: flex; align-items: center; gap: 5px; height: 25px; padding-right: 6px; border-radius: 6px; cursor: pointer; white-space: nowrap; color: var(--text2); }
+.scr-workspace .fr:hover { background: var(--surface2); color: var(--text); }
+.scr-workspace .fr.sel { background: var(--surface2); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent) inset; }
+.scr-workspace .fr .cv { width: 12px; flex: none; color: var(--muted); font-size: 10px; text-align: center; }
+.scr-workspace .fr .nm { overflow: hidden; text-overflow: ellipsis; }
+.scr-workspace .fr.d .nm { color: var(--text); font-weight: 600; }
+.scr-workspace .fr .chd { width: 6px; height: 6px; border-radius: 50%; background: var(--warn); flex: none; margin-left: auto; }
+.scr-workspace .fr .chd.A { background: var(--ok); }
+.scr-workspace .ftree .fnote { color: var(--muted); font-size: 12px; padding: 6px 8px; }
+.scr-workspace .fview { overflow: auto; min-width: 0; overscroll-behavior: contain; }
+.scr-workspace .fempty { height: 100%; display: grid; place-items: center; text-align: center; color: var(--muted); font-size: 13px; line-height: 1.7; padding: 20px; }
+.scr-workspace .fsrc { display: flex; font-family: var(--mono); font-size: 12.5px; line-height: 1.6; min-width: max-content; }
+.scr-workspace .fsrc pre { margin: 0; padding: 12px 0; font: inherit; background: none; border: 0; }
+.scr-workspace .fsrc .ln { flex: none; text-align: right; padding-left: 12px; padding-right: 10px; color: var(--muted); opacity: .6; user-select: none; border-right: 1px solid var(--line); position: sticky; left: 0; background: var(--surface); }
+.scr-workspace .fsrc .cd { padding-left: 12px; padding-right: 16px; white-space: pre; color: var(--text); }
+.scr-workspace .fimg { padding: 16px; text-align: center; }
+.scr-workspace .fimg img { max-width: 100%; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+.scr-workspace .fdiff { font-family: var(--mono); font-size: 12.5px; line-height: 1.6; min-width: max-content; padding: 8px 0; }
+.scr-workspace .fdiff div { white-space: pre; padding: 0 14px; }
+.scr-workspace .fdiff .a { background: color-mix(in srgb, var(--ok) 13%, transparent); color: var(--ok); }
+.scr-workspace .fdiff .d { background: color-mix(in srgb, var(--err) 13%, transparent); color: var(--err); }
+.scr-workspace .fdiff .h { background: color-mix(in srgb, var(--info) 10%, transparent); color: var(--info); margin-top: 6px; }
+.scr-workspace .fdiff .m { color: var(--muted); }
+/* 문서 미리보기(마크다운 — md-doc.ts) */
+.scr-workspace .doc { max-width: 860px; margin: 0 auto; padding: 22px 28px 60px; font-size: 14.5px; line-height: 1.8; word-break: break-word; }
+.scr-workspace .doc h1 { font-size: 24px; margin: 6px 0 14px; letter-spacing: -.02em; line-height: 1.3; }
+.scr-workspace .doc h2 { font-size: 19px; margin: 30px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--line); letter-spacing: -.01em; }
+.scr-workspace .doc h3 { font-size: 16px; margin: 24px 0 8px; }
+.scr-workspace .doc h4, .scr-workspace .doc h5, .scr-workspace .doc h6 { font-size: 14.5px; margin: 20px 0 6px; color: var(--text2); }
+.scr-workspace .doc p { margin: 10px 0; }
+.scr-workspace .doc ul, .scr-workspace .doc ol { margin: 8px 0; padding-left: 24px; }
+.scr-workspace .doc li { margin: 3px 0; }
+.scr-workspace .doc li > ul, .scr-workspace .doc li > ol { margin: 2px 0; }
+.scr-workspace .doc code { font-family: var(--mono); font-size: 12.5px; background: var(--surface2); border: 1px solid var(--line); padding: 1px 5px; border-radius: 5px; }
+.scr-workspace .doc pre { font-family: var(--mono); font-size: 12.5px; line-height: 1.6; background: var(--term); color: var(--term-text); padding: 12px 14px; border-radius: 10px; overflow: auto; border: 1px solid var(--line); margin: 12px 0; }
+.scr-workspace .doc pre code { background: none; border: 0; padding: 0; color: inherit; }
+.scr-workspace .doc pre.math { background: var(--surface2); color: var(--text); }
+.scr-workspace .doc blockquote { margin: 12px 0; padding: 2px 14px; border-left: 3px solid var(--line2); color: var(--text2); }
+.scr-workspace .doc table { border-collapse: collapse; font-size: 13.5px; margin: 12px 0; display: block; overflow-x: auto; max-width: 100%; }
+.scr-workspace .doc th, .scr-workspace .doc td { border: 1px solid var(--line2); padding: 5px 10px; text-align: left; vertical-align: top; }
+.scr-workspace .doc th { background: var(--surface2); font-weight: 600; }
+.scr-workspace .doc img { max-width: 100%; border-radius: 6px; }
+.scr-workspace .doc hr { border: 0; border-top: 1px solid var(--line); margin: 22px 0; }
+.scr-workspace .doc a { color: var(--accent); }
+
+/* 파일 찾기(Ctrl+P): 이름으로 걸러 열거나, 입력칸에 경로를 넣는다 */
+.scr-workspace .qo { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.38); display: flex; justify-content: center; align-items: flex-start; padding: 12vh 16px 0; }
+.scr-workspace .qbox { width: min(640px, 100%); background: var(--surface); border: 1px solid var(--line2); border-radius: 14px; box-shadow: 0 30px 70px -20px rgba(0,0,0,.7); overflow: hidden; animation: up .12s ease-out; }
+.scr-workspace .qbox input.in { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; height: 46px; font-size: 14.5px; padding: 0 16px; background: transparent; box-shadow: none; }
+.scr-workspace .qlist { max-height: min(420px, 52vh); overflow: auto; padding: 6px; overscroll-behavior: contain; }
+.scr-workspace .qr { display: flex; align-items: baseline; gap: 10px; height: 30px; padding: 0 10px; border-radius: 8px; cursor: pointer; font-size: 13px; white-space: nowrap; }
+.scr-workspace .qr b { font-weight: 600; flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
+.scr-workspace .qr span { color: var(--muted); font-family: var(--mono); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.scr-workspace .qr i { margin-left: auto; flex: none; font-style: normal; font-size: 11px; color: var(--muted); }
+.scr-workspace .qr.sel { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.scr-workspace .qnone { color: var(--muted); font-size: 12.5px; padding: 16px 12px; }
+.scr-workspace .qft { display: flex; gap: 14px; flex-wrap: wrap; padding: 8px 14px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--muted); background: var(--surface2); }
+
+/* 긁은 부분으로 질문: 파일·답변에서 글을 긁으면 옆에 뜬다 */
+.scr-workspace .selask { position: fixed; z-index: 70; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); background: var(--accent); color: var(--accent-ink); font-size: 12.5px; font-weight: 600; cursor: pointer; box-shadow: 0 10px 26px -10px rgba(0,0,0,.6); }
+.scr-workspace .selask[hidden] { display: none; }
+
+/* ---------- 등록·설정 창 · 이슈로 등록 창 ---------- */
+.scr-workspace dialog.wdlg { width: min(680px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow: auto; padding: 20px; border-radius: 16px; border: 1px solid var(--line); background: var(--surface); color: var(--text); }
+.scr-workspace dialog.wdlg::backdrop { background: rgba(0,0,0,.45); }
+.scr-workspace dialog.wdlg h3 { margin: 0 0 4px; font-size: 16px; }
+.scr-workspace dialog.wdlg .sub { color: var(--muted); font-size: 12.5px; line-height: 1.6; margin: 0 0 10px; }
+.scr-workspace dialog.wdlg label.l { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin: 14px 0 6px; }
+.scr-workspace dialog.wdlg input.mono { font-family: var(--mono); font-size: 12.5px; }
+.scr-workspace .prow { display: flex; gap: 8px; }
+.scr-workspace .prow .btn { flex: none; height: 38px; }
+/* 폴더 찾아보기: 바로 가기 · 지금 위치(조각마다 누르면 그리로) · 하위 폴더 · 선택 */
+.scr-workspace .brw { margin-top: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface2); overflow: hidden; }
+.scr-workspace .bsc { display: flex; flex-wrap: wrap; gap: 5px; padding: 9px 10px 0; }
+.scr-workspace .bsc .chip { cursor: pointer; height: 25px; font-size: 12px; font-weight: 500; }
+.scr-workspace .bsc .chip:hover { border-color: var(--accent); color: var(--text); }
+.scr-workspace .bcr { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 8px 10px; font-size: 12.5px; border-bottom: 1px solid var(--line); }
+.scr-workspace .bcr > span { display: inline-flex; align-items: center; gap: 2px; }
+.scr-workspace .bcr a { color: var(--text2); padding: 2px 6px; border-radius: 6px; cursor: pointer; text-decoration: none !important; font-family: var(--mono); font-size: 12px; }
+.scr-workspace .bcr a:hover { background: var(--raised); color: var(--text); }
+.scr-workspace .bcr > span:last-child a { color: var(--text); font-weight: 700; }
+.scr-workspace .bcr i { color: var(--muted); font-style: normal; font-size: 11px; }
+.scr-workspace .bls { height: 220px; overflow: auto; padding: 6px; overscroll-behavior: contain; }
+.scr-workspace .bls .bd { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 9px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+.scr-workspace .bls .bd:hover { background: var(--raised); }
+.scr-workspace .bls .bd svg { color: var(--muted); flex: none; }
+.scr-workspace .bls .bd span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scr-workspace .bls .bd span.badge { flex: none; }
+.scr-workspace .bls .bd.up { color: var(--muted); }
+.scr-workspace .bls .bnone { color: var(--muted); font-size: 12.5px; padding: 14px 10px; }
+.scr-workspace .bft { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-top: 1px solid var(--line); background: var(--surface); }
+.scr-workspace .bft .bi { flex: 1; min-width: 0; font-size: 12px; color: var(--muted); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.scr-workspace .bft .bi.no { color: var(--warn); }
+.scr-workspace .wskills { display: flex; flex-wrap: wrap; gap: 6px; }
+.scr-workspace .wskills .sk { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface2); color: var(--text2); font-size: 12.5px; cursor: pointer; user-select: none; }
+.scr-workspace .wskills .sk:hover { border-color: var(--line2); color: var(--text); }
+.scr-workspace .wskills .sk.on { border-color: color-mix(in srgb, var(--accent) 60%, transparent); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text); font-weight: 600; }
+.scr-workspace .wskills .sk.auto { cursor: default; opacity: .85; }
+.scr-workspace .wskills .sk small { color: var(--muted); font-weight: 400; }
+.scr-workspace .wskills .none { color: var(--muted); font-size: 12.5px; }
+.scr-workspace .wmodes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+@media (max-width: 560px) { .scr-workspace .wmodes { grid-template-columns: 1fr; } }
+.scr-workspace .wmodes label { display: flex; gap: 10px; align-items: flex-start; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface2); cursor: pointer; }
+.scr-workspace .wmodes label:has(input:checked) { border-color: color-mix(in srgb, var(--accent) 60%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent) inset; }
+.scr-workspace .wmodes input { accent-color: var(--accent); margin-top: 3px; }
+.scr-workspace .wmodes b { font-size: 13.5px; }
+.scr-workspace .wmodes span { display: block; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.scr-workspace dialog.wdlg .chk { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; font-size: 13px; color: var(--text2); line-height: 1.5; }
+.scr-workspace dialog.wdlg .chk input { accent-color: var(--accent); margin-top: 3px; }
+.scr-workspace dialog.wdlg .btns { display: flex; gap: 8px; margin-top: 18px; align-items: center; }
+.scr-workspace dialog.wdlg .btns .sp { flex: 1; }
+.scr-workspace dialog.wdlg .derr { color: var(--err); font-size: 12.5px; margin-top: 10px; white-space: pre-wrap; }
+
+/* ---------- 실행 전 확인(「확인 후 실행」): 입력칸 위에 뜬다 ---------- */
+.scr-workspace .wasks { flex: none; max-height: 46%; overflow: auto; padding: 0 16px; display: flex; flex-direction: column; gap: 8px; }
+.scr-workspace .wask { border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); background: var(--warnbg); border-radius: 12px; padding: 10px 12px; margin-top: 10px; }
+.scr-workspace .wask .ah { display: flex; align-items: center; gap: 8px; font-size: 13px; min-width: 0; }
+.scr-workspace .wask .ah b { color: var(--warn); flex: none; }
+.scr-workspace .wask .ah code { font-family: var(--mono); font-size: 12px; background: var(--surface); border: 1px solid var(--line); padding: 1px 7px; border-radius: 6px; flex: none; }
+.scr-workspace .wask .ah span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; color: var(--text); }
+.scr-workspace .wask pre { margin: 8px 0; padding: 8px 10px; max-height: 180px; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; font-family: var(--mono); font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; color: var(--text); }
+.scr-workspace .wask .ab { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.scr-workspace .wask .ab input.in { flex: 1; min-width: 160px; height: 30px; font-size: 12.5px; }
