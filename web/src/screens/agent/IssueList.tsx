@@ -15,7 +15,7 @@ import { findRepo, initialRepo, issueAction, type RepoEntry, repoEntries, repoEn
  * 있으면 요청이 없다(닫으면 읽던 조회를 끊는다). 시작·다시 시작은 `POST /api/issues-start` — 대상이 아니면 서버가 검사 뒤 대상에
  * 추가하고, 그러면 다른 화면에 알린다(`changed('projects')`).
  */
-const NO_REPOS = '고를 저장소가 없습니다 — 설정 탭 「시스템」의 연동 카드에서 GitHub 토큰을 확인하세요';
+const NO_REPOS = '고를 저장소가 없습니다 — 설정 탭 「시스템」의 설치 점검(GitHub 항목)에서 GitHub 토큰을 확인하세요';
 /** 시작 뒤 이슈·목록을 다시 읽기까지(서버가 세션을 만들 틈) */
 const AFTER_START_MS = 700;
 
