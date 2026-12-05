@@ -151,7 +151,7 @@ export const researchJob = sqliteTable(
     verifyMd: text('verify_md'),
     /** 결과 형식: doc(조사 문서) / issue(이슈 초안) */
     kind: text('kind').notNull().default('doc'),
-    /** 첨부 이미지 이름(쉼표 구분). 파일은 홈의 research-attach/<id>/ */
+    /** 첨부 이미지 이름(쉼표 구분). 파일은 작업 디렉터리(ISSUE_WORK_DIR)의 research-attach/<id>/ */
     attachments: text('attachments'),
     createdAt: createdAt(),
     startedAt: time('started_at'),
