@@ -65,7 +65,7 @@ test('앱과 개발 도구를 실행하는 스크립트는 Bun 의 자동 .env �
   };
   // `.ts` 파일을 바로 실행하는 스크립트(앱·개발 도구)는 모두 꺼야 한다. 빌드는 아래에서 따로 본다
   const running = Object.entries(pkg.scripts).filter(([, c]) => /\.ts(\s|$)/.test(c) && !c.startsWith('bun build'));
-  expect(running.map(([name]) => name).sort()).toEqual(['check', 'db:generate', 'dev']);
+  expect(running.map(([name]) => name).sort()).toEqual(['check', 'db:generate', 'dev', 'engine:smoke']);
   for (const [name, command] of running) {
     expect(command, name).toContain('--no-env-file');
   }

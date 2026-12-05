@@ -9,9 +9,11 @@
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "build": "bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig src/main.ts --outfile dist/dev-agent",
-    "db:generate": "bun --no-env-file scripts/db-generate.ts"
+    "db:generate": "bun --no-env-file scripts/db-generate.ts",
+    "engine:smoke": "bun --no-env-file scripts/engine-smoke.ts"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.336",
     "drizzle-orm": "0.45.4",
     "hono": "^4.10.0"
   },
