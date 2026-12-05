@@ -1,0 +1,149 @@
+import type { Hono } from 'hono';
+
+import type { IssueAgentService } from '../issue/agent-service.ts';
+import type { IssueEventBus } from '../issue/event-bus.ts';
+import { sessionView } from '../issue/session-store.ts';
+import { sessionRef } from '../issue/session.ts';
+import type { LimitInfo } from '../usage/usage-log.ts';
+import { Params, pathId } from './params.ts';
+import { sseResponse } from './sse.ts';
+
+export interface IssueRouteDeps {
+  readonly service: IssueAgentService;
+  readonly events: Pick<IssueEventBus, 'subscribe' | 'subscribers'>;
+  readonly usage: { limitInfo(): LimitInfo };
+}
+
+const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(value, max));
+
+/**
+ * 이슈 에이전트의 화면 API. 경로·요청·응답은 Java 판(`AgentMonitorController`·`AdminController` 의 이슈 부분)과 같다 —
+ * 지금 화면(`agent.html`·`admin.js`)이 그대로 부른다. 상태를 바꾸는 요청의 Origin 확인은 `createHandler` 가 라우터 앞에서 한다.
+ */
+export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
+  const { service, events, usage } = deps;
+  return (app) => {
+    // ── 에이전트 화면(모니터) ─────────────────────────────
+
+    /** 현황 + 최근 세션 목록. */
+    app.get('/api/agent/overview', async (c) => {
+      const limit = (await Params.of(c.req.raw)).int('limit', 50);
+      const actives = service.activeSessions();
+      const active = service.activeSession(); // 대표(확인 대기 먼저)
+      const next = service.nextSession();
+      return c.json({
+        enabled: service.enabled(),
+        busy: service.isBusy(),
+        busyIds: service.busySessionIds(), // 작업 중인 세션(답변 버튼 잠금)
+        concurrency: service.concurrency(),
+        activeIds: actives.map((s) => s.id),
+        activeRefs: actives.map(sessionRef),
+        running: Object.fromEntries(service.runningInfo()), // 세션 id → {model, effort, stage, startedAt}
+        limit: usage.limitInfo(),
+        activeId: active?.id ?? null,
+        activeState: active?.state ?? null,
+        activeRef: active === null ? null : sessionRef(active),
+        nextRef: next === null ? null : sessionRef(next),
+        subscribers: events.subscribers(),
+        sessions: service.enabled() ? service.recentLight(clamp(limit, 1, 200)).map(sessionView) : [],
+      });
+    });
+
+    /** 세션 상세 + 이벤트(afterId 뒤). */
+    app.get('/api/agent/sessions/:id', async (c) => {
+      const id = pathId(c.req.param('id'));
+      const params = await Params.of(c.req.raw);
+      const s = service.session(id);
+      return c.json({
+        session: s === null ? null : sessionView(s),
+        events: s === null ? [] : service.events(id, params.int('afterId', 0), params.int('limit', 1000)),
+        busy: service.isBusy(),
+        running: service.runningInfo().get(id) ?? null,
+      });
+    });
+
+    app.get('/api/agent/sessions/:id/events', async (c) => {
+      const params = await Params.of(c.req.raw);
+      return c.json(service.events(pathId(c.req.param('id')), params.int('afterId', 0), params.int('limit', 1000)));
+    });
+
+    /** 이벤트 한 건 전체(본문 포함) — 목록은 본문 없이 내려가고 눌렀을 때 조회한다. */
+    app.get('/api/agent/events/:id', (c) => c.json(service.event(pathId(c.req.param('id')))));
+
+    /** 세션의 변경 내용(작업트리 또는 푸시된 커밋). 없으면 available=false. */
+    app.get('/api/agent/sessions/:id/diff', async (c) => {
+      const maxChars = (await Params.of(c.req.raw)).int('maxChars', 200_000);
+      const diff = await service.diffFor(pathId(c.req.param('id')), clamp(maxChars, 1000, 2_000_000));
+      return c.json({ available: diff !== null, diff: diff ?? '' });
+    });
+
+    /** 특정 세션 중단(선분석·대기열 포함). */
+    app.post('/api/agent/sessions/:id/abort', async (c) => c.json({ result: await service.abortSession(pathId(c.req.param('id'))) }));
+
+    /** 실시간 이벤트(SSE). 모든 세션의 이벤트를 보내고 화면이 sessionId 로 거른다. */
+    app.get('/api/agent/stream', () =>
+      sseResponse((channel) => {
+        const off = events.subscribe((e) => channel.send('event', JSON.stringify(e), String(e.id)));
+        channel.send('hello', JSON.stringify({ subscribers: events.subscribers() }));
+        return off;
+      }),
+    );
+
+    // ── 이슈 명령·답변·대상 프로젝트 ─────────────────────────────
+
+    /** 현황: 활성·다음 대기 + 최근 세션. */
+    app.get('/api/issues', (c) =>
+      c.json({
+        enabled: service.enabled(),
+        status: service.enabled() ? service.statusText() : 'disabled',
+        recent: service.enabled() ? service.recent(20).map(sessionView) : [],
+      }),
+    );
+
+    /** 이슈 에이전트 명령(메신저 `이슈 …` 와 같다). 예: cmd=상태 / cmd=owner/repo#12 / cmd=중단 */
+    app.post('/api/issues-command', async (c) => c.json({ result: await service.command((await Params.of(c.req.raw)).required('cmd')) }));
+
+    /** 대상 프로젝트 목록(항목마다 GitHub 조회 결과). */
+    app.get('/api/issues-projects', async (c) =>
+      c.json({ enabled: service.enabled(), projects: service.enabled() ? await service.projects.projectList() : [] }),
+    );
+
+    app.post('/api/issues-projects/add', async (c) => c.json({ result: await service.projects.addProject((await Params.of(c.req.raw)).required('path')) }));
+
+    /** 토큰의 내 GitHub 저장소 목록(화면 「GitHub에서 고르기」가 창을 열 때만 부른다). 실패해도 200 에 ok=false + reason. */
+    app.get('/api/issues-repos', async (c) => c.json(await service.projects.repoList((await Params.of(c.req.raw)).bool('refresh', false))));
+
+    /** 대상 프로젝트를 보낸 묶음(path 여러 개, 0개 허용)으로 한 번에 저장한다. */
+    app.post('/api/issues-projects/set', async (c) => c.json(await service.projects.setProjects((await Params.of(c.req.raw)).all('path'))));
+
+    app.post('/api/issues-projects/remove', async (c) =>
+      c.json({ result: await service.projects.removeProject((await Params.of(c.req.raw)).required('path')) }),
+    );
+
+    /**
+     * 확인 대기 중인 세션에 답변을 넣는다(자기 대화에 「진행」·「중단」·피드백을 쓰는 것과 같다).
+     * sessionId 가 있으면 그 세션이 대기 중일 때만 적용한다. note 는 「진행」과 함께 보낸 코멘트.
+     */
+    app.post('/api/issues-reply', async (c) => {
+      const params = await Params.of(c.req.raw);
+      return c.json({ result: service.injectReply(params.required('text'), params.optionalInt('sessionId'), params.text('note')) });
+    });
+
+    /** 대상 프로젝트 또는 내 저장소의 열린 이슈(최근 갱신 순 50건) + 세션 상태. */
+    app.get('/api/issues-list', async (c) => c.json(await service.openIssueList((await Params.of(c.req.raw)).required('project'))));
+
+    /** 이슈 목록의 시작·다시 시작. 검사를 모두 통과한 뒤에만 대상 프로젝트에 추가하고 시작한다. */
+    app.post('/api/issues-start', async (c) => {
+      const params = await Params.of(c.req.raw);
+      return c.json(await service.startIssue(params.required('project'), params.requiredInt('number')));
+    });
+
+    /** GitHub 이슈 등록. project 는 대상 프로젝트만. start=true 면 스캔 라벨을 붙이고 바로 큐에 넣는다. */
+    app.post('/api/issues-create', async (c) => {
+      const params = await Params.of(c.req.raw);
+      return c.json(
+        await service.createIssue(params.required('project'), params.required('title'), params.text('description') ?? '', params.bool('start', true)),
+      );
+    });
+  };
+}

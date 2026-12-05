@@ -4,12 +4,13 @@ import { join } from 'node:path';
 
 import { ENV_FILE, ensureEnvFile } from './boot/env-template.ts';
 import { findLegacyKeys, legacyHints } from './boot/legacy-env.ts';
+import { createServices } from './boot/services.ts';
 import { loadConfig } from './config/config.ts';
 import { readEnvFile } from './config/env.ts';
 import { type AppDatabase, openDatabase } from './db/database.ts';
-import { createHandler, type Handler } from './http/app.ts';
+import { createHandler } from './http/app.ts';
+import { type Listener, PortInUseError, listen } from './http/listen.ts';
 import { log } from './log.ts';
-import { NO_SOURCES } from './system/status.ts';
 
 /**
  * 진입점. 작업 디렉터리(홈)는 실행한 현재 디렉터리다.
@@ -39,15 +40,18 @@ async function main(): Promise<void> {
 
   // 포트를 먼저 잡고 나서 DB 를 연다. 같은 홈에서 이미 도는 인스턴스가 있으면 포트에서 멈추므로,
   // 그 인스턴스가 쓰는 DB 를 새 버전이 먼저 올려 버리는 일이 없다.
-  // 127.0.0.1 고정(환경변수로 바꾸지 않는다). 밖에서 붙는 길은 접근 보호 설정과 함께 따로 연다.
-  const listener = listen(checkOnly ? 0 : config.port);
+  const listener = listenOrExit(checkOnly ? 0 : config.port);
   const database = openOrExit(home);
 
   // 접근 보호가 믿는 Origin 은 실제로 연 포트로 정한다(`--check` 는 빈 포트를 받는다).
-  const status = { ...NO_SOURCES, db: () => 'embedded' };
-  listener.serve(createHandler({ ...config, port: listener.port }, { status }));
+  const live = { ...config, port: listener.port };
+  const services = createServices(live, database);
+  // 기동 정리(작업 중이던 세션 닫기)를 끝낸 뒤에 요청을 받는다 — 그 전의 요청은 503
+  await services.start();
+  listener.serve(createHandler(live, { status: services.status, routes: services.routes }));
 
   const shutdown = async (code: number): Promise<never> => {
+    services.stop();
     await listener.server.stop(true);
     database.close();
     process.exit(code);
@@ -76,24 +80,11 @@ function openOrExit(home: string): AppDatabase {
   }
 }
 
-/** 포트를 잡는다. 요청 처리기는 준비가 끝난 뒤 `serve` 로 붙인다(그 전의 요청은 503). */
-function listen(port: number) {
-  let handler: Handler | null = null;
+function listenOrExit(port: number): Listener {
   try {
-    const server = Bun.serve({
-      hostname: '127.0.0.1',
-      port,
-      fetch: (req) => (handler === null ? new Response(null, { status: 503 }) : handler(req)),
-    });
-    return {
-      server,
-      port: server.port ?? port,
-      serve: (h: Handler) => {
-        handler = h;
-      },
-    };
+    return listen(port);
   } catch (e) {
-    if ((e as { code?: string }).code === 'EADDRINUSE') {
+    if (e instanceof PortInUseError) {
       log.error(`포트 ${port} 을 이미 쓰고 있습니다. 실행 중인 Dev Agent 를 끄거나 ADMIN_PORT 를 바꾸세요.`);
       process.exit(1);
     }

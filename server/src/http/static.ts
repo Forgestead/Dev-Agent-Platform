@@ -1,5 +1,7 @@
-import { realpath, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
+
+import { realPath } from '../platform/real-path.ts';
 
 /**
  * 화면 정적 파일. 매번 변경 여부만 확인하게 한다(`no-cache` + ETag, 바뀌지 않았으면 304) —
@@ -13,8 +15,9 @@ export async function serveStatic(root: string, pathname: string, req: Request):
   }
   let info;
   try {
-    // 폴더 안에 있어도 바깥을 가리키는 링크면 내주지 않는다(링크를 푼 실제 경로로 다시 확인)
-    if (!inside(await realpath(root), await realpath(file))) {
+    // 폴더 안에 있어도 바깥을 가리키는 링크면 내주지 않는다(링크를 푼 실제 경로로 다시 확인).
+    // 양쪽 다 `realPath` 로 구한다 — 같은 폴더의 표기(Windows 의 짧은 이름·대소문자)가 달라 어긋나지 않게.
+    if (!inside(realPath(root), realPath(file))) {
       return null;
     }
     info = await stat(file);

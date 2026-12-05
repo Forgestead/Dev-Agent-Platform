@@ -5,6 +5,8 @@ import pkg from '../../package.json' with { type: 'json' };
 import { log } from '../log.ts';
 import { detectRunMode, type RunMode } from '../platform/run-mode.ts';
 import { type EnvMap, envValue, isBlank, splitCsv } from './env.ts';
+import { type GitHubConfig, githubConfig } from './github.ts';
+import { type IssueConfig, issueConfig, parseBool, parseCount } from './issue.ts';
 
 export const DEFAULT_PORT = 8777;
 
@@ -27,6 +29,8 @@ export interface AppConfig {
   /** 화면 정적 파일 폴더. 없으면 화면 없이 API 만 뜬다. */
   readonly staticDir: string | null;
   readonly agent: AgentConfig;
+  readonly github: GitHubConfig;
+  readonly issue: IssueConfig;
 }
 
 /** 코딩 에이전트의 실행 파일과 단계별 기본값. 모델·노력은 화면에서 바꾼 값(`bot_setting`)이 먼저다 — 여기는 초기값. */
@@ -72,6 +76,8 @@ export function loadConfig(osEnv: EnvMap, fileEnv: ReadonlyMap<string, string>, 
     runMode: detectRunMode(osEnv),
     staticDir: staticDir(get('DEV_AGENT_STATIC_DIR')),
     agent: agentConfig(get),
+    github: githubConfig(get('GITHUB_TOKEN'), get('GITHUB_API_URL'), parseBool('GITHUB_TRUSTED_AUTHORS_ONLY', get('GITHUB_TRUSTED_AUTHORS_ONLY'), true)),
+    issue: issueConfig(get),
   };
 }
 
@@ -92,19 +98,6 @@ function agentConfig(get: (key: string) => string | undefined): AgentConfig {
     reviewerTimeoutMs: count('ISSUE_VERIFY_REVIEWER_TIMEOUT_MS', 3_600_000),
     idleTimeoutMs: count('ISSUE_AGENT_IDLE_TIMEOUT_MS', 2_700_000),
   };
-}
-
-/** 0 이상의 정수 설정값. 읽을 수 없으면 기본값을 쓰고 알린다. */
-function parseCount(key: string, value: string | undefined, fallback: number): number {
-  if (isBlank(value)) {
-    return fallback;
-  }
-  const text = value.trim();
-  if (!/^\d{1,12}$/.test(text)) {
-    log.warn(`${key} 값을 읽을 수 없어 기본값 ${fallback} 을 씁니다.`);
-    return fallback;
-  }
-  return Number(text);
 }
 
 export function accessConfig(originsCsv: string | undefined, hostsCsv: string | undefined): AccessConfig {

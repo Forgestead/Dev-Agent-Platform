@@ -1,7 +1,7 @@
-import { realpathSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
 
 import { isLimitText } from '../../usage/limit-text.ts';
+import { realPathOr } from '../../platform/real-path.ts';
 import type { Listener, RunResult } from '../coding-agent.ts';
 
 /**
@@ -62,7 +62,7 @@ export class RunStream {
   cliVersion: string | null = null;
 
   constructor(cwd: string, listener: Listener | null, now: () => number, onRateLimit: (info: RateLimitInfo) => void) {
-    this.#roots = [...new Set([cwd, realPath(cwd)])];
+    this.#roots = [...new Set([cwd, realPathOr(cwd)])];
     this.#listener = listener;
     this.#now = now;
     this.#onRateLimit = onRateLimit;
@@ -287,14 +287,6 @@ function rel(path: string, cwd: string | readonly string[]): string {
     }
   }
   return path.replaceAll('\\', '/');
-}
-
-function realPath(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
 }
 
 export function abbreviate(s: string | null | undefined, max: number): string {

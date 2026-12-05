@@ -36,3 +36,6 @@ pg-bin/
 
 # SQLite DB of the TypeScript backend (home folder = where it was started)
 dev-agent.db*
+
+# Claude Code 서브 에이전트의 임시 작업트리(`git add -A` 에 딸려 들어가지 않게)
+.claude/worktrees/

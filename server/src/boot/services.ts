@@ -1,0 +1,96 @@
+import type { Hono } from 'hono';
+import { resolve } from 'node:path';
+
+import { ClaudeSdkAgent } from '../agent/claude/sdk-agent.ts';
+import type { AppConfig } from '../config/config.ts';
+import type { AppDatabase } from '../db/database.ts';
+import { issueRoutes } from '../http/issue-routes.ts';
+import { IssueAgentService } from '../issue/agent-service.ts';
+import { IssueEventBus } from '../issue/event-bus.ts';
+import { GitRunner } from '../issue/git-runner.ts';
+import { GitHubClient } from '../issue/github-client.ts';
+import { IssueNotifier } from '../issue/notifier.ts';
+import { IssueProjects } from '../issue/projects.ts';
+import { IssuePrompts } from '../issue/prompts.ts';
+import { IssueReferences } from '../issue/references.ts';
+import { IssueScheduler } from '../issue/scheduler.ts';
+import { IssueSessionStore } from '../issue/session-store.ts';
+import { VerifyService } from '../issue/verify.ts';
+import { Notifications } from '../notify/notifications.ts';
+import { AlertService } from '../ops/alerts.ts';
+import { agentSettings } from '../setting/agent-settings.ts';
+import { Settings } from '../setting/settings.ts';
+import type { StatusSources } from '../system/status.ts';
+import { UsageLog } from '../usage/usage-log.ts';
+
+/** 기동 때 한 번 조립하는 기능 모듈 묶음. */
+export interface Services {
+  /** `createHandler` 에 넘길 라우트. */
+  readonly routes: readonly ((app: Hono) => void)[];
+  readonly status: StatusSources;
+  /** 기동 정리(작업 중이던 세션 닫기)와 주기 작업 시작. */
+  start(): Promise<void>;
+  /** 주기 작업을 멈춘다(돌고 있는 세션은 건드리지 않는다). */
+  stop(): void;
+}
+
+/**
+ * 기능 모듈을 조립한다. **어댑터(`agent/claude/*`)를 고르는 곳은 여기뿐이다** — 기능 코드는 포트(`CodingAgent`)만 안다.
+ * `config.port` 는 실제로 연 포트여야 한다(세션 환경·알림 글의 화면 주소에 쓴다).
+ */
+export function createServices(config: AppConfig, database: AppDatabase): Services {
+  const db = database.db;
+  const settings = new Settings(db);
+  const usage = new UsageLog(db);
+  const notifications = new Notifications(db);
+  const alerts = new AlertService(notifications);
+  const agentConfig = agentSettings(settings, config.agent);
+  const agent = new ClaudeSdkAgent({ config: config.agent, settings: agentConfig, usage, port: config.port });
+
+  // ── 이슈 에이전트
+  const github = new GitHubClient(config.github);
+  // 작업 디렉터리는 홈 기준(실행한 폴더가 아니라) — `--check` 처럼 홈이 다른 폴더여도 그 안에 만든다
+  const git = new GitRunner({ workDir: resolve(config.home, config.issue.workDir), issue: config.issue, github: config.github });
+  const sessions = new IssueSessionStore(db);
+  const events = new IssueEventBus(db);
+  const projects = new IssueProjects(config.issue, github, settings, sessions);
+  const refs = new IssueReferences({ github, git, events, projects });
+  const prompts = new IssuePrompts(config.issue, (id) => refs.referenceNote(id));
+  const notifier = new IssueNotifier({ issue: config.issue, notifications, alerts, usage });
+  const issues = new IssueAgentService({
+    config: config.issue,
+    port: config.port,
+    github,
+    git,
+    agent,
+    sessions,
+    events,
+    verifier: new VerifyService(config.issue.verify),
+    refs,
+    projects,
+    notifier,
+    prompts,
+    usage,
+    models: () => agentConfig.models(),
+    alerts,
+  });
+  const issueScheduler = new IssueScheduler(issues, config.issue);
+
+  return {
+    routes: [issueRoutes({ service: issues, events, usage })],
+    status: {
+      // 작업 중인 세션 수. 0 이 아니면 재시작을 막는다(질의·작업 공간·플랫폼 관리는 옮길 때 더한다)
+      busy: () => issues.busySessionIds().length,
+      // 첫 실행 길잡이(메신저 연결은 메신저를 옮길 때 더한다)
+      setup: () => (config.issue.enabled ? [] : ['GitHub 연결(이슈 에이전트·질의)']),
+      db: () => 'embedded',
+    },
+    async start() {
+      await issues.start();
+      issueScheduler.start();
+    },
+    stop() {
+      issueScheduler.stop();
+    },
+  };
+}
