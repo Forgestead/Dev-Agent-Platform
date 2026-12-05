@@ -11,7 +11,7 @@ export interface IssueSessionView {
   readonly issueTitle: string | null;
   readonly issueUrl: string | null;
   readonly defaultBranch: string | null;
-  /** NEW · PREPARING · READY · ANALYZING · DESIGN_WAIT · FIXING · VERIFYING · REVIEW_WAIT · PUSHING · DONE · ABORTED · FAILED */
+  /** NEW · PREPARING · READY · ANALYZING · DESIGN_WAIT · FIXING · VERIFYING · REVIEW_WAIT · PUSHING · CI_WAIT · PR_FIXING · MERGE_WAIT · MERGING · DONE · ABORTED · FAILED */
   readonly state: string;
   readonly claudeSessionId: string | null;
   readonly branchName: string | null;
@@ -25,14 +25,64 @@ export interface IssueSessionView {
   readonly verifyResult: string | null;
   readonly workType: string | null;
   readonly baseBranch: string | null;
+  // ---- PR 뒤 자동화(3.5.0)
+  readonly prNumber: number | null;
+  /** 전체 40자 — 화면이 7자로 자른다 */
+  readonly headSha: string | null;
+  /** JSON 배열 글 */
+  readonly pushedShas: string;
+  readonly prAutomation: boolean;
+  /** none · pending · success · failure · local_success · local_failure · timeout · no_run */
+  readonly ciState: string | null;
+  readonly ciSince: string | null;
+  /** JSON(`CiDetail`) 글. 목록(overview)에서는 null */
+  readonly ciDetail: string | null;
+  readonly ciFixRounds: number;
+  readonly mergeManual: boolean;
+  /** MERGE_WAIT 의 까닭 */
+  readonly waitReason: string | null;
+  readonly mergedAt: string | null;
+  readonly mergeSha: string | null;
+  /** auto · human_button · human_github · unexpected */
+  readonly mergeKind: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
-  /** 사람의 확인을 기다린다(DESIGN_WAIT·REVIEW_WAIT) */
+  /** 사람의 확인을 기다린다(DESIGN_WAIT·REVIEW_WAIT·MERGE_WAIT) */
   readonly waiting: boolean;
   /** 끝나지 않았다 */
   readonly active: boolean;
   /** 아직 시작 전(NEW·PREPARING·READY) */
   readonly pending: boolean;
+}
+
+/** CI 체크 한 줄(화면용). */
+export interface CiCheckView {
+  readonly name: string;
+  /** pass · pending · fail */
+  readonly outcome: 'pass' | 'pending' | 'fail';
+  /** GitHub 의 결론·상태 글(SUCCESS·IN_PROGRESS·FAILURE …) */
+  readonly status: string;
+  readonly required: boolean;
+  readonly url: string | null;
+}
+
+/** 「CI 가 있는지」(§2-1): 필수 체크 · 맞는 워크플로 · 다른 CI 설정 파일 · 없음. `names` 는 그 이름·경로. */
+export interface CiPresence {
+  readonly kind: 'required' | 'workflow' | 'other' | 'none';
+  readonly names: readonly string[];
+}
+
+/** `issue_session.ci_detail`(JSON). head 가 바뀌면 처음부터 다시 채운다. */
+export interface CiDetail {
+  readonly headSha: string;
+  /** GitHub `mergeStateStatus`(CLEAN · BLOCKED · DIRTY · BEHIND · UNSTABLE · HAS_HOOKS · UNKNOWN), 모르면 null */
+  readonly mergeState: string | null;
+  readonly presence: CiPresence | null;
+  readonly checks: readonly CiCheckView[];
+  /** CI 가 없을 때 돌린 명시 검사 명령(§2-3) */
+  readonly local: { readonly command: string; readonly ok: boolean; readonly output: string; readonly elapsedMs: number } | null;
+  /** 실패한 체크와 로그 끝(앞 세 개) */
+  readonly failure: { readonly names: readonly string[]; readonly logs: readonly { readonly name: string; readonly tail: string | null; readonly url: string | null }[] } | null;
 }
 
 /** 실행 중인 에이전트 세션 정보. */

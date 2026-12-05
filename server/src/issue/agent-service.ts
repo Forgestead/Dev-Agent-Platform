@@ -33,6 +33,7 @@ import {
   REVIEW_WAIT,
   sessionRef,
   VERIFYING,
+  WAITING,
 } from './session.ts';
 import {
   ABORT,
@@ -213,7 +214,7 @@ export class IssueAgentService {
   /** 무시 안내를 보낸 "세션 id:상태" — 대기 단계당 한 번만 안내한다. */
   readonly #guidedStates = new Set<string>();
   /**
-   * 세션별 「확인 대기 세대」: 대기 상태(DESIGN_WAIT·REVIEW_WAIT)에 들어갈 때마다 1 올라간다. 답변은 접수할 때 세대를 붙잡고
+   * 세션별 「확인 대기 세대」: 대기 상태(DESIGN_WAIT·REVIEW_WAIT·MERGE_WAIT)에 들어갈 때마다 1 올라간다. 답변은 접수할 때 세대를 붙잡고
    * `#handleReply` 가 비교한다 — 「피드백」 처리가 끝나 같은 대기 상태로 돌아왔을 때, 그 전에 접수된 「진행」이 사용자가 보지 못한
    * 새 결과를 승인하는 것을 막는다(상태 이름만으로는 구분되지 않는다). 메모리에만 둔다: 다시 띄우면 처리 중이던 답변도 함께 사라지고,
    * 그 뒤에 접수되는 답변은 그때의 값을 붙잡는다.
@@ -1953,8 +1954,8 @@ export class IssueAgentService {
   /** 상태 전이 + DB 저장 + STATE 이벤트(화면의 단계 표시·타임라인의 원천). */
   #transition(s: IssueSession, state: string): void {
     const from = s.state;
-    if (state === DESIGN_WAIT || state === REVIEW_WAIT) {
-      // 상태를 저장하기 전에 올린다 — 새 대기 상태를 본 답변은 새 세대를 본다
+    if (WAITING.includes(state)) {
+      // 상태를 저장하기 전에 올린다 — 새 대기 상태를 본 답변은 새 세대를 본다(병합 대기도 — §1-4)
       this.#waitGenerations.set(s.id, this.#waitGeneration(s.id) + 1);
     }
     s.state = state;

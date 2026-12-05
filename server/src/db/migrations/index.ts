@@ -2,8 +2,10 @@
 import type { Migration } from '../migrate.ts';
 
 import m0 from './0000_init.sql' with { type: 'text' };
+import m1 from './0001_pr_flow.sql' with { type: 'text' };
 
 /** 적용 순서대로. 이미 배포한 항목은 고치거나 지우지 않는다. */
 export const MIGRATIONS: readonly Migration[] = [
   { tag: '0000_init', sql: m0 },
+  { tag: '0001_pr_flow', sql: m1 },
 ];

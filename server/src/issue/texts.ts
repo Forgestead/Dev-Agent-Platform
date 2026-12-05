@@ -1,9 +1,13 @@
 import {
   ANALYZING,
+  CI_WAIT,
   DESIGN_WAIT,
   FIXING,
   type IssueSession,
+  MERGE_WAIT,
+  MERGING,
   NEW,
+  PR_FIXING,
   PREPARING,
   PUSHING,
   READY,
@@ -108,6 +112,14 @@ export function abortStateLabel(state: string | null | undefined): string {
       return '리뷰 확인 대기';
     case PUSHING:
       return '푸시 중';
+    case CI_WAIT:
+      return 'CI 확인 중';
+    case PR_FIXING:
+      return 'PR 수정 중';
+    case MERGE_WAIT:
+      return '병합 대기';
+    case MERGING:
+      return '병합 중';
     default:
       return state ?? '';
   }
