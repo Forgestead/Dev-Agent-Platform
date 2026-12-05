@@ -57,8 +57,8 @@ describe('화면', () => {
       ['/', '/home'],
       ['/index.html', '/messenger'],
       ['/admin.html', '/messenger'],
-      // React 로 옮긴 화면의 옛 문서 주소(알림 링크·즐겨찾기) — `#…` 는 브라우저가 이어 붙인다
-      ...SCREENS.filter((s) => !s.legacy).map((s) => [s.page, s.path] as const),
+      // 옛 화면 문서의 주소(알림 링크·즐겨찾기) — `#…` 는 브라우저가 이어 붙인다
+      ...SCREENS.map((s) => [s.page, s.path] as const),
     ] as const;
     for (const [from, to] of moved) {
       const res = await call('GET', from);
@@ -109,11 +109,6 @@ describe('화면', () => {
     mkdirSync(join(dir, 'app', 'assets'), { recursive: true });
     writeFileSync(join(dir, 'app', 'index.html'), '<!doctype html><title>앱</title>', 'utf8');
     writeFileSync(join(dir, 'app', 'assets', 'main.js'), 'export {};', 'utf8');
-    // 아직 옮기지 않은 화면(있으면)의 옛 문서
-    const legacy = SCREENS.find((s) => s.legacy);
-    if (legacy !== undefined) {
-      writeFileSync(join(dir, legacy.page.slice(1)), '<!doctype html><title>옛 화면</title>', 'utf8');
-    }
     const withApp = createHandler(loadConfig({ DEV_AGENT_STATIC_DIR: dir }, new Map(), root));
     const get = (path: string) => withApp(new Request(BASE + path));
     for (const path of ['/home', '/agent', '/research', '/workspace', '/messenger', '/platform']) {
@@ -122,10 +117,7 @@ describe('화면', () => {
       expect(res.headers.get('Cache-Control'), path).toBe('no-cache');
       expect(await res.text(), path).toContain('<title>앱</title>');
     }
-    // 아직 옮기지 않은 화면의 옛 문서는 그대로(화면 앱이 틀로 띄운다), 화면 앱의 파일도 그대로
-    if (legacy !== undefined) {
-      expect(await (await get(legacy.page)).text()).toContain('옛 화면');
-    }
+    // 화면 앱의 파일은 그대로
     expect((await get('/app/assets/main.js')).status).toBe(200);
     // 화면 주소 아래 경로·대소문자가 다른 주소는 화면이 아니다
     expect((await get('/agent/x')).status).toBe(404);

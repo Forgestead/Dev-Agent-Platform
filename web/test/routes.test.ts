@@ -8,7 +8,7 @@ describe('탭 이동의 목적지', () => {
   test('화면 주소·옛 문서 주소·절대 주소를 같은 화면으로, # 는 그대로', () => {
     expect(targetOf('/agent#ref=a%2Fb%2312', ORIGIN)).toMatchObject({ screen: { id: 'agent' }, hash: '#ref=a%2Fb%2312' });
     expect(targetOf('/agent.html#ref=x', ORIGIN)).toMatchObject({ screen: { id: 'agent' }, hash: '#ref=x' });
-    expect(targetOf(`${ORIGIN}/messenger`, ORIGIN)).toMatchObject({ screen: { id: 'messenger', legacy: false }, hash: '' });
+    expect(targetOf(`${ORIGIN}/messenger`, ORIGIN)).toMatchObject({ screen: { id: 'messenger' }, hash: '' });
     expect(targetOf('/', ORIGIN)?.screen.id).toBe('home');
     expect(targetOf('/home#', ORIGIN)?.hash).toBe('');
   });

@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { embeddedFiles, listFiles, STATIC_SOURCE, staticAssetsModule } from '../scripts/build.ts';
-import { SCREENS } from '../src/api/screens.ts';
 import { loadConfig } from '../src/config/config.ts';
 import { createHandler } from '../src/http/app.ts';
 import { embeddedStatic, registerEmbeddedStatic, serveEmbedded } from '../src/http/embedded-static.ts';
@@ -99,25 +98,18 @@ describe('빌드 스크립트', () => {
     expect(text).toContain(`  "vendor/x/a \\"q\\".js": f1,`);
   });
 
-  test('넣을 화면 파일: 화면 앱 빌드와 아직 옮기지 않은 화면의 옛 문서가 없으면 만들지 않는다, 빌드 부산물은 뺀다', () => {
+  test('넣을 화면 파일: 화면 앱 빌드가 없으면 만들지 않는다, 빌드 부산물은 뺀다', () => {
     const dir = join(root, 'emb-files');
     mkdirSync(join(dir, 'app', '.vite'), { recursive: true });
     expect(() => embeddedFiles(dir)).toThrow('화면 앱 빌드가 없습니다');
     writeFileSync(join(dir, 'app', 'index.html'), '<div id="root"></div>');
     writeFileSync(join(dir, 'app', '.vite', 'license.json'), '[]');
-    const legacy = SCREENS.filter((s) => s.legacy).map((s) => s.page.slice(1));
-    if (legacy.length) {
-      expect(() => embeddedFiles(dir)).toThrow('옛 화면 파일이 없습니다');
-      for (const f of [...legacy, 'ui.js', 'ui.css']) {
-        writeFileSync(join(dir, f), 'x');
-      }
-    }
     expect(embeddedFiles(dir)).not.toContain('app/.vite/license.json');
     expect(embeddedFiles(dir)).toContain('app/index.html');
   });
 
-  test('화면 폴더에 옛 화면 공통 파일이 있다(실행 파일에 넣을 것 — 화면 앱 빌드는 따로 확인한다)', () => {
-    expect(listFiles(STATIC_SOURCE)).toContain('ui.js');
+  test('화면 폴더에 화면 앱 밖에서 읽는 파일이 있다(실행 파일에 넣을 것 — 화면 앱 빌드는 따로 확인한다)', () => {
+    expect(listFiles(STATIC_SOURCE)).toContain('vendor/highlight/highlight.min.js');
   });
 });
 
