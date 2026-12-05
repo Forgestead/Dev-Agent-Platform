@@ -20,6 +20,8 @@ export interface ShellState {
 
 const listeners = new Set<() => void>();
 let state: ShellState = { current: null, visited: [], hashes: {} };
+/** `start` 를 이미 불렀는가(두 번 부르면 뒤로 가기 처리가 둘 걸려 한 번 누름에 두 번 옮긴다) */
+let started = false;
 
 function set(next: Partial<ShellState>): void {
   state = { ...state, ...next };
@@ -52,8 +54,15 @@ function open(t: Target, pop: boolean): void {
 }
 
 export const shell = {
-  /** 처음 그리기: 지금 주소의 화면(화면 주소가 아니면 첫 화면 — 주소도 그것으로 바꾼다). 뒤로·앞으로 가기도 듣는다. */
+  /**
+   * 처음 그리기: 지금 주소의 화면(화면 주소가 아니면 첫 화면 — 주소도 그것으로 바꾼다). 뒤로·앞으로 가기도 듣는다.
+   * 두 번째부터는 아무것도 하지 않는다.
+   */
   start(): void {
+    if (started) {
+      return;
+    }
+    started = true;
     window.addEventListener('popstate', () => shell.go(location.pathname + location.hash, { pop: true }));
     const home = screenOf(HOME_PATH);
     const t = targetOf(location.pathname + location.hash, location.origin) ?? (home === null ? null : { screen: home, hash: '' });
