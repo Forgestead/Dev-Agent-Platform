@@ -1,0 +1,36 @@
+# Dev Agent(실행 파일 판) systemd 유닛 — Linux 에서 서비스로 띄울 때.
+# <...> 자리를 채워 /etc/systemd/system/dev-agent.service 로 두고:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now dev-agent
+# 로그: journalctl -u dev-agent -f
+#
+#   <SERVICE_USER>  앱을 돌릴 계정. 이 계정으로 claude 에 로그인해 두어야 한다(로그인 정보가 그 계정의 ~/.claude 에 있다)
+#   <APP_HOME>      홈 폴더: 실행 파일, .env, dev-agent.db 가 있는 곳(첫 기동 때 .env 틀과 DB 를 여기에 만든다)
+#   <TOOLS_PATH>    claude·git 이 있는 폴더(예: /home/<계정>/.local/bin). `which claude git` 로 확인한다
+#
+# 종료 코드 규약: 화면의 「재시작」은 10 으로 끝나고 아래 설정이 다시 띄운다. 「종료」는 0 으로 끝나 다시 띄우지 않는다.
+# DEV_AGENT_RUN_MODE=systemd 가 있어야 「재시작」을 받는다(없으면 다시 띄울 감시자가 없다고 보고 거부한다).
+
+[Unit]
+Description=Dev Agent
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=180
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=<SERVICE_USER>
+WorkingDirectory=<APP_HOME>
+Environment=PATH=<TOOLS_PATH>:/usr/local/bin:/usr/bin:/bin
+Environment=DEV_AGENT_RUN_MODE=systemd
+ExecStart=<APP_HOME>/dev-agent
+Restart=on-failure
+RestartForceExitStatus=10
+RestartSec=5
+# SIGTERM 을 받으면 정리(메신저 수신 → 서버 → DB)한 뒤 0 으로 끝난다. 정리는 15초 안에 끝낸다
+TimeoutStopSec=30
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

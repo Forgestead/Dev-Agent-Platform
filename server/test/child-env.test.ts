@@ -63,13 +63,18 @@ test('앱과 개발 도구를 실행하는 스크립트는 Bun 의 자동 .env �
   const pkg = JSON.parse(readFileSync(resolve(import.meta.dir, '../package.json'), 'utf8')) as {
     scripts: Record<string, string>;
   };
-  // `.ts` 파일을 바로 실행하는 스크립트(앱·개발 도구)는 모두 꺼야 한다. 빌드는 아래에서 따로 본다
-  const running = Object.entries(pkg.scripts).filter(([, c]) => /\.ts(\s|$)/.test(c) && !c.startsWith('bun build'));
-  expect(running.map(([name]) => name).sort()).toEqual(['check', 'db:generate', 'dev', 'engine:smoke', 'issue:smoke', 'maintain:smoke', 'research:smoke', 'workspace:smoke']);
+  // `.ts` 파일을 바로 실행하는 스크립트(앱·개발 도구·빌드)는 모두 꺼야 한다
+  const running = Object.entries(pkg.scripts).filter(([, c]) => /\.ts(\s|$)/.test(c));
+  expect(running.map(([name]) => name).sort()).toEqual([
+    'build', 'check', 'db:generate', 'dev', 'engine:smoke', 'issue:smoke', 'maintain:smoke', 'research:smoke', 'workspace:smoke',
+  ]);
   for (const [name, command] of running) {
     expect(command, name).toContain('--no-env-file');
   }
-  expect(pkg.scripts.build).toContain('--no-compile-autoload-dotenv');
+  // 빌드한 실행 파일도 실행한 폴더의 .env·bunfig 를 읽지 않는다(scripts/build.ts 의 compile 옵션)
+  const build = readFileSync(resolve(import.meta.dir, '../scripts/build.ts'), 'utf8');
+  expect(build).toContain('autoloadDotenv: false');
+  expect(build).toContain('autoloadBunfig: false');
 });
 
 /**

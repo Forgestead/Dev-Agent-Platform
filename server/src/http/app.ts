@@ -4,6 +4,7 @@ import type { AppConfig } from '../config/config.ts';
 import { log } from '../log.ts';
 import { NO_SOURCES, type StatusSources, systemStatus } from '../system/status.ts';
 import { checkAccess } from './access-control.ts';
+import { embeddedStatic, serveEmbedded } from './embedded-static.ts';
 import { ParamError } from './params.ts';
 import { serveStatic } from './static.ts';
 
@@ -52,8 +53,15 @@ function createApp(config: AppConfig, deps: AppDeps): Hono {
     const lower = path.toLowerCase();
     const isApi = lower === '/api' || lower.startsWith('/api/');
     const isPage = (method === 'GET' || method === 'HEAD') && !isApi;
-    if (isPage && config.staticDir !== null) {
-      const res = await serveStatic(config.staticDir, path, c.req.raw);
+    if (isPage) {
+      // 화면 폴더가 있으면 폴더(소스 실행·DEV_AGENT_STATIC_DIR), 없으면 실행 파일에 넣은 화면(릴리스 빌드)
+      const embedded = embeddedStatic();
+      const res =
+        config.staticDir !== null
+          ? await serveStatic(config.staticDir, path, c.req.raw)
+          : embedded !== null
+            ? await serveEmbedded(embedded, path, c.req.raw)
+            : null;
       if (res !== null) {
         return res;
       }

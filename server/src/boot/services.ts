@@ -44,6 +44,7 @@ import { TelegramMessenger } from '../messenger/telegram/adapter.ts';
 import { Notifications } from '../notify/notifications.ts';
 import { AlertService } from '../ops/alerts.ts';
 import { Doctor } from '../ops/doctor.ts';
+import { supervised } from '../platform/run-mode.ts';
 import { ResearchAttachments } from '../research/attachments.ts';
 import { ResearchJobStore } from '../research/job-store.ts';
 import { ResearchScheduler } from '../research/scheduler.ts';
@@ -190,6 +191,7 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     notifications,
     models: () => agentConfig.models(),
     usage,
+    supervised: supervised(config.runMode),
   });
 
   // ── 자기 대화 명령: 첫 단어로 이슈·질문·작업을 나누고, 버튼 눌림·답장 입력은 선택지 라우터로
