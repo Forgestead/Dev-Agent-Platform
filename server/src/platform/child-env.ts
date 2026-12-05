@@ -9,6 +9,8 @@ import type { EnvMap } from '../config/env.ts';
  *
  * 목록은 이름 규칙(`*_TOKEN` 등)이 아니라 설정 키 기준이다: `CLAUDE_CODE_OAUTH_TOKEN`·`NPM_TOKEN`
  * 처럼 자식이 정당하게 쓰는 변수까지 지우지 않으려고. 새 비밀 설정 키가 생기면 여기에 더한다.
+ * gh 가 읽는 `GH_TOKEN` 류는 앱이 아니라 사용자의 것이라 여기 두지 않는다 — 이슈 에이전트·질의 세션과 검증 명령에서만
+ * 자격 차단(`platform/credential-block.ts`)이 지운다.
  */
 export const SECRET_KEYS: readonly string[] = [
   // DB_*·SPRING_DATASOURCE_*: 2.x 의 `.env` 나 환경에 값이 남아 있을 수 있어 그대로 지운다
@@ -19,10 +21,6 @@ export const SECRET_KEYS: readonly string[] = [
   'SPRING_DATASOURCE_USERNAME',
   'SPRING_DATASOURCE_PASSWORD',
   'GITHUB_TOKEN',
-  // gh CLI 가 읽는 토큰: 세션(또는 세션이 돌린 스크립트)이 사용자의 gh 인증으로 푸시·병합하지 못하게(설계서 9-1)
-  'GH_TOKEN',
-  'GH_ENTERPRISE_TOKEN',
-  'GITHUB_ENTERPRISE_TOKEN',
   'TELEGRAM_BOT_TOKEN',
   'GITLAB_TOKEN',
 ];

@@ -15,11 +15,13 @@ test('앱 설정의 비밀 키를 목록이 덮는다', () => {
   }
 });
 
-test('gh·GitHub Enterprise 토큰도 지운다(세션이 사용자의 gh 인증으로 푸시·병합하지 못하게)', () => {
+test('gh·GitHub Enterprise 토큰은 앱 비밀이 아니라 남긴다(이슈·질의 세션과 검증 명령에서만 자격 차단이 지운다)', () => {
   for (const key of ['GH_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN']) {
-    expect(SECRET_KEYS, key).toContain(key);
+    expect(SECRET_KEYS, key).not.toContain(key);
+    expect(isSecretKey(key), key).toBe(false);
   }
-  expect(cleanEnv({ GH_TOKEN: 'x', gh_enterprise_token: 'y', GITHUB_ENTERPRISE_TOKEN: 'z', PATH: '/bin' })).toEqual({ PATH: '/bin' });
+  const env = { GH_TOKEN: 'x', gh_enterprise_token: 'y', GITHUB_ENTERPRISE_TOKEN: 'z', PATH: '/bin' };
+  expect(cleanEnv(env)).toEqual(env);
 });
 
 test('대소문자 변형도 지우고 나머지는 남긴다', () => {

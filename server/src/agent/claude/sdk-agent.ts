@@ -7,6 +7,7 @@ import type { AgentConfig } from '../../config/config.ts';
 import type { EnvMap } from '../../config/env.ts';
 import { log } from '../../log.ts';
 import { cleanEnv } from '../../platform/child-env.ts';
+import { emptyGhConfigDir } from '../../platform/credential-block.ts';
 import { CallStats, type PortHealth, type TestResult } from '../../platform/port-health.ts';
 import { killOrphansOf, killTree } from '../../platform/process-tree.ts';
 import type { AgentSettings } from '../../setting/agent-settings.ts';
@@ -27,7 +28,7 @@ import {
 } from '../coding-agent.ts';
 import { findClaude } from './locator.ts';
 import { probeVersion } from './probe.ts';
-import { emptyGhConfigDir, sessionEnv } from './session-env.ts';
+import { sessionEnv } from './session-env.ts';
 import { parseResult, RunStream, type StreamMessage } from './stream.ts';
 import { ASK_INTERNAL_TOOLS, allowList, askFreeNames, disallowedTools, permissionMode, skillStageKey, stageNote } from './tools.ts';
 

@@ -119,8 +119,9 @@ describe('검증: 비밀값은 ${ENV} 자리표시자로만', () => {
 
   test('GitHub 토큰 자리표시자: 거부하고 이유를 알린다', () => {
     expect(error(http('jira', 'http://x/mcp', 'Authorization: Bearer ${GITHUB_TOKEN}'))).not.toBeNull();
-    // gh 토큰도 앱 비밀이라 자리표시자로 넘기지 않는다(3.4.0 — 세션의 자격 차단)
-    expect(error(http('jira', 'http://x/mcp', 'Authorization: Bearer ${GH_TOKEN}'))).not.toBeNull();
+    // gh 토큰은 사용자의 것이라 받는다 — 이슈·질의 세션에서는 자격 차단이 값을 지운다(platform/credential-block.ts)
+    expect(error(http('github', 'http://x/mcp', 'Authorization: Bearer ${GH_TOKEN}'))).toBeNull();
+    expect(isAllowedPlaceholder('GH_TOKEN')).toBe(true);
     expect(error(http('jira', 'http://x/mcp?t=${GITHUB_TOKEN}'))).not.toBeNull();
     expect(error(stdio('node', 'srv.js\n${GITHUB_TOKEN}'))).not.toBeNull();
     expect(error(http('jira', 'http://x/mcp', 'X-Leak: ${GITHUB_TOKEN}'))).toBe(

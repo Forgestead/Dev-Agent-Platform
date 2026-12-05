@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 
 import type { VerifyConfig } from '../config/issue.ts';
 import { cleanEnv } from '../platform/child-env.ts';
+import { blockCredentials, emptyGhConfigDir } from '../platform/credential-block.ts';
 import { isWindows, shellLine, viaShell } from '../platform/os.ts';
 import { killTree } from '../platform/process-tree.ts';
 import { type IssueSession, sessionRef } from './session.ts';
@@ -16,6 +17,7 @@ import { section } from './texts.ts';
  * - 프로젝트 빌드 명령 — `ISSUE_VERIFY_COMMANDS` 의 프로젝트별 명령, 없으면 pom.xml → `mvn -o -q compile`, gradle → `gradlew compileJava`
  *
  * 리뷰어 프롬프트 생성과 판정 해석도 여기 둔다. 실행 중 중단이 요청되면 돌던 검사를 죽이고 다음 검사로 넘어가지 않는다.
+ * 검사 명령은 자격 차단 환경(`platform/credential-block.ts`)에서 돈다 — `GH_TOKEN`·ssh-agent 가 있어야 하는 빌드는 여기서 실패한다.
  *
  * 보고서 글(`[OK]/[SKIP]/[FAIL]`, 검사 이름, 건너뜀·타임아웃 문구)과 리뷰어 프롬프트는 화면 계약이다 —
  * 에이전트 화면의 검증 탭이 이 틀로 배지를 그리고, 질의 검증도 `parseVerdict` 를 다시 쓴다.
@@ -214,7 +216,8 @@ export class VerifyService {
     const t0 = this.#now();
     const done = (ok: boolean, skipped: boolean, output: string): Check => ({ name, ok, skipped, output, elapsedMs: this.#now() - t0 });
 
-    const env = cleanEnv();
+    // 세션이 고친 빌드 스크립트를 봇이 돌린다 — 이슈 세션과 같은 자격 차단(사용자의 git·gh 인증을 실수로 쓰지 않게)
+    const env = blockCredentials(cleanEnv(), emptyGhConfigDir());
     // 데몬 금지(남은 데몬이 작업 폴더의 파일을 잡는다). Windows 는 환경변수 이름의 대소문자를 가리지 않는다
     const gradleOpts = (isWindows() ? Object.keys(env).find((k) => k.toUpperCase() === 'GRADLE_OPTS') : undefined) ?? 'GRADLE_OPTS';
     env[gradleOpts] = `${env[gradleOpts] ?? ''} -Dorg.gradle.daemon=false`.trim();
