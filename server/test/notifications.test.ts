@@ -47,6 +47,16 @@ describe('이슈 안내문 분류', () => {
     expect(issueLevel('설계안 shop#12 — 로그인 오류')).toBe('wait');
   });
 
+  test('PR 뒤 알림 수준: 맨 앞에서 가른다(이슈 제목의 「실패」에 끌려가지 않게)', () => {
+    expect(issueLevel('병합 대기 acme/shop#1: CI 시간 초과(60분)')).toBe('wait');
+    expect(issueLevel('병합 대기 acme/shop#1: 봇 검사 실패 — 변경은 작업트리에 남김')).toBe('wait');
+    expect(issueLevel('PR 올림 acme/shop#1 — 로그인 실패 수정')).toBe('info');
+    expect(issueLevel('CI 수정 푸시 acme/shop#1 (1회차) — 실패 수정')).toBe('info');
+    expect(issueLevel('피드백 반영 푸시 acme/shop#1')).toBe('info');
+    expect(issueLevel('예상하지 못한 병합 acme/shop#1 — 봇이 부르지 않은 병합')).toBe('warn');
+    expect(issueLevel('완료 acme/shop#1 병합 → develop')).toBe('ok');
+  });
+
   test('실패·경고·완료 수준', () => {
     expect(issueLevel('실패 shop#12 (FIXING)')).toBe('err');
     expect(issueLevel('⚠️ 푸시 실패 shop#12')).toBe('err');

@@ -120,10 +120,25 @@ export function issueLink(text: string | null | undefined): string {
   return m === null ? '/agent' : `/agent#ref=${encodeURIComponent(m[1]!)}`;
 }
 
+/**
+ * 이슈 제목의 낱말(「실패」·「중단」)에 끌려가지 않게 맨 앞에서 가르는 첫 줄 머리(정한 것 (o)).
+ * 자동 진행 알림(설정 → 이슈 자동화)과 PR 뒤 진행 알림은 기다리지 않으니 info, 병합 대기는 사람을 기다리니 wait.
+ */
+const LEVEL_PREFIXES: readonly (readonly [string, string])[] = [
+  ['병합 대기', 'wait'],
+  ['예상하지 못한 병합', 'warn'],
+  ['설계안(자동 진행)', 'info'],
+  ['수정 완료(자동 진행)', 'info'],
+  ['PR 올림', 'info'],
+  ['CI 수정 푸시', 'info'],
+  ['피드백 반영 푸시', 'info'],
+];
+
 export function issueLevel(title: string): string {
-  // 자동 진행 알림(설정 → 이슈 자동화)은 기다리지 않으니 info. 이슈 제목에 「실패」가 있어도 실패 알림이 아니라 맨 앞에서 가른다
-  if (title.startsWith('설계안(자동 진행)') || title.startsWith('수정 완료(자동 진행)')) {
-    return 'info';
+  for (const [prefix, level] of LEVEL_PREFIXES) {
+    if (title.startsWith(prefix)) {
+      return level;
+    }
   }
   if (title.includes('실패')) {
     return 'err';

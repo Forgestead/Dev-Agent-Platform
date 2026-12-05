@@ -37,6 +37,8 @@ export const ABORT: ReadonlySet<string> = new Set([
 ]);
 export const STATUS: ReadonlySet<string> = new Set(['상태', 'status', '진행상황', '현황']);
 export const DIFF: ReadonlySet<string> = new Set(['diff', '디프', '변경내용', '변경내용보여줘', '코드보여줘', 'diff보여줘']);
+/** 병합 대기에서만 먹는 낱말(정한 것 (k)). APPROVE(진행·네·확인)는 병합으로 읽지 않는다(§1-4). */
+export const MERGE: ReadonlySet<string> = new Set(['병합', '머지', 'merge']);
 /** 자기 대화에서 피드백 문장을 보낼 때 붙이는 접두어(대시보드 입력은 접두어 없이 전부 피드백). */
 const FEEDBACK_PREFIX: readonly string[] = ['피드백:', '피드백 :', '피드백：', '피드백 ', 'fb:', 'fb ', 'feedback:', 'feedback '];
 
@@ -141,7 +143,7 @@ export function parseSelfReply(text: string | null | undefined): string | null {
     return null;
   }
   const key = norm(t);
-  if (APPROVE.has(key) || ABORT.has(key) || STATUS.has(key) || DIFF.has(key)) {
+  if (APPROVE.has(key) || ABORT.has(key) || STATUS.has(key) || DIFF.has(key) || MERGE.has(key)) {
     return t;
   }
   if (t === '이슈' || t.startsWith('이슈 ')) {
@@ -386,4 +388,123 @@ export function abbreviate(s: string | null | undefined, n: number): string {
     return '';
   }
   return s.length > n ? `${s.slice(0, n)}…` : s;
+}
+
+// ---------------------------------------------------------------- PR 뒤(3.5.0): 답변 낱말 · 병합 대기 까닭 · 알림 글
+
+/** 화면·알림에 보이는 짧은 SHA(앞 7자). 없으면 빈 글. */
+export function shortSha(sha: string | null | undefined): string {
+  return (sha ?? '').slice(0, 7);
+}
+
+/** `병합 shop#1`(병합 낱말 하나 + 참조 하나)을 `shop#1 병합` 으로 — `splitSessionRef` 는 참조가 앞에 있어야 읽는다. 그 밖은 그대로. */
+export function normalizeMergeReply(text: string): string {
+  const m = /^\s*(\S+)\s+([A-Za-z0-9_.\-/]*#\d+)\s*$/.exec(text);
+  return m !== null && MERGE.has(norm(m[1]!)) ? `${m[2]} ${m[1]}` : text;
+}
+
+/** 수정 세션 결과의 `## 반박` 절(고치지 않은 까닭). 제목이 없거나, 비었거나, 「없음」이면 null. */
+export function rebuttalOf(text: string | null | undefined): string | null {
+  if (text == null) {
+    return null;
+  }
+  const body = sectionBody(text, '반박'); // section() 은 제목이 없으면 글 전체를 돌려준다 — 그것으로 판정하지 않는다
+  return body === null || body === '' || /^[-\s.]*없음[.\s]*$/.test(body) ? null : body;
+}
+
+// 병합 대기(MERGE_WAIT)의 까닭 — `issue_session.wait_reason` 에 저장하고 알림 첫 줄·화면·재촉이 다시 쓴다(정한 것 (a))
+export const REASON_NO_REVIEW = 'CI 통과 — 리뷰 미구현, 사람 확인';
+export const REASON_NO_CHECKS = '기계로 확인할 수 없음(CI 도 검사 명령도 없음)';
+export const REASON_NO_RUN = 'CI 가 돌지 않음(10분 안에 체크가 생기지 않음)';
+export const REASON_DIRTY = '충돌 — 기준 브랜치와 겹칩니다. GitHub 에서 풀어 주세요(봇의 충돌 해결은 다음 판)';
+export const REASON_AUTOMATION_OFF = 'PR 뒤 자동화 꺼짐';
+export const REASON_LOCAL_PASS = '검사 명령 통과(CI 없음) — 리뷰 미구현, 사람 확인';
+export const REASON_LIMIT = '사용량 한도로 멈춤';
+export const REASON_NOTHING = '고칠 것을 찾지 못함';
+export const REASON_CHECKS_FAILED = '봇 검사 실패(한 번 더 고쳐도) — 변경은 작업트리에 남김';
+export const REASON_MERGE_UNKNOWN = '재시작으로 병합 결과를 모름 — 다음 확인이 병합 여부를 봅니다';
+
+/** 목록을 다섯 개까지 쉼표로 잇고, 넘으면 「외 N개」. */
+function listUpTo5(items: readonly string[]): string {
+  return items.length <= 5 ? items.join(', ') : `${items.slice(0, 5).join(', ')} 외 ${items.length - 5}개`;
+}
+
+export function reasonTimeout(min: number): string {
+  return `CI 시간 초과(${min}분)`;
+}
+
+export function reasonFixMax(max: number): string {
+  return `CI 실패 — 자동 수정 ${max}회를 다 씀`;
+}
+
+export function reasonForeign(sha: string): string {
+  return `다른 커밋이 들어옴(${shortSha(sha)}) — 받아들일지 정해 주세요`;
+}
+
+export function reasonRebuttal(text: string): string {
+  return `수정 세션이 고치지 않음(반박): ${abbreviate(text, 300)}`;
+}
+
+export function reasonRestart(local: readonly string[]): string {
+  return local.length === 0 ? '재시작으로 수정이 끊김' : `재시작으로 수정이 끊김 — 안 올린 변경: ${listUpTo5(local)}`;
+}
+
+export function reasonFixFailed(message: string): string {
+  return `수정 세션 실패: ${abbreviate(message, 200)} — 변경은 작업트리에 남김`;
+}
+
+export function reasonPushFailed(message: string): string {
+  return `푸시 실패: ${abbreviate(message, 200)} — 커밋을 풀어 변경을 작업트리에 남김`;
+}
+
+export function reasonSyncFailed(local: readonly string[]): string {
+  return `원격과 맞추지 못함${local.length === 0 ? '' : `(안 올린 변경: ${listUpTo5(local)})`} — 「피드백」으로 다시 시키거나 중단하세요`;
+}
+
+export function reasonWorktree(message: string): string {
+  return `작업트리를 다시 만들지 못함: ${abbreviate(message, 200)}`;
+}
+
+/** 병합 호출 실패. 405(허용하지 않는 병합 방식)면 설정을 보라고 덧붙인다 — 다른 방식으로 저절로 다시 시도하지 않는다(정한 것 (j)). */
+export function reasonMergeFailed(status: number, message: string): string {
+  return `병합 실패(${status}): ${abbreviate(message, 200)}${status === 405 ? ' — 병합 방식을 확인하세요(설정 → 대상 프로젝트)' : ''}`;
+}
+
+/** 병합 대기 알림에 싣는 것. */
+export interface MergeWaitInfo {
+  /** `group/repo#12` */
+  readonly ref: string;
+  readonly title: string | null;
+  /** 까닭(`REASON_*`·`reason*()`) */
+  readonly reason: string;
+  readonly prUrl: string | null;
+  /** 보여 주는 PR head(전체 SHA) */
+  readonly headSha: string | null;
+  /** PR 의 대상 브랜치 */
+  readonly base: string | null;
+  /** GitHub `mergeStateStatus`(CLEAN·BLOCKED·DIRTY …) */
+  readonly mergeState: string | null;
+  readonly port: number;
+  readonly sessionId: number;
+}
+
+/**
+ * 병합 대기 알림. 첫 줄 `병합 대기 <ref>: <까닭>`(알림함 수준 wait — `issueLevel` 이 맨 앞에서 가른다).
+ * 보호 규칙이 막으면(BLOCKED) GitHub 에서 직접 병합하라고, 충돌(DIRTY)이면 봇이 기준 브랜치를 합쳐 주지 않는다고 적는다(정한 것 (d)·(bi)).
+ */
+export function mergeWaitText(i: MergeWaitInfo): string {
+  const lines = [`병합 대기 ${i.ref}: ${i.reason}`];
+  if (i.title !== null) {
+    lines.push(`제목: ${i.title}`);
+  }
+  if (i.prUrl !== null) {
+    lines.push(`PR: ${i.prUrl} (head ${shortSha(i.headSha)} → ${i.base ?? '?'})`);
+  }
+  if (i.mergeState === 'BLOCKED') {
+    lines.push('GitHub 규칙이 병합을 막고 있습니다(승인 필요 등) — GitHub 에서 직접 병합하세요. 병합되면 확인이 알아채고 정리합니다.');
+  } else if (i.mergeState === 'DIRTY') {
+    lines.push('「피드백」으로 수정을 시킬 수는 있지만 봇이 기준 브랜치를 합쳐 주지 않습니다 — 충돌은 GitHub 에서 풀어 주세요.');
+  }
+  lines.push(`답변: 「병합 ${i.ref}」 / 「피드백: …」 / 「중단」  (화면 http://localhost:${i.port}/agent#s=${i.sessionId})`);
+  return lines.join('\n');
 }

@@ -24,6 +24,12 @@ export interface WaitTarget {
   readonly state: string;
   /** 그 시점의 대기 세대(지난 버튼을 가리는 데 쓴다) */
   readonly generation: number;
+  /** 병합 대기: 보여 준 head(전체 SHA) — 메신저 병합 확인 글에 7자로 싣는다 */
+  readonly sha?: string | null;
+  /** 병합 대기: PR 의 대상 브랜치 */
+  readonly base?: string | null;
+  /** 병합 대기: GitHub 규칙이 막음(BLOCKED) — 병합 버튼을 그리지 않는다 */
+  readonly blocked?: boolean;
 }
 
 /**
