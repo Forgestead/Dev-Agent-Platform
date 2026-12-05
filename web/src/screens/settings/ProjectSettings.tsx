@@ -107,7 +107,7 @@ export function ProjectSettings({ path, reload }: { readonly path: string; reado
           autoComplete="off"
           spellCheck={false}
           value={deploy}
-          placeholder="비우면 자동(main → master → 기본 브랜치)"
+          placeholder="비우면 자동(기본 브랜치가 main·master 면 그것, 아니면 main → master → 기본 브랜치)"
           onChange={(e) => setDeploy(e.target.value)}
         />
         <span className="hint">hotfix 가 갈라지고 PR 을 올리는 곳 · 지금 {view?.deployBranch ?? '—'}</span>

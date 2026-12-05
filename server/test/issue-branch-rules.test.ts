@@ -7,7 +7,7 @@ import { DESIGN, type Harness, harness, issue, result, SUMMARY } from './support
 /**
  * 브랜치 규칙(설계서 4절):
  * - 보통 작업은 개발 브랜치(설정, 없으면 기본 브랜치)에서 갈라지고 그리로 PR 을 올린다.
- * - hotfix 는 배포 브랜치(설정, 없으면 main → master → 기본)에서 갈라지고 그리로 PR 을 올린다.
+ * - hotfix 는 배포 브랜치(설정, 없으면 기본 브랜치가 main·master 면 그것, 아니면 main → master → 기본)에서 갈라지고 그리로 PR 을 올린다.
  * - 세션 기준은 시작할 때 정해 두고 끝까지 쓴다.
  * 하네스의 acme/shop 은 ISSUE_PROJECTS 로 넣은 「이미 있던」 프로젝트다(추가 때의 감지가 돌지 않는다).
  */

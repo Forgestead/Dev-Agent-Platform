@@ -169,7 +169,7 @@ export interface BundleImportResult {
 export interface ProjectBranchSettings {
   /** 개발 브랜치 — 보통 작업이 갈라지고 Draft PR 을 올리는 곳. 없으면 저장소 기본 브랜치. */
   readonly devBranch?: string;
-  /** 배포 브랜치 — hotfix 가 갈라지고 PR 을 올리는 곳. 없으면 main → master → 기본 브랜치 순으로 찾는다. */
+  /** 배포 브랜치 — hotfix 가 갈라지고 PR 을 올리는 곳. 없으면 기본 브랜치가 main·master 면 그것, 아니면 main → master → 기본 브랜치 순으로 찾는다. */
   readonly deployBranch?: string;
 }
 

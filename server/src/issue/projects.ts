@@ -42,7 +42,7 @@ export const ORG_REJECTED = '조직 저장소는 대상으로 할 수 없습니�
 export const PROJECT_CACHE_MS = 600_000;
 /** 새로 추가한 프로젝트에서 개발 브랜치로 찾아볼 이름(차례대로). 기본 브랜치에 닿으면 멈춘다. */
 export const DEV_BRANCH_CANDIDATES: readonly string[] = ['develop', 'dev'];
-/** 배포 브랜치를 정하지 않았을 때 찾아볼 이름(차례대로, 없으면 기본 브랜치). */
+/** 배포 브랜치를 정하지 않았을 때 찾아볼 이름(차례대로, 없으면 기본 브랜치). 기본 브랜치가 이 중 하나면 찾지 않고 그것을 쓴다. */
 export const DEPLOY_BRANCH_CANDIDATES: readonly string[] = ['main', 'master'];
 
 // ---------------------------------------------------------------- 설정 저장소(bot_setting)
@@ -520,7 +520,11 @@ export class IssueProjects {
     return this.settingsOf(path).devBranch ?? (await this.project(path)).defaultBranch;
   }
 
-  /** 배포 브랜치: 설정, 없으면 main → master → 기본 브랜치(찾은 값은 10분 기억, 다시 찾기가 실패하면 지난 값). hotfix 가 쓴다. */
+  /**
+   * 배포 브랜치: 설정, 없으면 기본 브랜치가 main·master 면 그것, 아니면 main → master → 기본 브랜치
+   * (찾은 값은 10분 기억, 다시 찾기가 실패하면 지난 값). hotfix 가 쓴다.
+   * 기본 브랜치가 master 인 저장소에 옛 main 이 남아 있어도 main 으로 가지 않게 기본 브랜치를 먼저 본다.
+   */
   async deployBranch(path: string): Promise<string> {
     const saved = this.settingsOf(path).deployBranch;
     if (saved !== undefined) {
@@ -534,13 +538,12 @@ export class IssueProjects {
     }
     try {
       let branch = p.defaultBranch;
-      for (const name of DEPLOY_BRANCH_CANDIDATES) {
-        if (name === p.defaultBranch) {
-          break;
-        }
-        if (await this.#github.branchExists(p.path, name)) {
-          branch = name;
-          break;
+      if (!DEPLOY_BRANCH_CANDIDATES.includes(p.defaultBranch)) {
+        for (const name of DEPLOY_BRANCH_CANDIDATES) {
+          if (await this.#github.branchExists(p.path, name)) {
+            branch = name;
+            break;
+          }
         }
       }
       this.#deployCache.set(key, { at: this.#now(), branch });

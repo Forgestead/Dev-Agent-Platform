@@ -783,6 +783,22 @@ describe('대상 프로젝트 — 개발·배포 브랜치(설계서 4절)', () 
     expect(server.requests.some((r) => r.pathAndQuery.startsWith('/repos/me/m/branches/'))).toBe(false);
   });
 
+  test('배포 브랜치: 기본 브랜치가 master 면 남아 있는 옛 main 이 있어도 master', async () => {
+    store('me/legacy');
+    server.on('GET /repos/me/legacy', repoWithDefault('me/legacy', 4, 'master'));
+    server.on('GET /repos/me/legacy/branches/main', branchOk('main'));
+
+    expect(await projects.deployBranch('me/legacy')).toBe('master');
+    expect(server.requests.some((r) => r.pathAndQuery.startsWith('/repos/me/legacy/branches/'))).toBe(false);
+
+    // 기본 브랜치가 둘 다 아니면 main → master 순서
+    store('me/legacy', 'me/both');
+    server.on('GET /repos/me/both', repoWithDefault('me/both', 5, 'develop'));
+    server.on('GET /repos/me/both/branches/main', branchOk('main'));
+    server.on('GET /repos/me/both/branches/master', branchOk('master'));
+    expect(await projects.deployBranch('me/both')).toBe('main');
+  });
+
   test('저장소 정보는 10분 뒤 다시 읽고, 다시 읽기가 실패하면 지난 값을 쓴다', async () => {
     stubProject('me/ok', 7);
     await projects.project('me/ok');
