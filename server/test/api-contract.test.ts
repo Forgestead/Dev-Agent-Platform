@@ -42,14 +42,25 @@ describe('화면 목록', () => {
   });
 
   // 알림함·메신저 글의 링크는 화면 주소(`/agent#…`)로 만든다. 옛 문서 주소(`/agent.html#…`)는 예전 기록을 위해 서버가 넘길 뿐이다
-  test('서버 코드는 옛 문서 주소로 링크를 만들지 않는다(넘기는 곳만 안다)', () => {
-    const src = join(import.meta.dir, '../src');
-    const allowed = new Set(['api/screens.ts', 'http/screens.ts']);
-    const old = new RegExp(`/(${SCREENS.map((s) => s.id).join('|')})\\.html`);
-    const offenders = readdirSync(src, { recursive: true, encoding: 'utf8' })
-      .map((f) => f.replaceAll('\\', '/'))
-      .filter((f) => f.endsWith('.ts') && !allowed.has(f))
-      .filter((f) => readFileSync(join(src, f), 'utf8').split('\n').some((line) => old.test(line) && !line.includes('옛')));
+  test('서버 코드·스크립트는 옛 문서 주소로 링크를 만들지 않는다(넘기는 곳만 안다)', () => {
+    const allowed = new Set(['src/api/screens.ts', 'src/http/screens.ts']);
+    const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const old = new RegExp(SCREENS.map((s) => escape(s.page)).join('|'));
+    // 주석은 보지 않는다(옛 주소를 설명하는 글) — 코드 줄만
+    const comment = /^\s*(\/\/|\/\*|\*)/;
+    const offenders: string[] = [];
+    for (const dir of ['src', 'scripts']) {
+      for (const f of readdirSync(join(import.meta.dir, '..', dir), { recursive: true, encoding: 'utf8' })) {
+        const rel = `${dir}/${f.replaceAll('\\', '/')}`;
+        if (!rel.endsWith('.ts') || allowed.has(rel)) {
+          continue;
+        }
+        const lines = readFileSync(join(import.meta.dir, '..', rel), 'utf8').split('\n');
+        if (lines.some((line) => !comment.test(line) && old.test(line))) {
+          offenders.push(rel);
+        }
+      }
+    }
     expect(offenders).toEqual([]);
   });
 });
