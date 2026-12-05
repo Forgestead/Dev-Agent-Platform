@@ -71,6 +71,10 @@ test('앱과 개발 도구를 실행하는 스크립트는 Bun 의 자동 .env �
   for (const [name, command] of running) {
     expect(command, name).toContain('--no-env-file');
   }
+  // 시험 스크립트도(`bun run test`·`bun --cwd server test` 는 이 스크립트를 돌린다 — 시험이 .env 의 토큰을 받지 않게). 화면 앱도 같다
+  const web = JSON.parse(readFileSync(resolve(import.meta.dir, '../../web/package.json'), 'utf8')) as { scripts: Record<string, string> };
+  expect(pkg.scripts.test).toBe('bun test --no-env-file');
+  expect(web.scripts.test).toBe('bun test --no-env-file');
   // 빌드한 실행 파일도 실행한 폴더의 .env·bunfig 를 읽지 않는다(scripts/build.ts 의 compile 옵션)
   const build = readFileSync(resolve(import.meta.dir, '../scripts/build.ts'), 'utf8');
   expect(build).toContain('autoloadDotenv: false');
