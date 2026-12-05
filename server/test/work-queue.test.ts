@@ -119,4 +119,27 @@ describe('작업 줄', () => {
     await q.idle();
     expect(log).toEqual(['부모', '자식', '손자']);
   });
+
+  test('slot:false 는 동시 개수를 기다리지 않는다 — 같은 세션 순서는 지킨다', async () => {
+    const q = new WorkQueue(1);
+    const long = gate();
+    const log: string[] = [];
+    q.submitFor(1, async () => {
+      log.push('분석 시작');
+      await long.done;
+    });
+    q.submitFor(2, () => void log.push('병합'), { slot: false }); // 자리를 기다리지 않는다
+    q.submitFor(3, () => void log.push('다른 분석')); // 자리를 기다린다
+    await tick();
+    // 순서는 요점이 아니다(자리를 기다리지 않는 쪽이 마이크로태스크 하나 먼저 돈다) — 「다른 분석」은 아직이다
+    expect([...log].sort()).toEqual(['병합', '분석 시작'].sort());
+    expect(q.isBusy(1)).toBe(true);
+    q.submitFor(1, () => void log.push('같은 세션 뒤 것'), { slot: false });
+    await tick();
+    expect(log).toHaveLength(2); // 같은 세션은 앞 작업을 기다린다
+    long.open();
+    await q.idle();
+    expect(log).toContain('같은 세션 뒤 것');
+    expect(log).toContain('다른 분석');
+  });
 });

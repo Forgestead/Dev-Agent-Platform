@@ -11,7 +11,7 @@ import type { IssueAutomation } from './automation.ts';
 import { CLAUDE, ERROR, GIT, INFO, type IssueEventBus, type IssueEventView, REMOTE, REPLY, STATE } from './event-bus.ts';
 import type { GitRunner } from './git-runner.ts';
 import { type GitHubClient, type Issue, isClosed, isTrustedAssociation, ownerRepo, type Project } from './github-client.ts';
-import type { IssueNotifier } from './notifier.ts';
+import type { IssueNotifier, WaitTarget } from './notifier.ts';
 import type { AddResult, IssueProjects, OwnRepo } from './projects.ts';
 import type { IssuePrompts } from './prompts.ts';
 import type { IssueReferences } from './references.ts';
@@ -19,13 +19,17 @@ import type { IssueSessionStore } from './session-store.ts';
 import {
   ABORTED,
   ANALYZING,
+  CI_WAIT,
   DESIGN_WAIT,
   DONE,
   FAILED,
   FIXING,
+  holdsSlot,
   type IssueSession,
   isActive,
+  isPrStage,
   isWaiting,
+  MERGE_WAIT,
   NEW,
   PREPARING,
   PUSHING,
@@ -55,10 +59,12 @@ import {
   isVerifyOnly,
   lastLine,
   looksLikeSentence,
+  MERGE,
   norm,
   parseSelfReply,
   parseWorkType,
   section,
+  shortSha,
   splitSessionRef,
   STATUS,
   uniqueBranch,
@@ -73,11 +79,14 @@ import { WorkQueue } from './work-queue.ts';
  * 이슈 스캔(라벨) → NEW 큐 → [ANALYZING] 소스 준비 + 원인 분석·설계 → 알림 → DESIGN_WAIT
  *   ↳ 답변 「진행」 → [FIXING] 코드 수정 → [VERIFYING] 검사 + 독립 리뷰 → 변경 요약 알림 → REVIEW_WAIT
  *   ↳ 답변 「진행」 → [PUSHING] 컨벤션 브랜치 커밋·푸시 → 이슈 코멘트·Draft PR → DONE
+ *   ↳ (PR 뒤 자동화) [PUSHING] → 일반 PR → [CI_WAIT] 1분 확인 ─(실패)→ [PR_FIXING] → 푸시 → CI_WAIT
+ *                                              └(통과·사람 판단)→ MERGE_WAIT ─「병합」→ [MERGING] → DONE
  *   ↳ 그 외 답변 = 피드백 → 같은 에이전트 세션에 이어서 재설계·재수정
  *   ↳ 「중단」 → ABORTED (작업트리 정리)
  * ```
  *
  * 긴 작업(분석·수정·검증·푸시)은 작업 줄(`WorkQueue`)에서 돈다: 같은 세션은 순서대로, 다른 세션끼리는 `concurrency` 건까지.
+ * CI_WAIT·MERGE_WAIT 는 그 칸을 차지하지 않는다(`holdsSlot`) — 사람·CI 를 기다리는 동안 다음 이슈가 돈다.
  * 사용자 확인은 자기 대화와 에이전트 화면에서만 받는다. **상태 전이는 반드시 `#transition` 을 거친다**(이벤트 기록).
  *
  * 다른 흐름과 겹칠 수 있는 자리(선분석 ↔ 중단, 스캔 ↔ 수동 시작)는 DB 의 조건부 쓰기(`claimState`·`updateIf`)로 한쪽만 이긴다.
@@ -131,7 +140,7 @@ export type ReplyOutcome =
   | 'NO_WAITING';
 
 /** 검증(플랫폼 검사 + 리뷰어 프롬프트). */
-export type IssueVerifier = Pick<VerifyService, 'enabled' | 'runChecks' | 'reviewerPrompt'>;
+export type IssueVerifier = Pick<VerifyService, 'enabled' | 'runChecks' | 'reviewerPrompt' | 'runCommand' | 'configuredCommand'>;
 
 export interface IssueAgentDeps {
   readonly config: IssueConfig;
@@ -139,7 +148,22 @@ export interface IssueAgentDeps {
   readonly port: number;
   readonly github: Pick<
     GitHubClient,
-    'requiresTrustedAuthor' | 'openIssues' | 'recentOpenIssues' | 'issue' | 'createIssue' | 'issueNotes' | 'comment' | 'createPullRequest'
+    | 'requiresTrustedAuthor'
+    | 'openIssues'
+    | 'recentOpenIssues'
+    | 'issue'
+    | 'createIssue'
+    | 'issueNotes'
+    | 'comment'
+    | 'openPullRequest'
+    | 'pullStatus'
+    | 'requiredChecks'
+    | 'activeWorkflows'
+    | 'jobLogTail'
+    | 'mergePullRequest'
+    | 'closeIssue'
+    | 'deleteBranch'
+    | 'mergeOptions'
   >;
   readonly git: Pick<
     GitRunner,
@@ -155,6 +179,16 @@ export interface IssueAgentDeps {
     | 'changedFiles'
     | 'commitAndPush'
     | 'branchName'
+    | 'commitAndPushFollowUp'
+    | 'syncToRemote'
+    | 'prepareFromBranch'
+    | 'headSha'
+    | 'changedSince'
+    | 'rangeDiff'
+    | 'filesAt'
+    | 'pathsAt'
+    | 'mergeTreeConflicts'
+    | 'checkTree'
   >;
   readonly agent: CodingAgent;
   readonly sessions: IssueSessionStore;
@@ -167,8 +201,8 @@ export interface IssueAgentDeps {
   readonly usage: { isLimited(): boolean; limitUntilText(): string | null };
   readonly models: () => AgentModels;
   readonly alerts: Alerts;
-  /** 설정 → 이슈 자동화: PR 전 두 확인의 자동 통과(판정할 때마다 읽는다). */
-  readonly automation: Pick<IssueAutomation, 'autoDesign' | 'autoReview'>;
+  /** 설정 → 이슈 자동화: PR 전 두 확인의 자동 통과, PR 뒤 자동화와 그 상한(판정할 때마다 읽는다). */
+  readonly automation: Pick<IssueAutomation, 'autoDesign' | 'autoReview' | 'prAutomation' | 'ciTimeoutMin' | 'ciFixMax' | 'deleteBranch'>;
   readonly now?: () => number;
   /** 에이전트 세션 id(UUID)를 만든다. */
   readonly newId?: () => string;
@@ -421,9 +455,12 @@ export class IssueAgentService {
     return this.#waitGenerations.get(id) ?? 0;
   }
 
-  /** 확인 대기 알림: 지금 대기 상태·세대를 실어 보낸다(메신저가 버튼을 그릴 수 있으면 답변 버튼이 붙는다). */
-  #notifyWait(s: IssueSession, text: string): void {
-    this.#d.notifier.sendWait(text, { sessionId: s.id, ref: sessionRef(s), state: s.state, generation: this.#waitGeneration(s.id) });
+  /**
+   * 확인 대기 알림: 지금 대기 상태·세대를 실어 보낸다(메신저가 버튼을 그릴 수 있으면 답변 버튼이 붙는다).
+   * `extra`: 병합 대기의 head·대상 브랜치·막힘(메신저 병합 확인 글·버튼).
+   */
+  #notifyWait(s: IssueSession, text: string, extra: Pick<WaitTarget, 'sha' | 'base' | 'blocked'> = {}): void {
+    this.#d.notifier.sendWait(text, { sessionId: s.id, ref: sessionRef(s), state: s.state, generation: this.#waitGeneration(s.id), ...extra });
   }
 
   /**
@@ -854,13 +891,22 @@ export class IssueAgentService {
     if (active.length === 0) {
       out = `진행 중인 이슈: 없음 (동시 ${this.#concurrency}건)`;
     } else {
-      out = `진행 중 ${active.length}/${this.#concurrency}건`;
+      // 칸(동시 처리 수)은 CI_WAIT·MERGE_WAIT 를 빼고 센다 — PR 단계는 따로 적는다
+      const slots = active.filter(holdsSlot).length;
+      const pr = active.filter(isPrStage).length;
+      out = `진행 중 ${slots}/${this.#concurrency}건${pr > 0 ? ` · PR 진행 ${pr}건` : ''}`;
       for (const s of active) {
         out +=
           `\n• ${sessionRef(s)} — ${abbreviate(s.issueTitle, 50)}` +
           `\n  상태: ${s.state}${this.#queue.isBusy(s.id) ? ' (작업 중)' : ''} · 피드백 ${s.feedbackRounds}회`;
         if (s.branchName !== null) {
           out += ` · 브랜치 ${s.branchName}`;
+        }
+        if (isPrStage(s) && s.prNumber !== null) {
+          out += ` · PR #${s.prNumber}`;
+        }
+        if (s.state === MERGE_WAIT && s.waitReason !== null) {
+          out += ` · 까닭: ${abbreviate(s.waitReason, 60)}`;
         }
       }
     }
@@ -1406,6 +1452,20 @@ export class IssueAgentService {
       await this.#abort(s.id, '사용자 요청');
       return;
     }
+    if (s.state === MERGE_WAIT) {
+      // 병합 대기의 답(병합·피드백)은 아직 받지 않는다 — PR 전 갈래(「진행」 = 푸시, 그 밖 = 추가 수정)로 흘려보내지 않는다
+      events.emit(id, INFO, `병합 대기 답변 — 아직 처리하지 않음: ${abbreviate(raw, 80)}`);
+      notifier.sendSelf(`${PFX}${sessionRef(s)} 병합 대기 — 병합은 GitHub 에서 해 주세요. 지금은 「상태」「diff」「중단」만 받습니다.`);
+      return;
+    }
+    if (!feedback && MERGE.has(key)) {
+      // PR 전 대기로 온 「병합」: 피드백(설계 다시·추가 수정)으로 읽지 않는다
+      events.emit(id, INFO, `PR 전 「병합」 답변 무시: ${abbreviate(raw, 80)}`);
+      notifier.sendSelf(
+        `${PFX}${sessionRef(s)} 는 아직 PR 전(${s.state})이라 병합할 수 없습니다. 병합 대기 중인 이슈라면 「병합 <대상>」(예: 병합 shop#1)으로 보내 주세요.`,
+      );
+      return;
+    }
     if (s.state === REVIEW_WAIT && !feedback && isVerifyOnly(raw)) {
       // 수정 없이 검증만 다시: 플랫폼 검사 + 독립 리뷰어(새 세션). FAIL 이면 평소처럼 자동 재수정으로 이어진다
       events.emit(id, INFO, `검증 재실행 요청(코드 수정 없음): ${abbreviate(raw, 80)}`);
@@ -1816,6 +1876,8 @@ export class IssueAgentService {
       this.#notifyWait(s, `${PFX}작업트리에 변경이 없어 푸시할 내용이 없습니다. 피드백을 주시거나 '중단'해 주세요.`);
       return;
     }
+    // PR 뒤 자동화: PUSHING 에 들어가는 순간의 설정을 세션에 떠 둔다 — 진행 중 세션은 이 값을 따른다(§1-2)
+    s.prAutomation = this.prAutomationOn();
     this.#transition(s, PUSHING);
     const p = await projects.project(s.projectPath);
     let branch = git.branchName(s.workType ?? 'fix', s.issueNumber); // 컨벤션: {유형}/{이슈 번호}
@@ -1853,38 +1915,46 @@ export class IssueAgentService {
     s.branchName = branch;
     s.commitSha = sha;
     sessions.update(s);
-    events.emit(s.id, GIT, `푸시 완료 ${sha} → origin/${branch}`);
+    events.emit(s.id, GIT, `푸시 완료 ${shortSha(sha)} → origin/${branch}`);
 
     const branchUrl = `${p.webUrl}/tree/${branch}`;
     const changeSummary = s.changeSummary ?? '';
     const summary = section(changeSummary, '변경 요약');
     let prUrl: string | null = null;
     let extra = '';
+    const auto = s.prAutomation;
     if (this.#config.createPr) {
       try {
-        const title = `Draft: ${firstLine(commitMsg)}`;
+        const title = auto ? firstLine(commitMsg) : `Draft: ${firstLine(commitMsg)}`;
         const verify = section(changeSummary, '검증 결과');
         // PR 본문에는 이슈를 닫는 참조를 쓰지 않는다(이슈 번호 언급만). 닫기는 커밋 메시지의 Resolves 가 기본 브랜치 병합 때 한다.
         const desc =
           `이슈: #${s.issueNumber}\n브랜치 \`${branch}\` (${s.baseBranch} 기준) → \`${prBase}\`` +
           `\n\n## 변경 요약\n${summary}` +
           (verify.trim() === '' || verify === changeSummary.trim() ? '' : `\n\n## 검증 결과\n${verify}`) +
-          `\n\n---\n_${this.#agentName()} 이슈 에이전트가 생성한 PR입니다. 리뷰 후 Draft 를 해제하세요._`;
-        prUrl = await github.createPullRequest(p.path, branch, prBase, title, desc);
-        s.prUrl = prUrl;
+          `\n\n---\n_${this.#agentName()} 이슈 에이전트가 생성한 PR입니다. ` +
+          (auto ? 'CI 를 확인한 뒤 병합 대기로 알립니다(병합은 사람이 합니다)._' : '리뷰 후 Draft 를 해제하세요._');
+        const pr = await github.openPullRequest(p.path, branch, prBase, title, desc, !auto);
+        prUrl = pr.url;
+        s.prUrl = pr.url;
+        s.prNumber = pr.number > 0 ? pr.number : null; // 번호를 못 읽었으면 지켜볼 수 없다(아래에서 자동화를 끈다)
         sessions.update(s);
-        events.emit(s.id, REMOTE, `Draft PR 생성: ${prUrl}`);
+        events.emit(s.id, REMOTE, `${auto ? 'PR' : 'Draft PR'} 생성: ${pr.url}`);
       } catch (e) {
         events.emit(s.id, ERROR, `PR 생성 실패: ${abbreviate(messageOf(e), 200)}`);
         log.warn(`PR 생성 실패 ${sessionRef(s)}: ${errorText(e)}`);
         extra += `\n⚠️ PR 생성 실패: ${messageOf(e)}`;
       }
     }
+    if (s.prAutomation && s.prNumber === null) {
+      s.prAutomation = false; // PR 이 없으면(만들지 않음·실패) 지켜볼 것이 없다 — 지금처럼 끝낸다
+      sessions.update(s);
+    }
     const hasPr = prUrl !== null && prUrl.trim() !== '';
     if (this.#config.commentOnIssue) {
       try {
         const body =
-          `:robot: 수정 브랜치를 푸시했습니다: \`${branch}\` (${sha})\n\n## 변경 요약\n${summary}` +
+          `:robot: 수정 브랜치를 푸시했습니다: \`${branch}\` (${shortSha(sha)})\n\n## 변경 요약\n${summary}` +
           (hasPr ? `\n\nPR: ${prUrl}` : `\n\n브랜치: ${branchUrl}`) +
           `\n\n_${this.#agentName()} 이슈 에이전트_`;
         await github.comment(p.path, s.issueNumber, body);
@@ -1895,10 +1965,20 @@ export class IssueAgentService {
         extra += `\n⚠️ 이슈 코멘트 실패: ${messageOf(e)}`;
       }
     }
+    if (s.prAutomation) {
+      // 작업트리를 남기고 CI 를 지켜본다. 칸을 비우므로 다음 건을 시작한다(§1-2)
+      this.#toCiWait(s, sha);
+      notifier.sendSelf(
+        `${PFX}PR 올림 ${sessionRef(s)} — ${s.issueTitle}\nPR: ${prUrl} (head ${shortSha(sha)} → ${prBase})` +
+          `\nCI 를 지켜보다가 통과하면 병합 대기로 알립니다.${extra}`,
+      );
+      this.#startNextIfIdle();
+      return;
+    }
     this.#transition(s, DONE);
     await this.#cleanup(s);
     notifier.sendSelf(
-      `${PFX}완료 ${sessionRef(s)} — ${s.issueTitle}\n브랜치: ${branch} (${sha})\n${branchUrl}${hasPr ? `\nPR: ${prUrl}` : ''}${extra}`,
+      `${PFX}완료 ${sessionRef(s)} — ${s.issueTitle}\n브랜치: ${branch} (${shortSha(sha)})\n${branchUrl}${hasPr ? `\nPR: ${prUrl}` : ''}${extra}`,
     );
     this.#startNextIfIdle();
   }
@@ -2073,7 +2153,8 @@ export class IssueAgentService {
   }
 
   /**
-   * 세션의 변경 내용. 수정 중·리뷰 대기면 작업트리 diff, 푸시 뒤면 커밋 diff. 그 밖에는 null.
+   * 세션의 변경 내용. 수정 중·리뷰 대기면 작업트리 diff, PR 의 head 가 있으면 범위 diff(`origin/<base>...<head>` — 뒤따른 커밋까지),
+   * 푸시 뒤면 커밋 diff. 그 밖에는 null.
    */
   async diffFor(id: number, maxChars: number): Promise<string | null> {
     const { sessions, git } = this.#d;
@@ -2082,9 +2163,16 @@ export class IssueAgentService {
       return null;
     }
     try {
+      const base = git.repoDir(s.projectPath);
+      if (s.headSha !== null && s.baseBranch !== null && isDirectory(join(base, '.git'))) {
+        try {
+          return await git.rangeDiff(base, s.baseBranch, s.headSha, maxChars);
+        } catch {
+          // head 커밋이 clone 에 없다(다른 사람의 커밋을 아직 받지 않음) — 아래의 커밋 하나로
+        }
+      }
       if (s.commitSha !== null && s.commitSha.trim() !== '') {
         // 커밋은 기준 clone 과 함께 쓰므로 worktree 를 치운 뒤에도 볼 수 있다
-        const base = git.repoDir(s.projectPath);
         return isDirectory(join(base, '.git')) ? await git.show(base, s.commitSha, maxChars) : null;
       }
       const dir = this.#dirOf(s);
@@ -2098,6 +2186,38 @@ export class IssueAgentService {
       return `(diff 조회 실패) ${messageOf(e)}`;
     }
     return null;
+  }
+
+  // ---------------------------------------------------------------- PR 뒤 (CI_WAIT · PR_FIXING · MERGE_WAIT · MERGING)
+
+  /** 새 head 로 CI_WAIT 에 들어간다: head·푸시 목록·CI 기록을 그 head 기준으로 처음부터. */
+  #toCiWait(s: IssueSession, sha: string): void {
+    s.headSha = sha;
+    s.pushedShas = JSON.stringify([...pushedOf(s), sha]);
+    s.ciState = 'pending';
+    s.ciSince = new Date(this.#now());
+    s.ciDetail = null;
+    s.waitReason = null;
+    this.#transition(s, CI_WAIT);
+  }
+
+  /** 칸을 차지하는 세션 id(화면 「작업 중 N/동시」 — CI_WAIT·MERGE_WAIT 제외). */
+  slotIds(): number[] {
+    return this.activeSessions()
+      .filter(holdsSlot)
+      .map((s) => s.id);
+  }
+
+  /** PR 단계 세션 id(화면 「PR 진행 M」). */
+  prIds(): number[] {
+    return this.activeSessions()
+      .filter(isPrStage)
+      .map((s) => s.id);
+  }
+
+  /** PR 뒤 자동화가 지금 적용되는가(설정 + `ISSUE_CREATE_PR`). */
+  prAutomationOn(): boolean {
+    return this.#config.createPr && this.#d.automation.prAutomation();
   }
 
   // ---------------------------------------------------------------- 끊긴 수정의 처리
@@ -2222,13 +2342,24 @@ export class IssueAgentService {
     }
   }
 
+  /** 칸을 차지하는 세션 수(§1-2 — CI_WAIT·MERGE_WAIT 는 빼고). */
   #activeCount(): number {
-    return this.#d.sessions.findActiveAll().length;
+    return this.#d.sessions.findActiveAll().filter(holdsSlot).length;
   }
 }
 
 function newSession(p: Project, is: Issue) {
   return { projectPath: p.path, issueNumber: is.iid, issueTitle: is.title, issueUrl: is.webUrl, defaultBranch: p.defaultBranch, state: NEW };
+}
+
+/** 봇이 이 PR 에 푸시한 SHA 들(`pushed_shas` JSON 배열). 읽지 못하면 빈 목록. */
+function pushedOf(s: Pick<IssueSession, 'pushedShas'>): string[] {
+  try {
+    const v: unknown = JSON.parse(s.pushedShas);
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
 function isQueuedState(state: string): boolean {

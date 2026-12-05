@@ -8,7 +8,9 @@ import { type AppDatabase, openMemoryDatabase } from '../../src/db/database.ts';
 import { IssueAgentService } from '../../src/issue/agent-service.ts';
 import { type IssueAutomation, issueAutomation } from '../../src/issue/automation.ts';
 import { IssueEventBus, type IssueEventView } from '../../src/issue/event-bus.ts';
-import { GitHubError, type Issue, type Project, type RepoList } from '../../src/issue/github-client.ts';
+import type { PullStatus, RollupCheck } from '../../src/issue/ci.ts';
+import type { CheckTree, SyncResult } from '../../src/issue/git-runner.ts';
+import { GitHubError, type Issue, type MergeOptions, type MergeOutcome, type Project, type PullRequestRef, type RepoList } from '../../src/issue/github-client.ts';
 import { IssueNotifier, type WaitTarget } from '../../src/issue/notifier.ts';
 import { IssueProjects } from '../../src/issue/projects.ts';
 import { IssuePrompts } from '../../src/issue/prompts.ts';
@@ -41,6 +43,28 @@ export function result(text: string, overrides: Partial<RunResult> = {}): RunRes
     cacheReadTokens: 0,
     cacheCreateTokens: 0,
     ...overrides,
+  };
+}
+
+/** 가짜 git 의 n 번째 푸시 SHA(40자). 첫 것은 짧게 'abc1234' 로 보인다 — 옛 시험의 기대 글이 그대로 맞는다. */
+export function fakeSha(n: number): string {
+  return (0xabc1233 + n).toString(16).padEnd(40, '0');
+}
+
+/** 첫 푸시의 SHA. */
+export const SHA1 = fakeSha(1);
+
+/** 체크 하나(CheckRun). `conclusion` 이 null 이면 진행 중. */
+export function ciRun(name: string, conclusion: string | null, extra: Partial<RollupCheck> = {}): RollupCheck {
+  return {
+    kind: 'run',
+    name,
+    status: conclusion === null ? 'IN_PROGRESS' : 'COMPLETED',
+    conclusion,
+    required: false,
+    url: `https://github.com/acme/shop/actions/runs/1/job/${name.length}`,
+    runId: name.length,
+    ...extra,
   };
 }
 
@@ -78,11 +102,11 @@ export class FakeGitHub {
   readonly issues = new Map<string, Issue[]>();
   readonly calls: string[] = [];
   readonly comments: { repo: string; number: number; body: string }[] = [];
-  readonly pulls: { repo: string; head: string; base: string; title: string; description: string }[] = [];
+  readonly pulls: { repo: string; head: string; base: string; title: string; description: string; draft: boolean }[] = [];
   readonly created: { repo: string; title: string; description: string | null | undefined; labels: string | null | undefined }[] = [];
   ownRepoList: RepoList = { repos: [], truncated: false };
   trustedOnly = true;
-  /** 이름이 든 호출을 실패시킨다(예: `createPullRequest`). */
+  /** 이름이 든 호출을 실패시킨다(예: `openPullRequest`). */
   readonly failing = new Map<string, Error>();
   notes: string[] = [];
 
@@ -179,10 +203,102 @@ export class FakeGitHub {
     return (this.branchNames.get(p.path) ?? [p.defaultBranch]).includes(branch ?? '');
   }
 
-  async createPullRequest(repo: string, head: string, base: string, title: string, description: string): Promise<string> {
-    this.#enter('createPullRequest', `${repo} ${head}→${base}`);
-    this.pulls.push({ repo, head, base, title, description });
-    return `https://github.com/${repo}/pull/${this.pulls.length}`;
+  /** PR 번호 → 상태. `openPullRequest` 가 OPEN 으로 만들고, 가짜 git 의 푸시가 head 를 옮긴다. 시험은 `setPr` 로 바꾼다. */
+  readonly prs = new Map<number, PullStatus>();
+  /** 브랜치 → 마지막으로 푸시된 SHA(가짜 git 이 알린다). */
+  readonly heads = new Map<string, string>();
+  required: string[] = [];
+  workflows: ReadonlySet<string> | null = null;
+  /** 작업 id → 로그 끝 */
+  readonly logs = new Map<number, string>();
+  /** 병합 응답을 차례로(비면 성공). */
+  readonly mergeResults: MergeOutcome[] = [];
+  readonly merges: { repo: string; number: number; sha: string; method: string }[] = [];
+  readonly closed: { repo: string; number: number }[] = [];
+  readonly deletedBranches: string[] = [];
+  mergeOpts: MergeOptions = { merge: true, squash: true, rebase: true, deleteBranchOnMerge: false };
+  /** pullStatus 직전에 끼워 넣을 일(겹침 시험). */
+  beforeStatus: (() => void | Promise<void>) | null = null;
+  /** mergeOptions 직전에 끼워 넣을 일(사람 병합 ↔ 중단 겹침 시험 — I3). */
+  beforeMergeOptions: (() => void | Promise<void>) | null = null;
+
+  async openPullRequest(repo: string, head: string, base: string, title: string, description: string, draft: boolean): Promise<PullRequestRef> {
+    this.#enter('openPullRequest', `${repo} ${head}→${base}${draft ? ' draft' : ''}`);
+    this.pulls.push({ repo, head, base, title, description, draft });
+    const number = this.pulls.length;
+    this.prs.set(number, { state: 'OPEN', merged: false, headRefOid: this.heads.get(head) ?? '', mergeStateStatus: 'CLEAN', mergeCommitSha: null, checks: [], truncated: false });
+    return { url: `https://github.com/${repo}/pull/${number}`, number };
+  }
+
+  /** 가짜 git 이 푸시하면 부른다: 그 브랜치의 열린 PR head 를 옮기고 체크를 비운다(새 커밋엔 아직 체크가 없다). */
+  pushedTo(branch: string, sha: string): void {
+    this.heads.set(branch, sha);
+    this.pulls.forEach((p, i) => {
+      const st = this.prs.get(i + 1);
+      if (p.head === branch && st !== undefined && st.state === 'OPEN') {
+        this.prs.set(i + 1, { ...st, headRefOid: sha, checks: [] });
+      }
+    });
+  }
+
+  setPr(number: number, patch: Partial<PullStatus>): void {
+    const st = this.prs.get(number);
+    if (st === undefined) {
+      throw new Error(`PR ${number} 없음`);
+    }
+    this.prs.set(number, { ...st, ...patch });
+  }
+
+  async pullStatus(repo: string, number: number): Promise<PullStatus> {
+    this.#enter('pullStatus', `${repo}#${number}`);
+    await this.beforeStatus?.();
+    const st = this.prs.get(number);
+    if (st === undefined) {
+      throw new GitHubError('NOT_ACCESSIBLE', 404, `GitHub API 404: pull ${number}`);
+    }
+    return st;
+  }
+
+  async requiredChecks(repo: string, branch: string): Promise<string[]> {
+    this.#enter('requiredChecks', `${repo}@${branch}`);
+    return [...this.required];
+  }
+
+  async activeWorkflows(repo: string): Promise<ReadonlySet<string> | null> {
+    this.#enter('activeWorkflows', repo);
+    return this.workflows;
+  }
+
+  async jobLogTail(repo: string, jobId: number, _lines: number): Promise<string | null> {
+    this.#enter('jobLogTail', `${repo} ${jobId}`);
+    return this.logs.get(jobId) ?? null;
+  }
+
+  async mergePullRequest(repo: string, number: number, sha: string, method: string): Promise<MergeOutcome> {
+    this.#enter('mergePullRequest', `${repo}#${number} ${sha.slice(0, 7)} ${method}`);
+    this.merges.push({ repo, number, sha, method });
+    const r = this.mergeResults.shift() ?? { merged: true as const, sha: 'f'.repeat(40) };
+    if (r.merged) {
+      this.setPr(number, { state: 'MERGED', merged: true, mergeCommitSha: r.sha });
+    }
+    return r;
+  }
+
+  async closeIssue(repo: string, number: number): Promise<void> {
+    this.#enter('closeIssue', `${repo}#${number}`);
+    this.closed.push({ repo, number });
+  }
+
+  async deleteBranch(repo: string, branch: string): Promise<boolean> {
+    this.#enter('deleteBranch', `${repo} ${branch}`);
+    this.deletedBranches.push(branch);
+    return true;
+  }
+
+  async mergeOptions(repo: string): Promise<MergeOptions> {
+    this.#enter('mergeOptions', repo);
+    await this.beforeMergeOptions?.();
+    return this.mergeOpts;
   }
 }
 
@@ -282,11 +398,89 @@ export class FakeGit {
 
   async commitAndPush(_dir: string, branch: string, message: string): Promise<string> {
     await this.#enter('commitAndPush', branch);
-    this.pushed.push({ branch, message });
-    return 'abc1234';
+    return this.#push(branch, message);
   }
 
   readonly pushed: { branch: string; message: string }[] = [];
+  #pushes = 0;
+  /** 푸시를 가짜 GitHub 에 알린다(harness 가 잇는다). */
+  onPush: ((branch: string, sha: string) => void) | null = null;
+  lastSha: string | null = null;
+  syncResult: SyncResult = { result: 'ff', local: [] };
+  /** HEAD·base 의 .github/workflows 파일 */
+  workflowFiles: { path: string; text: string }[] = [];
+  baseWorkflowFiles: { path: string; text: string }[] = [];
+  /** HEAD 에 있는 다른 CI 파일 */
+  otherCi: string[] = [];
+  conflicts: boolean | null = false;
+  checkConflicted = false;
+
+  #push(branch: string, message: string): string {
+    this.pushed.push({ branch, message });
+    const sha = fakeSha(++this.#pushes);
+    this.lastSha = sha;
+    this.onPush?.(branch, sha);
+    return sha;
+  }
+
+  async commitAndPushFollowUp(_dir: string, branch: string, message: string): Promise<string> {
+    await this.#enter('commitAndPushFollowUp', branch);
+    return this.#push(branch, message);
+  }
+
+  async syncToRemote(_dir: string, branch: string, hard: boolean): Promise<SyncResult> {
+    await this.#enter('syncToRemote', `${branch}${hard ? ' hard' : ''}`);
+    return this.syncResult;
+  }
+
+  async prepareFromBranch(projectPath: string, _httpUrl: string, branch: string, iid: number): Promise<string> {
+    await this.#enter('prepareFromBranch', `${projectPath}#${iid} ${branch}`);
+    const dir = this.sessionDir(projectPath, iid);
+    mkdirSync(join(dir, '.git'), { recursive: true });
+    return dir;
+  }
+
+  async headSha(_dir: string): Promise<string> {
+    return this.lastSha ?? '';
+  }
+
+  async changedSince(_dir: string, base: string): Promise<string[]> {
+    await this.#enter('changedSince', base);
+    return this.changed;
+  }
+
+  async rangeDiff(_dir: string, base: string, head: string, _maxChars: number): Promise<string> {
+    await this.#enter('rangeDiff', `${base}...${head.slice(0, 7)}`);
+    return `range ${base}...${head.slice(0, 7)}\n${this.diffText}`;
+  }
+
+  async filesAt(_dir: string, ref: string, _folder: string): Promise<{ path: string; text: string }[]> {
+    await this.#enter('filesAt', ref);
+    return ref === 'HEAD' ? this.workflowFiles : this.baseWorkflowFiles;
+  }
+
+  async pathsAt(_dir: string, _ref: string, paths: readonly string[]): Promise<string[]> {
+    return paths.filter((p) => this.otherCi.includes(p));
+  }
+
+  async mergeTreeConflicts(_dir: string, base: string): Promise<boolean | null> {
+    await this.#enter('mergeTreeConflicts', base);
+    return this.conflicts;
+  }
+
+  async checkTree(dir: string, base: string): Promise<CheckTree> {
+    await this.#enter('checkTree', base);
+    const path = `${dir}__check`;
+    mkdirSync(path, { recursive: true });
+    return {
+      dir: path,
+      conflicted: this.checkConflicted,
+      dispose: async () => {
+        this.calls.push('disposeCheck');
+        rmSync(path, { recursive: true, force: true });
+      },
+    };
+  }
 
   branchName(workType: string | null | undefined, issueNumber: number): string {
     return `${workType ?? 'fix'}/${issueNumber}`;
@@ -357,6 +551,21 @@ export class FakeVerifier {
   reviewerPrompt(s: { issueNumber: number }, _desc: string | null | undefined, _diff: string | null | undefined, _checks: readonly Check[], round: number): string {
     return `리뷰 요청 #${s.issueNumber} ${round}회차`;
   }
+
+  /** 명시한 검사 명령(없으면 null — 로컬 검사를 하지 않는다). */
+  command: string | null = null;
+  local: Check = { name: '검사 명령: npm test', ok: true, skipped: false, output: 'ok', elapsedMs: 900 };
+  readonly commandRuns: { worktree: string; aborted: () => boolean }[] = [];
+
+  configuredCommand(_projectPath: string | null | undefined): string | null {
+    return this.command;
+  }
+
+  async runCommand(worktree: string, _projectPath: string | null | undefined, aborted: () => boolean): Promise<Check | null> {
+    this.commandRuns.push({ worktree, aborted });
+    await this.during?.();
+    return this.command === null ? null : this.local;
+  }
 }
 
 export interface Sent {
@@ -418,6 +627,7 @@ export function harness(options: HarnessOptions = {}): Harness {
   const git = new FakeGit(root);
   const agent = new FakeAgent();
   const verifier = new FakeVerifier();
+  git.onPush = (branch, sha) => github.pushedTo(branch, sha);
   const settings = new Settings(database.db);
   const sessions = new IssueSessionStore(database.db, now);
   const events = new IssueEventBus(database.db, now);

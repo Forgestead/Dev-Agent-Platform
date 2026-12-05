@@ -39,6 +39,9 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
         busy: service.isBusy(),
         busyIds: service.busySessionIds(), // 작업 중인 세션(답변 버튼 잠금)
         concurrency: service.concurrency(),
+        slotIds: service.slotIds(),
+        prIds: service.prIds(),
+        prAutomation: service.prAutomationOn(),
         activeIds: actives.map((s) => s.id),
         activeRefs: actives.map(sessionRef),
         running: Object.fromEntries(service.runningInfo()), // 세션 id → {model, effort, stage, startedAt}

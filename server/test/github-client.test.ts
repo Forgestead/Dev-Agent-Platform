@@ -193,9 +193,9 @@ describe('GitHub 클라이언트', () => {
   });
 
   test('PR 은 Draft 로, 받은 base 로 만든다', async () => {
-    server.on('POST /repos/own/repo/pulls', json(201, '{"html_url": "https://github.com/own/repo/pull/8"}'));
-    const url = await client().createPullRequest('own/repo', 'fix/12', 'trunk', 'Draft: fix: 제목', '본문');
-    expect(url).toBe('https://github.com/own/repo/pull/8');
+    server.on('POST /repos/own/repo/pulls', json(201, '{"number": 8, "html_url": "https://github.com/own/repo/pull/8"}'));
+    const pr = await client().openPullRequest('own/repo', 'fix/12', 'trunk', 'Draft: fix: 제목', '본문', true);
+    expect(pr.url).toBe('https://github.com/own/repo/pull/8');
     expect(JSON.parse(server.last.body)).toEqual({ title: 'Draft: fix: 제목', head: 'fix/12', base: 'trunk', body: '본문', draft: true });
   });
 
@@ -207,7 +207,7 @@ describe('GitHub 클라이언트', () => {
 
   test('PR 실패(422): 원인을 남기고 던진다', async () => {
     server.on('POST /repos/own/repo/pulls', json(422, '{"message": "Validation Failed", "errors": [{"message": "A pull request already exists"}]}'));
-    const e = await failure(() => client().createPullRequest('own/repo', 'fix/12', 'main', 't', 'b'));
+    const e = await failure(() => client().openPullRequest('own/repo', 'fix/12', 'main', 't', 'b', true));
     expect(e.kind).toBe('REJECTED');
     expect(e.status).toBe(422);
     expect(e.message).toContain('Validation Failed');

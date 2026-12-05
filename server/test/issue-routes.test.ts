@@ -61,7 +61,7 @@ describe('에이전트 화면 API', () => {
     const { status, body } = await get(handler, '/api/agent/overview');
     expect(status).toBe(200);
     expect(Object.keys(body)).toEqual([
-      'enabled', 'busy', 'busyIds', 'concurrency', 'activeIds', 'activeRefs', 'running', 'limit',
+      'enabled', 'busy', 'busyIds', 'concurrency', 'slotIds', 'prIds', 'prAutomation', 'activeIds', 'activeRefs', 'running', 'limit',
       'activeId', 'activeState', 'activeRef', 'nextRef', 'subscribers', 'sessions',
     ]);
     expect(body).toMatchObject({
@@ -69,6 +69,9 @@ describe('에이전트 화면 API', () => {
       busy: false,
       busyIds: [],
       concurrency: 1,
+      slotIds: [1],
+      prIds: [],
+      prAutomation: false,
       activeIds: [1],
       activeRefs: ['acme/shop#1'],
       running: { 1: { model: 'opus', effort: 'high', stage: 'ANALYZE', startedAt: 1000 } },

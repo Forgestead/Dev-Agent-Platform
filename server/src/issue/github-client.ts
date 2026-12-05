@@ -416,11 +416,6 @@ export class GitHubClient {
     return { url, number };
   }
 
-  /** Draft PR 생성. 돌려주는 값: PR 웹 주소. S8 에서 지운다 — 그때까지 상태 기계가 부른다. */
-  async createPullRequest(repo: string, head: string, base: string, title: string, description: string): Promise<string> {
-    return (await this.openPullRequest(repo, head, base, title, description, true)).url;
-  }
-
   /** PR 상태·마지막 커밋의 체크(GraphQL — §2-2). contexts 는 100개씩 `MAX_CONTEXT_PAGES` 쪽까지(넘으면 `truncated`). */
   async pullStatus(repo: string, number: number): Promise<PullStatus> {
     const [owner, name] = ownerRepo(repo);

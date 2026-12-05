@@ -5,6 +5,7 @@ import { log } from '../log.ts';
  *
  * - 세션 작업(`submitFor`): 같은 세션의 작업은 넣은 순서대로 하나씩(답변이 두 번 와도 순서가 지켜진다),
  *   다른 세션끼리는 동시에 `concurrency` 개까지. 도는 동안 그 세션은 「작업 중」이다(답변 버튼 잠금).
+ *   `slot: false` 면 동시 개수에 들지 않는다(사람 병합·PR 단계 중단처럼 Claude 를 띄우지 않는 세션 작업) — 같은 세션의 순서는 그대로 지킨다.
  * - 이름 붙은 줄(`submitSerial`): 같은 이름끼리 하나씩(선분석 — 한 번에 한 건만 앞서 간다). 동시 개수에 들지 않는다.
  * - 그 밖의 작업(`submit`): 바로 뒤에서 돈다(스캔, 다음 건 시작).
  *
@@ -26,15 +27,20 @@ export class WorkQueue {
     this.#track(Promise.resolve().then(() => this.#guard('이슈 에이전트 작업', task)));
   }
 
-  submitFor(sessionId: number, task: () => void | Promise<void>): void {
+  submitFor(sessionId: number, task: () => void | Promise<void>, options: { readonly slot?: boolean } = {}): void {
+    const slot = options.slot !== false;
     this.#chain(sessionId, async () => {
-      await this.#acquire();
+      if (slot) {
+        await this.#acquire();
+      }
       this.#busy.add(sessionId);
       try {
         await this.#guard(`이슈 세션 ${sessionId} 작업`, task);
       } finally {
         this.#busy.delete(sessionId);
-        this.#release();
+        if (slot) {
+          this.#release();
+        }
       }
     });
   }

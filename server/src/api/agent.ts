@@ -102,6 +102,13 @@ export interface AgentOverview {
   /** 작업 중인 세션(답변 버튼 잠금) */
   readonly busyIds: readonly number[];
   readonly concurrency: number;
+  /** 동시 처리 칸을 차지하는 세션(CI_WAIT·MERGE_WAIT 제외) — 「작업 중 N/동시」 */
+  readonly slotIds: readonly number[];
+  /** PR 단계 세션 — 「PR 진행 M」 */
+  readonly prIds: readonly number[];
+  /** PR 뒤 자동화가 적용되는가(설정 + ISSUE_CREATE_PR) */
+  readonly prAutomation: boolean;
+  /** 끝나지 않은 활성 세션 전부(칸을 차지하지 않는 PR 단계도) */
   readonly activeIds: readonly number[];
   readonly activeRefs: readonly string[];
   /** 세션 id → 실행 정보 */
