@@ -29,7 +29,7 @@ async function main(): Promise<void> {
   if (checkOnly) {
     // 어떻게 끝나든(준비 단계에서 실패해도) 임시 홈을 지운다. 정리는 확인의 결과가 아니다.
     process.on('exit', () => {
-      // 지운 뒤에 찍히는 줄이 로그 폴더를 다시 만들려다 경고를 내지 않게 파일 로그부터 끈다
+      // 지운 뒤에 찍히는 줄이 임시 홈(로그 폴더)을 다시 만들지 않게 파일 로그부터 끈다
       stopFileLog();
       try {
         rmSync(home, { recursive: true, force: true });
@@ -40,6 +40,9 @@ async function main(): Promise<void> {
   }
   // 홈이 정해졌으니 파일 로그를 켠다(실패하면 경고만 내고 표준 출력으로 계속 간다)
   startFileLog(home);
+  // 처리되지 않은 오류도 스택을 로그 파일에 남긴다. 전처럼 1 로 끝낸다(처리기가 없을 때 Bun 도 1 로 끝낸다 — 실측).
+  process.on('uncaughtException', (e) => fatal('처리되지 않은 예외', e));
+  process.on('unhandledRejection', (reason) => fatal('처리되지 않은 거부', reason));
 
   ensureEnvFile(home);
   const fileEnv = readEnvFile(join(home, ENV_FILE));
@@ -86,6 +89,17 @@ async function main(): Promise<void> {
   if (config.staticDir === null && embeddedStatic() === null) {
     log.warn('화면 파일 폴더를 찾지 못했습니다. API 만 동작합니다.');
   }
+}
+
+/** 처리되지 않은 오류: 스택(없으면 글)을 로그에 남기고 1 로 끝낸다. 남기다 실패해도 끝낸다(처리기 안에서 던지지 않는다). */
+function fatal(kind: string, reason: unknown): never {
+  try {
+    const detail = reason instanceof Error ? (reason.stack ?? `${reason.name}: ${reason.message}`) : String(reason);
+    log.error(`${kind}로 끝냅니다: ${detail}`);
+  } catch {
+    // 끝내는 것이 먼저다
+  }
+  process.exit(1);
 }
 
 function openOrExit(home: string): AppDatabase {
