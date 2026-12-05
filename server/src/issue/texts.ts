@@ -1,3 +1,4 @@
+import type { CiDetail } from '../api/agent.ts';
 import {
   ANALYZING,
   CI_WAIT,
@@ -461,6 +462,21 @@ export function reasonSyncFailed(local: readonly string[]): string {
   return `원격과 맞추지 못함${local.length === 0 ? '' : `(안 올린 변경: ${listUpTo5(local)})`} — 「피드백」으로 다시 시키거나 중단하세요`;
 }
 
+/**
+ * GitHub 이 돌려준 PR head 가 봇이 앞에 올린 커밋(또는 빈 값)에 10분 넘게 머묾(I1) — 새 푸시가 반영되지 않았거나 누가 되돌렸다.
+ * 그동안은 그 head 의 체크로 판정하지 않는다(앞 커밋의 결과를 새 head 에 붙이지 않게).
+ */
+export function reasonHeadBehind(sha: string): string {
+  return sha === ''
+    ? 'PR head 를 읽지 못함 — GitHub 에서 PR 을 확인하세요'
+    : `PR head 가 봇의 앞 커밋(${shortSha(sha)})에 머묾 — 새 푸시가 반영되지 않았거나 되돌려졌는지 GitHub 에서 확인하세요`;
+}
+
+/** PR 확인(판정·로컬 검사 준비) 중 예외(I4) — CI_WAIT 에 머물지 않고 사람에게. 글은 오류 글 앞부분(토큰은 부르는 쪽이 이미 뺐다). */
+export function reasonCheckError(message: string): string {
+  return `확인 중 오류: ${abbreviate(message, 200)} — 사람이 확인해 주세요`;
+}
+
 export function reasonWorktree(message: string): string {
   return `작업트리를 다시 만들지 못함: ${abbreviate(message, 200)}`;
 }
@@ -484,8 +500,37 @@ export interface MergeWaitInfo {
   readonly base: string | null;
   /** GitHub `mergeStateStatus`(CLEAN·BLOCKED·DIRTY …) */
   readonly mergeState: string | null;
+  /** CI 한 줄(`ciLine`) — 없으면 싣지 않는다 */
+  readonly ci?: string | null;
   readonly port: number;
   readonly sessionId: number;
+}
+
+/**
+ * 병합 대기 알림·카드의 CI 한 줄(I2): **보여 주는 head 의 체크만** 센다 — 기록이 다른 head 의 것이면 「아직 없음」이라 적는다
+ * (앞 head 의 통과를 새 head 옆에 보이지 않게). 체크가 없으면 로컬 검사 결과, 그것도 없으면 「체크 없음」.
+ */
+export function ciLine(detail: Pick<CiDetail, 'headSha' | 'checks' | 'local'> | null, headSha: string | null): string {
+  if (detail === null || headSha === null || detail.headSha !== headSha) {
+    return `CI: 이 커밋(${shortSha(headSha)})의 결과 아직 없음`;
+  }
+  const count = (outcome: string): number => detail.checks.filter((c) => c.outcome === outcome).length;
+  const parts = (
+    [
+      ['통과', count('pass')],
+      ['진행 중', count('pending')],
+      ['실패', count('fail')],
+    ] as const
+  )
+    .filter(([, n]) => n > 0)
+    .map(([label, n]) => `${label} ${n}`);
+  if (parts.length > 0) {
+    return `CI: ${parts.join(' · ')}`;
+  }
+  if (detail.local !== null) {
+    return `CI 없음 — 검사 명령 ${detail.local.ok ? '통과' : '실패'}: ${detail.local.command}`;
+  }
+  return 'CI: 체크 없음';
 }
 
 /**
@@ -499,6 +544,9 @@ export function mergeWaitText(i: MergeWaitInfo): string {
   }
   if (i.prUrl !== null) {
     lines.push(`PR: ${i.prUrl} (head ${shortSha(i.headSha)} → ${i.base ?? '?'})`);
+  }
+  if (i.ci != null && i.ci !== '') {
+    lines.push(i.ci);
   }
   if (i.mergeState === 'BLOCKED') {
     lines.push('GitHub 규칙이 병합을 막고 있습니다(승인 필요 등) — GitHub 에서 직접 병합하세요. 병합되면 확인이 알아채고 정리합니다.');

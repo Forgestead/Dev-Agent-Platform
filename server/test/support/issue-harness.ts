@@ -441,6 +441,10 @@ export class FakeGit {
     return dir;
   }
 
+  async fetchBase(_dir: string, base: string): Promise<void> {
+    await this.#enter('fetchBase', base);
+  }
+
   async headSha(_dir: string): Promise<string> {
     return this.lastSha ?? '';
   }

@@ -2,12 +2,25 @@ import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { AgentTimeoutError, type CodingAgent, type RunInfo, type RunResult, tokensText, UsageLimitError } from '../agent/coding-agent.ts';
-import type { CreateIssueResult, OpenIssueItem, OpenIssueList, StartIssueResult } from '../api/agent.ts';
+import type { CiDetail, CiPresence, CreateIssueResult, OpenIssueItem, OpenIssueList, StartIssueResult } from '../api/agent.ts';
 import type { IssueConfig } from '../config/issue.ts';
 import { log } from '../log.ts';
 import { type Alerts, errorText } from '../ops/alerts.ts';
 import type { AgentModels } from '../setting/agent-settings.ts';
 import type { IssueAutomation } from './automation.ts';
+import {
+  LOG_TAIL_LINES,
+  MAX_FAILURE_LOGS,
+  NO_CI_GRACE_MS,
+  NO_RUN_MS,
+  OTHER_CI_FILES,
+  parseCiDetail,
+  type PullStatus,
+  type RollupCheck,
+  rollupVerdict,
+  toCheckViews,
+  workflowsApplying,
+} from './ci.ts';
 import { CLAUDE, ERROR, GIT, INFO, type IssueEventBus, type IssueEventView, REMOTE, REPLY, STATE } from './event-bus.ts';
 import type { GitRunner } from './git-runner.ts';
 import { type GitHubClient, type Issue, isClosed, isTrustedAssociation, ownerRepo, type Project } from './github-client.ts';
@@ -30,7 +43,10 @@ import {
   isPrStage,
   isWaiting,
   MERGE_WAIT,
+  MERGING,
   NEW,
+  PR_FIXING,
+  PR_POLL_STATES,
   PREPARING,
   PUSHING,
   READY,
@@ -46,6 +62,7 @@ import {
   APPROVE,
   askDesign,
   askReview,
+  ciLine,
   closesIssue,
   commitTypeFor,
   conventionalTitle,
@@ -60,9 +77,20 @@ import {
   lastLine,
   looksLikeSentence,
   MERGE,
+  mergeWaitText,
   norm,
   parseSelfReply,
   parseWorkType,
+  REASON_AUTOMATION_OFF,
+  REASON_DIRTY,
+  REASON_NO_CHECKS,
+  REASON_NO_REVIEW,
+  REASON_NO_RUN,
+  reasonCheckError,
+  reasonFixMax,
+  reasonForeign,
+  reasonHeadBehind,
+  reasonTimeout,
   section,
   shortSha,
   splitSessionRef,
@@ -182,6 +210,7 @@ export interface IssueAgentDeps {
     | 'commitAndPushFollowUp'
     | 'syncToRemote'
     | 'prepareFromBranch'
+    | 'fetchBase'
     | 'headSha'
     | 'changedSince'
     | 'rangeDiff'
@@ -223,6 +252,33 @@ interface StartResult {
   message: string;
 }
 
+/** PR 확인 주기(1분 — 스케줄러가 쓴다). 설정으로 두지 않는다: GitHub 요청 수는 PR 단계 세션 수 × 1분. */
+export const PR_CHECK_MS = 60_000;
+/** 병합 대기는 사람을 기다리므로 GitHub 을 10분마다만 읽는다(병합·닫힘·다른 커밋·체크 갱신을 알아채려고). */
+const MERGE_WAIT_CHECK_MS = 10 * 60_000;
+const WORKFLOW_DIR = '.github/workflows';
+
+/**
+ * 한 번의 PR 확인 결과(`#evaluate` → `#apply`). `ended` 의 `head` 는 그 응답의 PR head — 병합을 누가 시켰는지 맞출 때 쓴다(N2).
+ * `wait`·`stay` 의 `detail` 이 null 이면 CI 기록을 건드리지 않는다(I1 — 다른 head 의 체크를 쓰지 않을 때).
+ */
+type PrOutcome =
+  | { readonly kind: 'ended'; readonly merged: boolean; readonly mergeSha: string | null; readonly head: string }
+  | { readonly kind: 'foreign'; readonly head: string; readonly detail: CiDetail }
+  | { readonly kind: 'wait'; readonly reason: string; readonly ciState: string; readonly detail: CiDetail | null }
+  | { readonly kind: 'fix'; readonly ciState: 'failure' | 'local_failure'; readonly detail: CiDetail }
+  | { readonly kind: 'stay'; readonly ciState: string | null; readonly detail: CiDetail | null };
+
+/** 확인하는 사이 세션이 PR 확인 상태를 벗어났다(중단·병합 뒤 정리) — 결과 없이 조용히 물러난다(N11). */
+class SessionLeftPrStage extends Error {
+  constructor() {
+    super('세션이 PR 확인 상태를 벗어남');
+  }
+}
+
+/** 원격의 기준 브랜치를 받지 못했다 — 이번 판정을 건너뛰고 다음 확인에서 다시(N6). */
+class BaseFetchFailed extends Error {}
+
 export class IssueAgentService {
   readonly #d: IssueAgentDeps;
   readonly #config: IssueConfig;
@@ -256,6 +312,14 @@ export class IssueAgentService {
   readonly #waitGenerations = new Map<number, number>();
   /** 신뢰할 수 없는 작성자라 건너뛴 이슈(이슈당 한 번만 로그). */
   readonly #untrustedLogged = new Set<string>();
+  /** PR 확인이 도는 세션(겹치지 않게). 메모리에만. */
+  readonly #checking = new Set<number>();
+  /** 세션별 마지막 PR 확인 시각(MERGE_WAIT 는 10분마다). */
+  readonly #lastPrCheck = new Map<number, number>();
+  /** 세션별 마지막 PR 상태 읽기 오류 글(같은 오류를 활동 로그에 되풀이하지 않게). */
+  readonly #lastReadError = new Map<number, string>();
+  /** 세션별 마지막 판정 오류 글(같은 까닭). 판정이 한 번 끝나면 지운다. */
+  readonly #lastJudgeError = new Map<number, string>();
 
   constructor(deps: IssueAgentDeps) {
     this.#d = deps;
@@ -2220,6 +2284,487 @@ export class IssueAgentService {
     return this.#config.createPr && this.#d.automation.prAutomation();
   }
 
+  // ---------------------------------------------------------------- PR 확인 (1분 주기 — CI 판정 · GitHub 쪽 끝맺음)
+
+  /**
+   * 1분 주기: PR 단계 세션마다 GitHub 를 읽어 판정한다. 읽기·판정은 칸 없는 작업(`submit`)으로 돌고 세션을 바쁨으로 잠그지 않는다 —
+   * 사람의 답이 막히지 않는다. 앞 확인이 안 끝난 세션은 건너뛴다. MERGE_WAIT 는 사람을 기다리므로 10분마다만.
+   */
+  checkPrs(): void {
+    if (!this.#config.enabled) {
+      return;
+    }
+    const now = this.#now();
+    for (const s of this.#d.sessions.findInStates(PR_POLL_STATES)) {
+      if (s.prNumber === null || this.#checking.has(s.id)) {
+        continue;
+      }
+      if (s.state === MERGE_WAIT && now - (this.#lastPrCheck.get(s.id) ?? 0) < MERGE_WAIT_CHECK_MS) {
+        continue;
+      }
+      const id = s.id;
+      this.#checking.add(id); // 넣는 순간 표시한다 — 같은 틱의 두 번째 호출이 겹치지 않게
+      this.#queue.submit(async () => {
+        try {
+          await this.#checkPr(id);
+        } finally {
+          this.#checking.delete(id);
+        }
+      });
+    }
+  }
+
+  async #checkPr(id: number): Promise<void> {
+    const { sessions, github, events } = this.#d;
+    const s = sessions.find(id);
+    if (s === null || !PR_POLL_STATES.includes(s.state) || s.prNumber === null) {
+      return;
+    }
+    this.#lastPrCheck.set(id, this.#now());
+    let st: PullStatus;
+    try {
+      st = await github.pullStatus(s.projectPath, s.prNumber);
+      this.#lastReadError.delete(id);
+    } catch (e) {
+      // GitHub 를 못 읽었다 — 세션은 그대로 두고 다음 확인에서 다시(같은 오류는 한 번만 남긴다)
+      const msg = abbreviate(messageOf(e), 200);
+      if (this.#lastReadError.get(id) !== msg) {
+        this.#lastReadError.set(id, msg);
+        events.emit(id, ERROR, `PR 상태 읽기 실패(다음 확인에서 다시): ${msg}`);
+      }
+      return;
+    }
+    let outcome: PrOutcome;
+    try {
+      outcome = await this.#evaluate(s, st);
+      this.#lastJudgeError.delete(id);
+    } catch (e) {
+      if (e instanceof SessionLeftPrStage) {
+        return; // 확인하는 사이 끝났다 — 남길 것이 없다
+      }
+      outcome = this.#judgeFailed(s, e);
+    }
+    this.#apply(id, s.state, s.headSha, outcome);
+  }
+
+  /**
+   * 한 번의 판정: 병합 → 닫힘 → (PR_FIXING 은 여기까지) → head 비교 → 병합 대기 → 충돌 → CI.
+   * `s` 는 확인을 시작할 때 읽은 것이다 — 결과는 `#apply` 가 다시 읽어 상태·head 가 그대로일 때만 쓴다.
+   */
+  async #evaluate(s: IssueSession, st: PullStatus): Promise<PrOutcome> {
+    if (st.merged) {
+      return { kind: 'ended', merged: true, mergeSha: st.mergeCommitSha, head: st.headRefOid };
+    }
+    if (st.state === 'CLOSED') {
+      return { kind: 'ended', merged: false, mergeSha: null, head: st.headRefOid };
+    }
+    if (s.state === PR_FIXING) {
+      return { kind: 'stay', ciState: s.ciState, detail: null }; // 수정 중에는 병합·닫힘만 본다
+    }
+    const prev = parseCiDetail(s.ciDetail);
+    if (st.headRefOid !== s.headSha) {
+      if (st.headRefOid !== '' && !pushedOf(s).includes(st.headRefOid)) {
+        // 봇이 올리지 않은 커밋 — 기록은 새 head 의 체크로(I2)
+        return { kind: 'foreign', head: st.headRefOid, detail: this.#baseDetail(st, prev) };
+      }
+      // 빈 값이거나 봇이 앞에 올린 head: GitHub 이 새 푸시를 아직 반영하지 않았다(또는 누가 되돌렸다) — 판정하지 않는다(I1).
+      // 그 응답의 체크는 앞 커밋의 것이라 새 head 에 붙이지 않는다. 10분 넘게 이어지면 사람에게
+      const behind = s.state === CI_WAIT && this.#now() - (s.ciSince?.getTime() ?? this.#now()) > NO_RUN_MS;
+      return behind
+        ? { kind: 'wait', reason: reasonHeadBehind(st.headRefOid), ciState: s.ciState ?? 'pending', detail: null }
+        : { kind: 'stay', ciState: s.ciState, detail: null };
+    }
+    // 여기부터는 GitHub 의 head 가 세션의 head 와 같다 — `#baseDetail`·`#judgeCi` 는 이때만 부른다(I1)
+    const detail = this.#baseDetail(st, prev);
+    if (s.state === MERGE_WAIT) {
+      return { kind: 'stay', ciState: s.ciState, detail }; // 사람을 기다린다 — 체크·mergeState 만 새로 쓴다(I2)
+    }
+    if (st.mergeStateStatus === 'DIRTY') {
+      return { kind: 'wait', reason: REASON_DIRTY, ciState: s.ciState ?? 'pending', detail };
+    }
+    return this.#judgeCi(s, st, detail);
+  }
+
+  /**
+   * 이 응답의 체크로 만든 CI 기록. 같은 head 의 앞 기록에서 CI 유무·로컬 검사·실패 로그를 물려받는다(다른 head 면 비운다).
+   * GitHub 이 mergeState 를 잠깐 UNKNOWN 으로 주면(기준 브랜치에 푸시가 있은 직후) 같은 head 의 앞 값을 둔다 — 그것만으로 다시 쓰지 않게(N9).
+   */
+  #baseDetail(st: PullStatus, prev: CiDetail | null): CiDetail {
+    const same = prev !== null && prev.headSha === st.headRefOid ? prev : null;
+    return {
+      headSha: st.headRefOid,
+      mergeState: same !== null && st.mergeStateStatus === 'UNKNOWN' ? same.mergeState : st.mergeStateStatus,
+      presence: same?.presence ?? null,
+      checks: toCheckViews(st.checks),
+      local: same?.local ?? null,
+      failure: same?.failure ?? null,
+    };
+  }
+
+  /** rollup 판정(§2-2). `base` 는 이 head 의 기록(`#baseDetail`) — head 가 세션의 head 와 같을 때만 불린다. */
+  async #judgeCi(s: IssueSession, st: PullStatus, base: CiDetail): Promise<PrOutcome> {
+    const presence = base.presence ?? (await this.#ciPresence(s));
+    const detail: CiDetail = { ...base, presence, failure: null };
+    const verdict = rollupVerdict(st.checks, presence.kind === 'required' ? presence.names : [], st.truncated);
+    const elapsed = this.#now() - (s.ciSince?.getTime() ?? this.#now());
+    switch (verdict.kind) {
+      case 'failure': {
+        // 칸을 기다리는 동안(1분마다) 같은 head·같은 실패 체크면 앞에서 받은 로그를 그대로 쓴다 — 로그를 다시 받지 않는다
+        const names = verdict.failed.map((c) => c.name);
+        const kept = base.failure !== null && base.failure.names.join('\n') === names.join('\n') ? base.failure : null;
+        return this.#onFailure(s, { ...detail, failure: kept ?? (await this.#failureInfo(s, verdict.failed)) }, 'failure');
+      }
+      case 'success':
+        return { kind: 'wait', reason: this.prAutomationOn() ? REASON_NO_REVIEW : REASON_AUTOMATION_OFF, ciState: 'success', detail };
+      case 'pending': {
+        const min = this.#d.automation.ciTimeoutMin();
+        return elapsed > min * 60_000 ? { kind: 'wait', reason: reasonTimeout(min), ciState: 'timeout', detail } : { kind: 'stay', ciState: 'pending', detail };
+      }
+      case 'none':
+        if (presence.kind !== 'none') {
+          // CI 가 있는데 체크가 아직 없다 — 10분 기다린다
+          return elapsed > NO_RUN_MS ? { kind: 'wait', reason: REASON_NO_RUN, ciState: 'no_run', detail } : { kind: 'stay', ciState: 'pending', detail };
+        }
+        return elapsed < NO_CI_GRACE_MS ? { kind: 'stay', ciState: 'pending', detail } : this.#noChecks(s, detail);
+    }
+  }
+
+  /** CI 도 다른 CI 설정 파일도 없을 때(2분 유예 뒤). */
+  async #noChecks(_s: IssueSession, detail: CiDetail): Promise<PrOutcome> {
+    return { kind: 'wait', reason: REASON_NO_CHECKS, ciState: 'none', detail };
+  }
+
+  /** CI(또는 로컬 검사) 실패의 행선지: 자동화 꺼짐·상한이면 사람에게, 아니면 수정 차례. */
+  #onFailure(s: IssueSession, detail: CiDetail, ciState: 'failure' | 'local_failure'): PrOutcome {
+    if (!this.prAutomationOn()) {
+      return { kind: 'wait', reason: REASON_AUTOMATION_OFF, ciState, detail };
+    }
+    const max = this.#d.automation.ciFixMax();
+    if (s.ciFixRounds >= max) {
+      return { kind: 'wait', reason: reasonFixMax(max), ciState, detail };
+    }
+    return { kind: 'fix', ciState, detail };
+  }
+
+  /**
+   * 「CI 가 있는지」(§2-1): 필수 체크 → 이 PR 에서 도는 워크플로 → 다른 CI 설정 파일 → 없음. head 마다 한 번만 부른다(결과는 ci_detail.presence).
+   * 확인하다 실패하면 「있음」으로 본다 — 못 읽었는데 「CI 없음」으로 치면 로컬 검사로 넘어가 통과로 보일 수 있다.
+   * 기준 브랜치를 받지 못했거나(N6) 그 사이 세션이 끝났으면(N11) 판정하지 않고 던진다.
+   */
+  async #ciPresence(s: IssueSession): Promise<CiPresence> {
+    const { github, git, events } = this.#d;
+    const base = prBaseOf(s);
+    try {
+      if (base === '') {
+        throw new Error('PR 의 기준 브랜치를 모릅니다');
+      }
+      const required = await github.requiredChecks(s.projectPath, base);
+      if (required.length > 0) {
+        return { kind: 'required', names: required };
+      }
+      const dir = await this.#prWorktree(s);
+      await this.#fetchBase(dir, base);
+      const head = await git.filesAt(dir, 'HEAD', WORKFLOW_DIR);
+      const baseFiles = await git.filesAt(dir, `origin/${base}`, WORKFLOW_DIR);
+      const changed = await git.changedSince(dir, base);
+      const disabled = await github.disabledWorkflows(s.projectPath);
+      const names = workflowsApplying(head, baseFiles, base, changed, disabled, s.branchName ?? '');
+      if (names.length > 0) {
+        return { kind: 'workflow', names };
+      }
+      const other = await git.pathsAt(dir, 'HEAD', OTHER_CI_FILES);
+      return other.length > 0 ? { kind: 'other', names: other } : { kind: 'none', names: [] };
+    } catch (e) {
+      if (e instanceof SessionLeftPrStage || e instanceof BaseFetchFailed) {
+        throw e;
+      }
+      events.emit(s.id, ERROR, `CI 설정 확인 실패 — CI 가 있다고 봅니다: ${abbreviate(messageOf(e), 200)}`);
+      return { kind: 'other', names: ['(확인 실패)'] };
+    }
+  }
+
+  /** 원격의 기준 브랜치를 받는다(N6 — 앞서간 base 로 판정하게). 실패하면 `BaseFetchFailed`: 이번 판정을 건너뛴다. */
+  async #fetchBase(dir: string, base: string): Promise<void> {
+    try {
+      await this.#d.git.fetchBase(dir, base);
+    } catch (e) {
+      throw new BaseFetchFailed(`기준 브랜치 ${base} 받기 실패: ${messageOf(e)}`);
+    }
+  }
+
+  /**
+   * PR 단계의 작업트리. 없으면 PR 브랜치에서 다시 만든다(기준 clone 으로 물러서지 않는다). 못 만들면 예외.
+   * 세션을 다시 읽어 PR 확인 상태(CI_WAIT·PR_FIXING·MERGE_WAIT)가 아니면 만들지 않고, 만드는 사이 끝났으면 치운다(N11) — 둘 다 `SessionLeftPrStage`.
+   */
+  async #prWorktree(s: IssueSession): Promise<string> {
+    const { git, sessions, projects, events } = this.#d;
+    const live = sessions.find(s.id);
+    if (live === null || !PR_POLL_STATES.includes(live.state)) {
+      throw new SessionLeftPrStage();
+    }
+    const dir = git.sessionDir(live.projectPath, live.issueNumber);
+    if (existsSync(join(dir, '.git'))) {
+      return dir;
+    }
+    if (live.branchName === null) {
+      throw new Error('PR 브랜치 이름이 없습니다');
+    }
+    const p = await projects.project(live.projectPath);
+    events.emit(s.id, GIT, `작업트리가 없어 PR 브랜치 ${live.branchName} 에서 다시 만듭니다`);
+    const made = await git.prepareFromBranch(p.path, p.httpUrl, live.branchName, live.issueNumber);
+    const after = sessions.find(s.id);
+    if (after === null || !PR_POLL_STATES.includes(after.state)) {
+      await this.#cleanup(live); // 그 사이 중단·병합으로 끝났다 — 다시 만든 작업트리를 남기지 않는다
+      throw new SessionLeftPrStage();
+    }
+    return made;
+  }
+
+  /** 실패한 체크의 로그 끝(Actions 작업만, 앞 세 개). */
+  async #failureInfo(s: IssueSession, failed: readonly RollupCheck[]): Promise<NonNullable<CiDetail['failure']>> {
+    const logs: { name: string; tail: string | null; url: string | null }[] = [];
+    let fetched = 0;
+    for (const c of failed.slice(0, 10)) {
+      const actions = c.kind === 'run' && c.runId !== null && (c.url ?? '').includes('/actions/');
+      if (actions && fetched < MAX_FAILURE_LOGS) {
+        fetched++;
+        logs.push({ name: c.name, tail: await this.#d.github.jobLogTail(s.projectPath, c.runId!, LOG_TAIL_LINES), url: c.url });
+      } else {
+        logs.push({ name: c.name, tail: null, url: c.url });
+      }
+    }
+    return { names: failed.map((c) => c.name), logs };
+  }
+
+  /**
+   * 판정이 예외로 끝났다(I4): 활동 로그에 한 번 남기고, CI_WAIT 면 사람에게 넘긴다 — 같은 오류로 1분마다 CI_WAIT 에 머물지 않게.
+   * 기준 브랜치 받기 실패(N6)만은 이번 판정을 건너뛰고 다음 확인에서 다시 하되, CI 상한을 넘게 이어지면 사람에게.
+   */
+  #judgeFailed(s: IssueSession, e: unknown): PrOutcome {
+    const fetch = e instanceof BaseFetchFailed;
+    const msg = abbreviate(messageOf(e), 200);
+    if (this.#lastJudgeError.get(s.id) !== msg) {
+      this.#lastJudgeError.set(s.id, msg);
+      this.#d.events.emit(s.id, ERROR, fetch ? `기준 브랜치를 받지 못해 이번 판정을 건너뜀(다음 확인에서 다시): ${msg}` : `PR 확인 중 오류: ${msg}`, errorText(e));
+    }
+    const stay: PrOutcome = { kind: 'stay', ciState: s.ciState, detail: null };
+    if (s.state !== CI_WAIT) {
+      return stay;
+    }
+    if (fetch && this.#now() - (s.ciSince?.getTime() ?? this.#now()) <= this.#d.automation.ciTimeoutMin() * 60_000) {
+      return stay;
+    }
+    return { kind: 'wait', reason: reasonCheckError(msg), ciState: s.ciState ?? 'pending', detail: null };
+  }
+
+  /** 판정을 쓴다 — await 없는 한 구간. 확인하는 사이 상태·head 가 바뀌었으면 버린다. */
+  #apply(id: number, expectState: string, expectHead: string | null, o: PrOutcome): void {
+    const { sessions, events } = this.#d;
+    const s = sessions.find(id);
+    if (s === null || s.state !== expectState || s.headSha !== expectHead) {
+      events.emit(id, INFO, `PR 확인 결과 버림 — 확인하는 사이 상태가 바뀜(${expectState} → ${s?.state ?? '없음'})`);
+      return;
+    }
+    switch (o.kind) {
+      case 'ended':
+        this.#githubEnded(s, o);
+        return;
+      case 'foreign':
+        events.emit(id, REMOTE, `다른 커밋이 PR 에 들어옴: ${shortSha(o.head)}`);
+        s.headSha = o.head; // 푸시 목록(pushed_shas)에는 넣지 않는다 — 봇이 올린 것만 적는다
+        s.ciState = null;
+        s.ciSince = new Date(this.#now());
+        this.#setDetail(s, o.detail);
+        if (s.state === MERGE_WAIT) {
+          // 같은 상태로 다시 — 대기 세대를 올려 앞 버튼(앞 SHA)을 무효로 하고 새 head 로 다시 알린다
+          s.waitReason = reasonForeign(o.head);
+          this.#transition(s, MERGE_WAIT);
+          this.#announceMergeWait(s);
+        } else {
+          this.#toMergeWait(s, reasonForeign(o.head));
+        }
+        return;
+      case 'wait':
+        s.ciState = o.ciState;
+        if (o.detail !== null) {
+          this.#setDetail(s, o.detail);
+        }
+        this.#toMergeWait(s, o.reason);
+        return;
+      case 'fix': {
+        const changed = s.ciState !== o.ciState;
+        s.ciState = o.ciState;
+        if (this.#setDetail(s, o.detail) || changed) {
+          sessions.update(s);
+        }
+        if (changed) {
+          events.emit(id, INFO, `CI 실패(${(o.detail.failure?.names ?? []).join(', ') || '검사 명령'}) — 수정 차례를 기다립니다`);
+        }
+        this.#startNextIfIdle();
+        return;
+      }
+      case 'stay': {
+        const changed = o.ciState !== s.ciState;
+        s.ciState = o.ciState;
+        if ((o.detail !== null && this.#setDetail(s, o.detail)) || changed) {
+          sessions.update(s); // 바뀌었을 때만 쓴다 — updated_at 이 1분마다 바뀌지 않게
+        }
+        return;
+      }
+    }
+  }
+
+  /** ci_detail 을 글로 비교해 바뀌었으면 넣고 true(저장은 부르는 쪽이). */
+  #setDetail(s: IssueSession, detail: CiDetail): boolean {
+    const text = JSON.stringify(detail);
+    if (text === s.ciDetail) {
+      return false;
+    }
+    s.ciDetail = text;
+    return true;
+  }
+
+  /**
+   * 사람 판단으로: 까닭을 남기고, 사람이 불려 온 세션으로 표시하고, 대기 세대를 올려 알린다. 칸이 비므로 다음 건.
+   * `next: false` — 칸 고르기(`#startNextIfIdle`) 안·기동 정리 안에서 부를 때(되부름·칸 넘침 방지).
+   * 병합 대기에 들어가는 길은 이것과 `#apply` 의 다른 커밋 재진입뿐이다 — 들어간 시각을 따로 잴 때(N9) 이 두 곳에 건다.
+   */
+  #toMergeWait(s: IssueSession, reason: string, options: { readonly next?: boolean } = {}): void {
+    s.waitReason = reason;
+    s.mergeManual = true;
+    this.#transition(s, MERGE_WAIT);
+    this.#announceMergeWait(s);
+    if (options.next !== false) {
+      this.#startNextIfIdle();
+    }
+  }
+
+  #announceMergeWait(s: IssueSession): void {
+    const detail = parseCiDetail(s.ciDetail);
+    const mergeState = detail !== null && detail.headSha === s.headSha ? detail.mergeState : null; // 다른 head 의 값은 쓰지 않는다(I2)
+    this.#notifyWait(
+      s,
+      PFX +
+        mergeWaitText({
+          ref: sessionRef(s),
+          title: s.issueTitle,
+          reason: s.waitReason ?? '',
+          prUrl: s.prUrl,
+          headSha: s.headSha,
+          base: s.baseBranch,
+          mergeState,
+          ci: ciLine(detail, s.headSha),
+          port: this.#d.port,
+          sessionId: s.id,
+        }),
+      { sha: s.headSha, base: s.baseBranch, blocked: mergeState === 'BLOCKED' },
+    );
+  }
+
+  /**
+   * GitHub 에서 PR 이 끝났다(병합·닫힘): 상태를 **동기로** 바꾼 뒤 끝맺음(이슈 닫기·브랜치·작업트리)을 돌린다.
+   * 그 세션의 작업이 지금 돌고 있으면(방금 끝낸 수정 세션) 그 뒤에 잇고, 아니면 바로 — 칸을 기다리며 줄 선 답변·수정 뒤에 밀리지 않는다(N4).
+   * 줄 서 있던 작업은 차례가 오면 상태가 바뀐 것을 보고 물러난다.
+   */
+  #githubEnded(s: IssueSession, o: Extract<PrOutcome, { kind: 'ended' }>): void {
+    const { events, agent, notifier } = this.#d;
+    const id = s.id;
+    const from = s.state;
+    this.#forgetPrChecks(id);
+    if (from === PR_FIXING && s.claudeSessionId !== null && agent.kill(s.claudeSessionId)) {
+      events.emit(id, INFO, 'GitHub 에서 PR 이 끝나 돌던 수정 세션을 종료');
+    }
+    const settle = (task: () => Promise<void>): void =>
+      this.#queue.isBusy(id) ? this.#queue.submitFor(id, task, { slot: false }) : this.#queue.submit(task);
+    if (!o.merged) {
+      s.lastError = 'PR 이 병합 없이 닫힘';
+      events.emit(id, REMOTE, 'PR 이 GitHub 에서 병합 없이 닫힘');
+      this.#transition(s, ABORTED);
+      settle(async () => {
+        await this.#cleanup(s);
+        notifier.sendSelf(`${PFX}중단됨 ${sessionRef(s)} (PR 이 병합 없이 닫힘). 브랜치는 남겼습니다. 다시 시작: 이슈 ${sessionRef(s)}`);
+        this.#startNextIfIdle();
+      });
+      return;
+    }
+    const kind = this.#mergeKindOf(from, o);
+    events.emit(id, REMOTE, `GitHub 에서 병합됨${kind === 'unexpected' ? ' — 봇이 부르지 않은 병합' : ''} (${shortSha(o.mergeSha)})`);
+    this.#transition(s, MERGING);
+    settle(() => this.#afterMerge(id, o.mergeSha, kind, from));
+  }
+
+  /**
+   * GitHub 에서 병합된 PR 을 누가 병합했나: 병합 대기 중이면 사람이 GitHub 에서, 그 밖(CI_WAIT·PR_FIXING)이면 봇이 부르지 않은 병합.
+   * 병합 버튼의 응답을 모른 채 끝난 병합(N2)은 여기서 시도 기록과 `o.head`·`o.mergeSha` 를 맞춰 `human_button` 으로 적는다(S12).
+   */
+  #mergeKindOf(from: string, _o: Extract<PrOutcome, { kind: 'ended' }>): 'human_button' | 'human_github' | 'unexpected' {
+    return from === MERGE_WAIT ? 'human_github' : 'unexpected';
+  }
+
+  /** 병합 뒤: 이슈 코멘트·닫기 → 브랜치 지우기 → 작업트리 → DONE → 알림. 바깥 호출이 실패해도 DONE 으로 간다. 사람 병합(S12)도 이것을 부른다. */
+  async #afterMerge(id: number, mergeSha: string | null, kind: 'human_button' | 'human_github' | 'unexpected', from: string): Promise<void> {
+    const { sessions, events, github, notifier, projects } = this.#d;
+    const s = sessions.find(id);
+    if (s === null || s.state !== MERGING) {
+      return;
+    }
+    const base = prBaseOf(s) || '?';
+    s.mergedAt = new Date(this.#now());
+    s.mergeSha = mergeSha;
+    s.mergeKind = kind;
+    sessions.update(s);
+    try {
+      // 이슈는 PR 이 세션의 기준 브랜치에 병합되면 닫는다 — 닫는 낱말은 기본 브랜치 병합에서만 먹으므로 봇이 닫는다
+      await github.comment(s.projectPath, s.issueNumber, `:robot: \`${base}\` 에 병합됨 (#${s.prNumber}, ${shortSha(mergeSha)})\n\n_${this.#agentName()} 이슈 에이전트_`);
+    } catch (e) {
+      events.emit(id, ERROR, `이슈 코멘트 실패: ${abbreviate(messageOf(e), 200)}`);
+    }
+    try {
+      await github.closeIssue(s.projectPath, s.issueNumber);
+      events.emit(id, REMOTE, `이슈 #${s.issueNumber} 닫음`);
+    } catch (e) {
+      events.emit(id, ERROR, `이슈 닫기 실패: ${abbreviate(messageOf(e), 200)}`);
+    }
+    if (this.#d.automation.deleteBranch() && s.branchName !== null) {
+      const opts = await github.mergeOptions(s.projectPath).catch(() => null);
+      if (opts?.deleteBranchOnMerge === true) {
+        events.emit(id, INFO, `저장소 설정(병합 뒤 브랜치 자동 삭제)이 ${s.branchName} 을(를) 지웁니다`);
+      } else {
+        try {
+          const gone = await github.deleteBranch(s.projectPath, s.branchName);
+          events.emit(id, REMOTE, gone ? `브랜치 ${s.branchName} 지움` : `브랜치 ${s.branchName} 이(가) 이미 없음`);
+        } catch (e) {
+          events.emit(id, ERROR, `브랜치 지우기 실패: ${abbreviate(messageOf(e), 200)}`);
+        }
+      }
+    }
+    await this.#cleanup(s);
+    const cur = sessions.find(id) ?? s;
+    this.#transition(cur, DONE);
+    let note = '';
+    try {
+      const dev = await projects.devBranch(s.projectPath);
+      if (base !== dev) {
+        note = `\n${base} 에 들어간 수정입니다 — 개발 브랜치(${dev})에도 반영이 필요한지 확인하세요.`;
+      }
+    } catch {
+      // 안내만 빠진다
+    }
+    notifier.sendSelf(
+      kind === 'unexpected'
+        ? `${PFX}예상하지 못한 병합 ${sessionRef(s)} — 봇이 부르지 않은 병합(${from} 중). 이슈·브랜치·작업트리를 정리했습니다. PR: ${s.prUrl ?? ''}`
+        : `${PFX}완료 ${sessionRef(s)} 병합 → ${base} (${shortSha(mergeSha)}) — ${s.issueTitle}\nPR: ${s.prUrl ?? ''}${note}`,
+    );
+    this.#startNextIfIdle();
+  }
+
+  /** 끝난 세션의 PR 확인 기록(메모리)을 지운다. */
+  #forgetPrChecks(id: number): void {
+    this.#lastPrCheck.delete(id);
+    this.#lastReadError.delete(id);
+    this.#lastJudgeError.delete(id);
+  }
+
   // ---------------------------------------------------------------- 끊긴 수정의 처리
 
   /**
@@ -2353,6 +2898,11 @@ function newSession(p: Project, is: Issue) {
 }
 
 /** 봇이 이 PR 에 푸시한 SHA 들(`pushed_shas` JSON 배열). 읽지 못하면 빈 목록. */
+/** PR 의 대상(기준) 브랜치 — 푸시가 `base_branch` 를 정한다. 모르면 빈 글. */
+function prBaseOf(s: Pick<IssueSession, 'baseBranch' | 'defaultBranch'>): string {
+  return s.baseBranch ?? s.defaultBranch ?? '';
+}
+
 function pushedOf(s: Pick<IssueSession, 'pushedShas'>): string[] {
   try {
     const v: unknown = JSON.parse(s.pushedShas);

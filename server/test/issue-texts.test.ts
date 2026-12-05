@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { DESIGN_WAIT, FIXING, NEW, REVIEW_WAIT, isActive, isPending, isWaiting, sessionRef } from '../src/issue/session.ts';
 import {
   abbreviate,
+  ciLine,
   abortChooseText,
   abortStateLabel,
   closesIssue,
@@ -29,7 +30,9 @@ import {
   REASON_NO_REVIEW,
   reasonFixFailed,
   reasonFixMax,
+  reasonCheckError,
   reasonForeign,
+  reasonHeadBehind,
   reasonMergeFailed,
   reasonPushFailed,
   reasonRebuttal,
@@ -352,6 +355,11 @@ describe('PR 뒤 답변·까닭', () => {
     expect(reasonSyncFailed(['a.ts', '(올리지 않은 커밋)'])).toBe('원격과 맞추지 못함(안 올린 변경: a.ts, (올리지 않은 커밋)) — 「피드백」으로 다시 시키거나 중단하세요');
     expect(reasonSyncFailed([])).toBe('원격과 맞추지 못함 — 「피드백」으로 다시 시키거나 중단하세요');
     expect(REASON_MERGE_UNKNOWN).toBe('재시작으로 병합 결과를 모름 — 다음 확인이 병합 여부를 봅니다');
+    // 앞 head 에 머묾(I1)·확인 중 오류(I4)
+    expect(reasonHeadBehind('a'.repeat(40))).toBe('PR head 가 봇의 앞 커밋(aaaaaaa)에 머묾 — 새 푸시가 반영되지 않았거나 되돌려졌는지 GitHub 에서 확인하세요');
+    expect(reasonHeadBehind('')).toBe('PR head 를 읽지 못함 — GitHub 에서 PR 을 확인하세요');
+    expect(reasonCheckError('disk full')).toBe('확인 중 오류: disk full — 사람이 확인해 주세요');
+    expect(reasonCheckError('x'.repeat(300))).toBe(`확인 중 오류: ${'x'.repeat(200)}… — 사람이 확인해 주세요`);
   });
 
   test('병합 대기 알림: 첫 줄은 까닭, BLOCKED 면 GitHub 에서 직접', () => {
@@ -378,5 +386,19 @@ describe('PR 뒤 답변·까닭', () => {
     expect(mergeWaitText({ ...base, mergeState: 'DIRTY', reason: REASON_DIRTY })).toContain('봇이 기준 브랜치를 합쳐 주지 않습니다');
     const bare = mergeWaitText({ ...base, title: null, prUrl: null, headSha: null, base: null, mergeState: null });
     expect(bare.split('\n')).toHaveLength(2); // 첫 줄 + 답변
+    // CI 줄(I2): 보여 주는 head 의 체크만 센다
+    const withCi = mergeWaitText({ ...base, ci: 'CI: 통과 2 · 실패 1' });
+    expect(withCi.split('\n')[3]).toBe('CI: 통과 2 · 실패 1');
+  });
+
+  test('병합 대기 알림의 CI 줄: 그 head 의 체크만 세고, 다른 head 의 결과면 「아직 없음」(I2)', () => {
+    const head = 'c'.repeat(40);
+    const view = (name: string, outcome: 'pass' | 'pending' | 'fail') => ({ name, outcome, status: '', required: false, url: null });
+    const detail = { headSha: head, checks: [view('a', 'pass'), view('b', 'pass'), view('c', 'pending'), view('d', 'fail')], local: null };
+    expect(ciLine(detail, head)).toBe('CI: 통과 2 · 진행 중 1 · 실패 1');
+    expect(ciLine(detail, 'e'.repeat(40))).toBe('CI: 이 커밋(eeeeeee)의 결과 아직 없음');
+    expect(ciLine(null, head)).toBe('CI: 이 커밋(ccccccc)의 결과 아직 없음');
+    expect(ciLine({ headSha: head, checks: [], local: null }, head)).toBe('CI: 체크 없음');
+    expect(ciLine({ headSha: head, checks: [], local: { command: 'npm test', ok: false, output: '', elapsedMs: 1 } }, head)).toBe('CI 없음 — 검사 명령 실패: npm test');
   });
 });
