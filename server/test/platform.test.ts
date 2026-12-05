@@ -30,11 +30,15 @@ describe('연동 상태 기록', () => {
     expect(stats.health('p', 'warn', '주의')).toMatchObject({ status: 'warn', summary: '주의' });
   });
 
-  test('같은 시각의 실패는 실패로 보고, 긴 오류는 자른다', () => {
+  test('마지막 호출의 결과로 본다(같은 밀리초여도 순서대로), 긴 오류는 자른다', () => {
     const stats = new CallStats(() => 7);
     stats.ok(1);
     stats.error(new Error('가'.repeat(400)));
     expect(stats.failing()).toBe(true);
+    // 같은 밀리초에 실패 뒤 성공: 성공으로 본다(시각으로 비교하면 실패로 남았다)
+    stats.ok(1);
+    expect(stats.failing()).toBe(false);
+    stats.error(new Error('가'.repeat(400)));
     const text = stats.health('p', 'ok', '').details.lastError as string;
     expect(text).toHaveLength(301);
     expect(text.endsWith('…')).toBe(true);

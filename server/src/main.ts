@@ -47,11 +47,12 @@ async function main(): Promise<void> {
   const live = { ...config, port: listener.port };
   const services = createServices(live, database);
   // 기동 정리(작업 중이던 세션 닫기)를 끝낸 뒤에 요청을 받는다 — 그 전의 요청은 503
-  await services.start();
+  // --check 는 메신저를 받지도 보내지도 않는다(운영 중인 봇과 같은 토큰이 OS 환경에 있을 수 있다)
+  await services.start({ messenger: !checkOnly });
   listener.serve(createHandler(live, { status: services.status, routes: services.routes }));
 
   const shutdown = async (code: number): Promise<never> => {
-    services.stop();
+    await services.stop();
     await listener.server.stop(true);
     database.close();
     process.exit(code);

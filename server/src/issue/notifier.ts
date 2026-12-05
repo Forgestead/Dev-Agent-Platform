@@ -27,7 +27,7 @@ export interface WaitTarget {
 }
 
 /**
- * 메신저의 자기 대화. 메신저 쪽을 옮길 때 구현한다(알림 유형 켜기·끄기, 연결, 버튼 등록은 그쪽 일이다).
+ * 메신저의 자기 대화. 조립이 `command/channels.ts` 의 `issueChannel` 을 끼운다(알림 유형 켜기·끄기, 연결, 버튼 등록은 그쪽 일이다).
  */
 export interface SelfChannel {
   /** 이슈 알림을 메신저로 보내는가(사용자가 끄면 false). */
@@ -107,7 +107,8 @@ export class IssueNotifier {
         try {
           await this.#channel.send(body, last ? wait : null);
         } catch (e) {
-          log.warn(`이슈 에이전트 자기방 전송 실패: ${(e as Error).message}`);
+          // 오류 이름만: 어댑터 오류 글에는 자격 증명이 든 주소가 있을 수 있다(메신저 코어와 같은 규칙)
+          log.warn(`이슈 에이전트 자기방 전송 실패: ${e instanceof Error ? e.name : typeof e}`);
         }
       });
     });

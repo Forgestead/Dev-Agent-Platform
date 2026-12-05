@@ -2,6 +2,10 @@ import type { Hono } from 'hono';
 import { resolve } from 'node:path';
 
 import { ClaudeSdkAgent } from '../agent/claude/sdk-agent.ts';
+import { issueChannel, researchChannel, systemSender, workspaceChannel } from '../command/channels.ts';
+import { ChoiceRouter } from '../command/choice-router.ts';
+import { CommandRouter, MessengerMenus } from '../command/command-router.ts';
+import { MessengerReceiver } from '../command/receiver.ts';
 import type { AppConfig } from '../config/config.ts';
 import type { AppDatabase } from '../db/database.ts';
 import { bundleRoutes } from '../http/bundle-routes.ts';
@@ -10,8 +14,9 @@ import { issueRoutes } from '../http/issue-routes.ts';
 import { maintainRoutes } from '../http/maintain-routes.ts';
 import { mcpRoutes } from '../http/mcp-routes.ts';
 import { notificationRoutes } from '../http/notification-routes.ts';
+import { messengerRoutes } from '../http/messenger-routes.ts';
+import { platformRoutes } from '../http/platform-routes.ts';
 import { usageRoutes } from '../http/usage-routes.ts';
-import { NO_MESSENGER_STATUS, platformRoutes } from '../http/platform-routes.ts';
 import { researchRoutes } from '../http/research-routes.ts';
 import { routineRoutes } from '../http/routine-routes.ts';
 import { skillRoutes } from '../http/skill-routes.ts';
@@ -31,6 +36,10 @@ import { MaintainService } from '../maintain/service.ts';
 import { MaintainStore } from '../maintain/store.ts';
 import { McpService } from '../mcp/mcp-service.ts';
 import { McpServerStore } from '../mcp/mcp-store.ts';
+import { ChoiceRegistry } from '../messenger/choices.ts';
+import { MessengerService } from '../messenger/messenger-service.ts';
+import { NO_MESSENGER_PORT, type MessengerPort } from '../messenger/port.ts';
+import { TelegramMessenger } from '../messenger/telegram/adapter.ts';
 import { Notifications } from '../notify/notifications.ts';
 import { AlertService } from '../ops/alerts.ts';
 import { ResearchAttachments } from '../research/attachments.ts';
@@ -57,10 +66,13 @@ export interface Services {
   /** `createHandler` 에 넘길 라우트. */
   readonly routes: readonly ((app: Hono) => void)[];
   readonly status: StatusSources;
-  /** 기동 정리(작업 중이던 세션 닫기)와 주기 작업 시작. */
-  start(): Promise<void>;
-  /** 주기 작업을 멈춘다(돌고 있는 세션은 건드리지 않는다). */
-  stop(): void;
+  /**
+   * 기동 정리(작업 중이던 세션 닫기)와 주기 작업 시작. `messenger: false` 면 메신저를 받지도(수신 루프) 보내지도(시작 알림) 않는다 —
+   * `--check` 가 운영 중인 봇과 같은 토큰으로 getUpdates 를 불러 다투거나 글을 읽음 처리하지 않게.
+   */
+  start(options?: { readonly messenger?: boolean }): Promise<void>;
+  /** 주기 작업과 메신저 수신을 멈춘다(돌고 있는 세션은 건드리지 않는다). 수신 루프가 끝나기를 기다린다 — 그 뒤에 DB 를 닫는다. */
+  stop(): Promise<void>;
 }
 
 /**
@@ -74,7 +86,11 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
   // 사용량 화면(/api/usage): 집계·구독 사용률·한도 용량 학습. 한도에 걸리면 용량을 배우므로 첫 실행 전에 만든다
   const usageService = new UsageService({ config: config.usage, log: usage, settings });
   const notifications = new Notifications(db);
-  const alerts = new AlertService(notifications);
+  // 메신저: 어댑터를 고르는 곳은 여기뿐이다(PLATFORM_MESSENGER). 기능 코드는 메신저 서비스와 채널만 안다
+  const messengerPort: MessengerPort = config.platform.messenger === 'telegram' ? new TelegramMessenger(config.telegram) : NO_MESSENGER_PORT;
+  const messenger = new MessengerService(messengerPort, settings);
+  const choices = new ChoiceRegistry();
+  const alerts = new AlertService(notifications, { sendSelf: systemSender(messenger) });
   const agentConfig = agentSettings(settings, config.agent);
   // 플랫폼 스킬: 엔진이 실행마다 단계에 맞는 안내를 시스템 프롬프트에 붙인다. 긴 본문은 작업 디렉터리 아래 skills/ 의 파일로
   const skills = new SkillService(new SkillStore(db), settings, resolve(config.home, config.issue.workDir, 'skills'));
@@ -98,7 +114,7 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
   const projects = new IssueProjects(config.issue, github, settings, sessions);
   const refs = new IssueReferences({ github, git, events, projects });
   const prompts = new IssuePrompts(config.issue, (id) => refs.referenceNote(id));
-  const notifier = new IssueNotifier({ issue: config.issue, notifications, alerts, usage });
+  const notifier = new IssueNotifier({ issue: config.issue, notifications, alerts, usage, channel: issueChannel(messenger, choices) });
   const issues = new IssueAgentService({
     config: config.issue,
     port: config.port,
@@ -134,12 +150,12 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     notifications,
     // 첨부는 작업 디렉터리 아래(저장소 밖)
     attachments: new ResearchAttachments(resolve(config.home, config.issue.workDir, 'research-attach')),
+    channel: researchChannel(messenger),
   });
   const routines = new RoutineService(new RoutineStore(db), research, notifications);
   const researchScheduler = new ResearchScheduler(research, routines);
 
   // ── 작업 공간: 사용자가 등록한 폴더에서 바로 일한다(저장소·GitHub 불필요). 이벤트 버스만 함께 쓴다.
-  // 메신저(channel)는 그 기능을 옮길 때 끼운다(지금은 알림함에만 남는다).
   const workspaces = new WorkspaceService({
     config: config.workspace,
     port: config.port,
@@ -158,6 +174,7 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
       mcpNames: () => mcp.serverNames(),
       skills: () => skills.list().map((s) => ({ name: s.name, description: s.description, auto: appliesTo(s, 'workspace') })),
     },
+    channel: workspaceChannel(messenger),
   });
 
   // ── 플랫폼 관리: 이 플랫폼의 소스 저장소에서 도는 세션(실행 파일만 받은 설치에서는 꺼진다)
@@ -173,6 +190,17 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     usage,
   });
 
+  // ── 자기 대화 명령: 첫 단어로 이슈·질문·작업을 나누고, 버튼 눌림·답장 입력은 선택지 라우터로
+  const menus = new MessengerMenus(messenger, choices, () => projects.projects());
+  const commandRouter = new CommandRouter({ messenger, issues, research, workspaces, menus });
+  const choiceRouter = new ChoiceRouter({ messenger, registry: choices, issues, research });
+  const receiver = new MessengerReceiver({
+    messenger,
+    route: (body) => commandRouter.route(body),
+    choice: (m) => choiceRouter.handle(m),
+    notifications,
+  });
+
   return {
     routes: [
       issueRoutes({ service: issues, events, usage }),
@@ -183,8 +211,9 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
       mcpRoutes(mcp),
       notificationRoutes(notifications),
       usageRoutes(usageService),
-      // 연동 카드: 메신저는 옮기기 전이라 「메신저 없음」
-      platformRoutes({ messenger: NO_MESSENGER_STATUS, agent, models: () => agentConfig.models() }),
+      // 연동 카드: 포트의 상태·연결 시험(메신저·코딩 에이전트)
+      platformRoutes({ messenger, agent, models: () => agentConfig.models() }),
+      messengerRoutes(messenger),
       maintainRoutes(maintain),
       agentSettingsRoutes(agentConfig),
       // 구성 묶음: 계정·토큰은 넣지 않는다. MCP 서버는 저장 검증을 그대로 타 비밀 헤더가 든 묶음은 거부된다
@@ -193,11 +222,12 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     status: {
       // 작업 중인 세션 수. 0 이 아니면 재시작을 막는다. 작업 공간은 줄 선 요청도 센다
       busy: () => issues.busySessionIds().length + (research.busy() ? 1 : 0) + workspaces.busy() + (maintain.busy() ? 1 : 0),
-      // 첫 실행 길잡이(메신저 연결은 메신저를 옮길 때 더한다)
-      setup: () => (config.issue.enabled ? [] : ['GitHub 연결(이슈 에이전트·질의)']),
+      // 첫 실행 길잡이(Java 와 같은 글)
+      setup: () => [...(config.issue.enabled ? [] : ['GitHub 연결(이슈 에이전트·질의)']), ...(messenger.connected ? [] : ['메신저 연결(선택)'])],
       db: () => 'embedded',
     },
-    async start() {
+    async start(options = {}) {
+      const withMessenger = options.messenger !== false;
       skills.start();
       await issues.start();
       research.start();
@@ -205,10 +235,17 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
       maintain.start();
       issueScheduler.start();
       researchScheduler.start();
+      // 자기 대화 수신은 마지막에(기능 모듈이 다 뜬 뒤 명령을 받는다). 메신저가 없으면 시작하지 않는다
+      if (withMessenger) {
+        receiver.start();
+      }
+      // 시작 알림: 알림함에 「Dev Agent 시작됨」, 메신저로 「[봇] 시작됨」(시스템 알림을 켰을 때 — Java onReady)
+      alerts.ready({ messenger: withMessenger });
     },
-    stop() {
+    async stop() {
       issueScheduler.stop();
       researchScheduler.stop();
+      await receiver.stop();
     },
   };
 }

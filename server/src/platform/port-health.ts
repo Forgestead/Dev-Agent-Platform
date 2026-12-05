@@ -30,6 +30,8 @@ export class CallStats {
   #lastErrorAt = 0;
   #lastElapsedMs = -1;
   #lastError: string | null = null;
+  /** 마지막 호출이 실패였는가 — 시각이 아니라 순서로 본다(같은 밀리초에 실패 뒤 성공이 와도 성공으로). */
+  #lastFailed = false;
 
   constructor(now: () => number = Date.now) {
     this.#now = now;
@@ -38,17 +40,19 @@ export class CallStats {
   ok(elapsedMs: number): void {
     this.#lastOkAt = this.#now();
     this.#lastElapsedMs = elapsedMs;
+    this.#lastFailed = false;
   }
 
   error(e: unknown): void {
     this.#lastErrorAt = this.#now();
+    this.#lastFailed = true;
     const text = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
     this.#lastError = text.length > ERROR_MAX ? `${text.slice(0, ERROR_MAX)}…` : text;
   }
 
-  /** 마지막 호출이 실패였는지(성공 이력이 없고 실패만 있어도 true). */
+  /** 마지막 호출이 실패였는지. Java 는 시각으로 비교해 같은 밀리초에 실패 뒤 성공이 오면 실패로 남았다. */
   failing(): boolean {
-    return this.#lastErrorAt > 0 && this.#lastErrorAt >= this.#lastOkAt;
+    return this.#lastFailed;
   }
 
   everCalled(): boolean {

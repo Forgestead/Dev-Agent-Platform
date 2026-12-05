@@ -207,7 +207,7 @@ if (process.argv.includes('--serve')) {
   });
 }
 
-services.stop();
+await services.stop();
 await listener.server.stop(true);
 await github.server.stop(true);
 database.close();
