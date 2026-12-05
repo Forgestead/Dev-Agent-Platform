@@ -91,6 +91,7 @@ import {
   REASON_DIRTY,
   REASON_LIMIT,
   REASON_LOCAL_PASS,
+  REASON_MERGE_UNKNOWN,
   REASON_NO_CHECKS,
   REASON_NO_REVIEW,
   REASON_NO_RUN,
@@ -104,6 +105,7 @@ import {
   reasonMergeFailed,
   reasonPushFailed,
   reasonRebuttal,
+  reasonRestart,
   reasonSyncFailed,
   reasonTimeout,
   reasonWorktree,
@@ -362,6 +364,7 @@ export class IssueAgentService {
    * 기동 때 한 번: 작업 중이던 세션을 정리한다.
    * 작업 중(ANALYZING·FIXING·VERIFYING·PUSHING)이던 세션은 어디까지 했는지 알 수 없으므로 실패로 닫는다(다시 시작할 수 있다).
    * 확인 대기는 그대로 두고 답변을 계속 받는다. 선분석 중이던 세션은 아직 보여 준 것이 없으니 조용히 큐로 되돌린다.
+   * PR 단계는 PR 이 살아 있으니 실패로 닫지 않는다: CI_WAIT·MERGE_WAIT 는 그대로 잇고, PR_FIXING·MERGING 은 병합 대기로(사람에게 — §11).
    */
   async start(): Promise<void> {
     const { projects, sessions, events, git } = this.#d;
@@ -371,6 +374,29 @@ export class IssueAgentService {
       return;
     }
     for (const active of sessions.findActiveAll()) {
+      if (active.state === CI_WAIT || active.state === MERGE_WAIT) {
+        events.emit(active.id, INFO, '봇 재기동 — PR 확인·병합 대기를 이어 갑니다');
+        continue;
+      }
+      if (active.state === PR_FIXING) {
+        // 수정이 끊겼다: PR 은 살아 있으니 실패로 닫지 않고 사람에게 — 안 올린 변경을 알린다(작업트리는 남긴다)
+        const dir = git.sessionDir(active.projectPath, active.issueNumber);
+        const local = existsSync(join(dir, '.git')) ? await git.changedFiles(dir).catch(() => [] as string[]) : [];
+        const cur = sessions.find(active.id);
+        if (cur === null || cur.state !== PR_FIXING) {
+          continue;
+        }
+        events.emit(cur.id, ERROR, '봇 재기동으로 PR 수정이 끊김 — 병합 대기로 넘깁니다', local.join('\n'));
+        this.#toMergeWait(cur, reasonRestart(local), { next: false });
+        continue;
+      }
+      if (active.state === MERGING) {
+        // 병합 호출이 끝났는지 모른다 — 기동 때 GitHub 를 부르지 않고 병합 대기로 되돌린다. 다음 확인(곧바로 — 확인 시각은 메모리라 비어 있다)이
+        // 병합 여부를 본다. 시도 기록(merge_attempt_sha)은 둔다: 그 head 로 병합돼 있으면 버튼의 병합이다(N2)
+        events.emit(active.id, INFO, '봇 재기동 — 병합 중이던 세션: 병합됐는지 다음 확인이 봅니다');
+        this.#toMergeWait(active, REASON_MERGE_UNKNOWN, { next: false });
+        continue;
+      }
       if (!isWaiting(active)) {
         active.lastError = `봇 재기동으로 중단됨(상태 ${active.state})`;
         events.emit(active.id, ERROR, `봇 재기동으로 중단됨 (상태 ${active.state})`);
@@ -1459,6 +1485,9 @@ export class IssueAgentService {
     if (s === null || !isActive(s)) {
       return '진행 중인 이슈가 아닙니다.';
     }
+    if (isPrStage(s)) {
+      return this.#requestAbortPr(s, reason);
+    }
     for (let attempt = 1; ; attempt++) {
       if (await this.#abortQueued(s, reason)) {
         return `${sessionRef(s)} 중단 요청을 접수했습니다.`; // 대기열은 줄을 기다리지 않고 바로 끝낸다
@@ -2111,6 +2140,12 @@ export class IssueAgentService {
     if (s.prAutomation) {
       // 작업트리를 남기고 CI 를 지켜본다. 칸을 비우므로 다음 건을 시작한다(§1-2)
       this.#toCiWait(s, sha);
+      if (this.#abortRequested.delete(s.id)) {
+        // 푸시한 뒤(PR·코멘트를 만드는 사이)에 온 중단(N5): 줄 선 `#abort` 가 자리를 기다리는 동안 CI 확인이 끼어들지 않게 여기서 닫는다
+        events.emit(s.id, INFO, '푸시 뒤에 온 중단 요청 — PR 을 남기고 닫습니다');
+        await this.#abortPr(s, '사용자 요청');
+        return;
+      }
       notifier.sendSelf(
         `${PFX}PR 올림 ${sessionRef(s)} — ${s.issueTitle}\nPR: ${prUrl} (head ${shortSha(sha)} → ${prBase})` +
           `\nCI 를 지켜보다가 통과하면 병합 대기로 알립니다.${extra}`,
@@ -2131,6 +2166,10 @@ export class IssueAgentService {
     this.#abortRequested.delete(id);
     const s = sessions.find(id);
     if (s === null || !isActive(s)) {
+      return;
+    }
+    if (isPrStage(s)) {
+      await this.#abortPr(s, reason); // 답 「중단」·PR 수정 중의 중단 요청이 여기로 온다
       return;
     }
     await this.#cleanup(s);
@@ -2888,6 +2927,10 @@ export class IssueAgentService {
     await this.#cleanup(s);
     const cur = sessions.find(id) ?? s;
     this.#transition(cur, DONE);
+    // 병합 호출 중·정리 중(MERGING)에 온 중단은 적용할 것이 없다 — DONE 뒤에는 중단 요청을 받지 않으니 여기서 지우면 표시가 남지 않는다
+    if (this.#abortRequested.delete(id)) {
+      events.emit(id, INFO, '중단 요청이 늦어 이미 병합됨 — 병합 뒤 정리를 마쳤습니다'); // 정한 것 (ah)
+    }
     let note = '';
     try {
       const dev = await projects.devBranch(s.projectPath);
@@ -2962,6 +3005,9 @@ export class IssueAgentService {
       events.emit(id, ERROR, `병합 처리 오류: ${abbreviate(messageOf(e), 300)}`, errorText(e));
       const cur = sessions.find(id);
       if (cur !== null && cur.state === MERGING) {
+        if (this.#abortRequested.has(id)) {
+          this.#abortNotApplied(cur); // 병합 호출이 나갔는지 모른다 — 닫으면 병합된 PR 을 놓친다
+        }
         this.#toMergeWait(cur, reasonMergeError(messageOf(e)));
       }
     } finally {
@@ -2995,6 +3041,12 @@ export class IssueAgentService {
     if (cur === null || cur.state !== MERGING) {
       return;
     }
+    if (this.#abortRequested.delete(id)) {
+      // 병합 방식을 읽는 사이 온 중단(I3): 병합 요청을 보내기 전이니 병합하지 않고 닫는다
+      events.emit(id, INFO, '중단 요청 — 병합 요청을 보내기 전이라 병합하지 않습니다');
+      await this.#abortPr(cur, '사용자 요청');
+      return;
+    }
     // 시도한 SHA·시각을 먼저 남긴다(N2): 응답을 못 받거나 재시작해도 그 head 로 병합된 것을 보면 이 버튼의 병합으로 적는다
     cur.mergeAttemptSha = sha;
     cur.mergeAttemptAt = new Date(this.#now());
@@ -3015,6 +3067,17 @@ export class IssueAgentService {
     cur = sessions.find(id);
     if (cur === null || cur.state !== MERGING) {
       return;
+    }
+    // 병합 호출 중에 온 중단(정한 것 (ah)): 병합되지 않은 것이 확실할 때만 닫는다 — GitHub 이 거부했거나 다시 읽어 병합 안 됨을 봤다.
+    // 결과를 모르면(응답 없음 + 다시 읽기 실패) 병합됐을 수 있어 닫지 않는다(닫으면 끝난 세션이라 병합된 PR 을 더 보지 않는다)
+    if (this.#abortRequested.delete(id)) {
+      if (out.kind !== 'UNKNOWN' || st !== null) {
+        cur.mergeAttemptSha = null;
+        cur.mergeAttemptAt = null;
+        await this.#abortPr(cur, '사용자 요청');
+        return;
+      }
+      this.#abortNotApplied(cur);
     }
     if (out.kind === 'UNKNOWN' || out.kind === 'HEAD_CHANGED') {
       // head 가 바뀌었거나 결과를 모른다: CI 를 다시 본다 — 새 커밋이면 다음 확인이 「다른 커밋」으로 다시 묻고, 병합돼 있으면 끝맺는다
@@ -3083,6 +3146,69 @@ export class IssueAgentService {
     this.#d.notifier.sendSelf(
       `${PFX}⏰ 병합 대기 ${old.length}건이 기다리고 있습니다(하루 한 번 알림)\n${lines.join('\n')}${old.length > 10 ? `\n…외 ${old.length - 10}건` : ''}` +
         `\n답변: 「병합 <대상>」 / 「<대상> 피드백: …」 / 「<대상> 중단」  (화면 http://localhost:${this.#d.port}/agent)`,
+    );
+  }
+
+  // ---------------------------------------------------------------- PR 단계의 중단
+
+  /**
+   * PR 단계의 중단 요청(§5 「중단」). 돌려주는 값: 접수 결과 문구.
+   * - MERGING: 표시만 — 병합 호출이 끝난 뒤 병합됐으면 DONE(「중단 요청이 늦어 이미 병합됨」), 병합되지 않은 것이 확실하면 ABORTED.
+   * - 이 세션의 작업(PR 수정·답 처리)이 돌고 있음: 표시 + 돌던 Claude 를 끝냄 → 그 작업이 물러난 뒤 줄 선 `#abort`(자리 없이)가 닫는다.
+   * - 돌고 있는 작업이 없음(CI_WAIT·MERGE_WAIT·자리를 기다리는 사람 피드백): 바로 닫는다 — 줄 선 작업·진행 중인 확인은 상태를 보고 물러난다.
+   */
+  async #requestAbortPr(s: IssueSession, reason: string): Promise<string> {
+    const { agent, events } = this.#d;
+    const id = s.id;
+    if (s.state === MERGING) {
+      this.#abortRequested.add(id); // #humanMerge·#afterMerge 가 결과를 보고 처리한다
+      events.emit(id, INFO, '중단 요청 — 병합 호출이 끝난 뒤 결과를 보고 처리합니다');
+      return `${sessionRef(s)} 는 병합 호출 중입니다. 호출이 끝나면 병합되지 않았을 때만 중단합니다.`;
+    }
+    if (this.#queue.isBusy(id)) {
+      this.#abortRequested.add(id);
+      const killed = s.claudeSessionId !== null && agent.kill(s.claudeSessionId);
+      if (killed) {
+        events.emit(id, INFO, '중단 요청 — 실행 중인 Claude 프로세스 종료');
+      }
+      this.#queue.submitFor(id, () => this.#abort(id, reason), { slot: false });
+      return `${sessionRef(s)} 중단 요청을 접수했습니다.${killed ? ' (실행 중이던 수정을 종료합니다)' : ''}`;
+    }
+    await this.#abortPr(s, reason);
+    return `${sessionRef(s)} 중단 요청을 접수했습니다.`;
+  }
+
+  /**
+   * PR 단계 중단: 먼저 ABORTED 로(줄 선 작업·확인 결과가 상태를 보고 물러난다) → PR 에 코멘트 → 작업트리 지움.
+   * PR·브랜치는 남기고 이슈는 닫지 않는다. PR_FIXING 이었어도 원격에 맞추지 않는다(정한 것 (ai)). 바깥 호출 실패는 오류 이벤트만.
+   * `s` 는 방금 읽은 세션이어야 한다(상태를 그대로 덮어쓴다).
+   */
+  async #abortPr(s: IssueSession, reason: string): Promise<void> {
+    const { events, github, notifier } = this.#d;
+    const id = s.id;
+    this.#forgetPrChecks(id);
+    s.lastError = reason;
+    events.emit(id, INFO, `중단 (${reason}) — PR·브랜치는 남기고 작업트리를 지웁니다`);
+    this.#transition(s, ABORTED);
+    if (s.prNumber !== null) {
+      try {
+        await github.comment(s.projectPath, s.prNumber, `:robot: 자동 처리 중단 (${reason}) — PR·브랜치는 그대로 둡니다.\n\n_${this.#agentName()} 이슈 에이전트_`);
+        events.emit(id, REMOTE, `PR #${s.prNumber} 에 중단 코멘트 남김`);
+      } catch (e) {
+        events.emit(id, ERROR, `PR 코멘트 실패: ${abbreviate(messageOf(e), 200)}`);
+      }
+    }
+    await this.#cleanup(s);
+    notifier.sendSelf(`${PFX}중단됨 ${sessionRef(s)} (${reason}). PR·브랜치는 남겼습니다: ${s.prUrl ?? ''}\n다시 시작: 이슈 ${sessionRef(s)}`);
+    this.#startNextIfIdle();
+  }
+
+  /** 병합 호출 중에 온 중단을 적용하지 못했다(병합 결과를 모른다) — 알리고 표시는 지운다(부르는 쪽이 병합 대기·CI 확인으로 보낸다). */
+  #abortNotApplied(s: IssueSession): void {
+    this.#abortRequested.delete(s.id);
+    this.#d.events.emit(s.id, INFO, '중단 요청 적용 안 함 — 병합 결과를 알 수 없음(병합됐을 수 있음)');
+    this.#d.notifier.sendSelf(
+      `${PFX}⚠️ ${sessionRef(s)} 중단 요청은 병합 결과를 알 수 없어 적용하지 않았습니다 — 병합됐는지 다음 확인이 본 뒤에 다시 중단해 주세요.`,
     );
   }
 
