@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -14,11 +14,11 @@ import { embeddedStatic } from './http/embedded-static.ts';
 import { runImport } from './importer/cli.ts';
 import { type Listener, PortInUseError, listen } from './http/listen.ts';
 import { systemRoutes } from './http/system-routes.ts';
-import { log } from './log.ts';
+import { fileLogPath, log, startFileLog, stopFileLog } from './log.ts';
 import { supervised } from './platform/run-mode.ts';
 
 /**
- * 진입점. 작업 디렉터리(홈)는 실행한 현재 디렉터리다.
+ * 진입점. 작업 디렉터리(홈)는 실행한 현재 디렉터리다. 로그는 표준 출력과 홈의 `logs/dev-agent.log`(`log.ts`)에 남긴다.
  * `--check`: 임시 홈에서 첫 기동(설정 틀·DB 만들기)을 하고 상태 API 가 답하는지 스스로 확인한 뒤 끝낸다
  * (빌드한 실행 파일의 기동 확인용 — 실행한 폴더에는 아무것도 남기지 않는다).
  * `--import <원본> [--replace]`: 옛 설치(Java 판)의 DB 를 이 홈으로 옮기고 끝낸다(`importer/cli.ts`).
@@ -29,6 +29,8 @@ async function main(): Promise<void> {
   if (checkOnly) {
     // 어떻게 끝나든(준비 단계에서 실패해도) 임시 홈을 지운다. 정리는 확인의 결과가 아니다.
     process.on('exit', () => {
+      // 지운 뒤에 찍히는 줄이 로그 폴더를 다시 만들려다 경고를 내지 않게 파일 로그부터 끈다
+      stopFileLog();
       try {
         rmSync(home, { recursive: true, force: true });
       } catch {
@@ -36,6 +38,8 @@ async function main(): Promise<void> {
       }
     });
   }
+  // 홈이 정해졌으니 파일 로그를 켠다(실패하면 경고만 내고 표준 출력으로 계속 간다)
+  startFileLog(home);
 
   ensureEnvFile(home);
   const fileEnv = readEnvFile(join(home, ENV_FILE));
@@ -77,7 +81,8 @@ async function main(): Promise<void> {
   process.on('SIGINT', () => void shutdown(0));
   process.on('SIGTERM', () => void shutdown(0));
 
-  log.info(`Dev Agent ${config.version} — http://127.0.0.1:${listener.port}/ (홈: ${home})`);
+  const logFile = fileLogPath();
+  log.info(`Dev Agent ${config.version} — http://127.0.0.1:${listener.port}/ (홈: ${home}${logFile === null ? '' : `, 로그: ${logFile}`})`);
   if (config.staticDir === null && embeddedStatic() === null) {
     log.warn('화면 파일 폴더를 찾지 못했습니다. API 만 동작합니다.');
   }
@@ -106,6 +111,7 @@ function listenOrExit(port: number): Listener {
 
 /**
  * 띄운 서버의 상태 API 를 불러 응답을 찍고, 첫 화면(`/` → `/home`)이 화면 앱으로 뜨는지 본다(릴리스 실행 파일은 화면을 안에 넣었다).
+ * 끝으로 로그 파일(임시 홈 안)에 한 줄을 써 본다 — 이 OS 에서 파일 로그가 꺼지지 않는지(CI 가 세 OS 에서 돌린다).
  * 하나라도 받지 못하면 이유를 찍고 false.
  */
 async function selfCheck(port: number): Promise<boolean> {
@@ -129,6 +135,13 @@ async function selfCheck(port: number): Promise<boolean> {
       return false;
     }
     console.log(`화면: ${new URL(home.url).pathname} (${page.length}자)`);
+    log.info('기동 확인: 상태 API 와 첫 화면이 답했습니다.');
+    const logFile = fileLogPath();
+    if (logFile === null || !existsSync(logFile)) {
+      log.error('로그 파일에 쓰지 못했습니다(위의 경고를 보세요).');
+      return false;
+    }
+    console.log(`로그: ${logFile}`);
     return true;
   } catch (e) {
     log.error(`${step}을 부르지 못했습니다: ${(e as Error).message}`);
