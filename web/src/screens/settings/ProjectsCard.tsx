@@ -3,9 +3,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { api } from '../../lib/api.ts';
 import { changed, useRefresh } from '../../lib/changes.ts';
-import { Branch, Plus, X } from '../../ui/icons.tsx';
+import { Branch, Gear, Plus, X } from '../../ui/icons.tsx';
 import { toast } from '../../ui/toast.tsx';
 import { RepoDialog } from './RepoDialog.tsx';
+import { projectHash } from './sections.ts';
 
 /**
  * 대상 프로젝트 카드: 칩·추가·빼기·「GitHub에서 고르기」.
@@ -107,6 +108,9 @@ export function ProjectsCard({ reload }: { readonly reload: number }) {
                 ) : (
                   p.path
                 )}
+                <a className="gear" href={`/settings${projectHash(p.path)}`} title="프로젝트 설정(개발·배포 브랜치·검사 명령)" aria-label={`${p.path} 설정`}>
+                  <Gear size={12} />
+                </a>
                 <button type="button" className="x" title="목록에서 빼기" onClick={() => void remove(p.path)}>
                   <X />
                 </button>
@@ -138,7 +142,7 @@ export function ProjectsCard({ reload }: { readonly reload: number }) {
         </button>
       </div>
       <div className="hint">
-        라벨 <code>ai-fix</code> 스캔과 수동 시작은 이 목록의 프로젝트에서만 됩니다. 변경은 저장 즉시 반영되며 재시작이 필요 없습니다. 빼도 진행 중인 세션은 끝까지 갑니다.
+        라벨 <code>ai-fix</code> 스캔과 수동 시작은 이 목록의 프로젝트에서만 됩니다. 변경은 저장 즉시 반영되며 재시작이 필요 없습니다. 빼도 진행 중인 세션은 끝까지 갑니다. 톱니를 누르면 그 프로젝트의 개발·배포 브랜치와 검사 명령을 정합니다.
       </div>
       <RepoDialog open={picking} onClose={() => setPicking(false)} />
     </section>

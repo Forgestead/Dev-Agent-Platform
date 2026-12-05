@@ -9,8 +9,10 @@ import type {
   AgentModelsInfo,
   BundleImportResult,
   DoctorReport,
+  IssueAutomationView,
   McpServerList,
   ProjectList,
+  ProjectSettingsView,
   RepoListResult,
   ResultText,
   SetProjectsResult,
@@ -207,6 +209,16 @@ export const api = {
   saveAgentModels: (m: AgentModels) => postForm<ResultText>('/api/agent-models', { ...m }),
   setSubagents: (on: boolean) => postForm<ResultText>('/api/agent-subagents', { on }),
   setTeams: (on: boolean) => postForm<ResultText>('/api/agent-teams', { on }),
+  /** 「이슈 자동화」 구획: PR 전 두 확인(설계·리뷰)의 자동 통과. */
+  issueAutomation: () => getJson<IssueAutomationView>('/api/issue-automation'),
+  setIssueAutomation: (which: 'design' | 'review', on: boolean) => postForm<ResultText>('/api/issue-automation', { which, on }),
+  /** 대상 프로젝트 한 개의 설정(개발·배포 브랜치·검사 명령). */
+  projectSettings: {
+    get: (path: string) => getJson<ProjectSettingsView>(`/api/project-settings?path=${encodeURIComponent(path)}`),
+    /** 빈 글은 그 값을 지운다(개발 = 기본 브랜치, 배포 = 자동, 검사 = .env·자동 감지). 보내지 않은 키는 그대로. */
+    save: (path: string, values: { readonly devBranch?: string; readonly deployBranch?: string; readonly verifyCommand?: string }) =>
+      postForm<ActionResult>('/api/project-settings', { path, ...values }),
+  },
   projects: {
     list: (signal?: AbortSignal) => getJson<ProjectList>('/api/issues-projects', signal),
     add: (path: string) => postForm<ResultText>('/api/issues-projects/add', { path }),

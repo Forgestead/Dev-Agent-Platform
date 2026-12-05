@@ -3,10 +3,12 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Shown } from '../../lib/awake.tsx';
 import type { ScreenProps } from '../../shell/screen-views.tsx';
 import { AgentCard } from './AgentCard.tsx';
+import { AutomationCard } from './AutomationCard.tsx';
 import { McpCard } from './McpCard.tsx';
 import { PortsCard } from './PortsCard.tsx';
+import { ProjectSettings } from './ProjectSettings.tsx';
 import { ProjectsCard } from './ProjectsCard.tsx';
-import { SECTIONS, type SectionId, sectionHash, sectionOf } from './sections.ts';
+import { SECTIONS, type SectionId, projectOf, sectionHash, sectionOf } from './sections.ts';
 import { SkillsCard } from './SkillsCard.tsx';
 import { SystemCard } from './SystemCard.tsx';
 import './settings.css';
@@ -19,6 +21,8 @@ import './settings.css';
  */
 export function Settings({ hash }: ScreenProps) {
   const sec = sectionOf(hash);
+  // 대상 프로젝트 구획의 `&p=<경로>` — 그 프로젝트의 설정 칸을 연다(다른 구획으로 옮기거나 「닫기」면 닫힌다)
+  const picked = projectOf(hash);
   const [opened, setOpened] = useState<readonly SectionId[]>([sec]);
   // 처음 고른 구획을 그리는 그 차례에 연 것으로 친다(그리는 도중의 상태 갱신 — 조건이 있어 한 번만 다시 그린다)
   const shown = opened.includes(sec) ? opened : [...opened, sec];
@@ -40,7 +44,15 @@ export function Settings({ hash }: ScreenProps) {
       case 'agent':
         return <AgentCard reload={reload} />;
       case 'projects':
-        return <ProjectsCard reload={reload} />;
+        return (
+          <>
+            <ProjectsCard reload={reload} />
+            {/* 주소의 &p= 로 고른 프로젝트의 설정 칸 — 프로젝트가 바뀌면 새로 그린다(입력칸이 남지 않게) */}
+            {picked === null ? null : <ProjectSettings key={picked} path={picked} reload={reload} />}
+          </>
+        );
+      case 'automation':
+        return <AutomationCard reload={reload} />;
       case 'skills':
         return <SkillsCard reload={reload} />;
       case 'mcp':
