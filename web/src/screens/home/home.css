@@ -1,0 +1,65 @@
+/* 홈 화면(옛 home.html 의 <style> — 다른 화면과 겹치지 않게 .scr-home 아래로) */
+.scr-home .grid.home { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+@media (max-width: 1100px) { .scr-home .grid.home { grid-template-columns: 1fr; } }
+.scr-home .stats.hero .stat { text-decoration: none !important; color: inherit; display: block; transition: border-color .15s, transform .1s; }
+.scr-home a.stat:hover { border-color: var(--accent); transform: translateY(-1px); }
+.scr-home .stat .sub { font-size: 11.5px; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scr-home .stat.hot { border-color: color-mix(in srgb, var(--warn) 60%, transparent); background: color-mix(in srgb, var(--warn) 8%, var(--surface)); }
+.scr-home .stat.hot .v { color: var(--warn); }
+.scr-home #alerts { display: flex; flex-direction: column; gap: 8px; }
+.scr-home #alerts:empty { display: none; }
+.scr-home #alerts .callout { align-items: center; }
+.scr-home #alerts .callout > span:not(.ic) { min-width: 0; overflow-wrap: anywhere; }   /* 설정 키처럼 긴 낱말이 「연동 확인」을 화면 밖으로 밀지 않게(390px) */
+.scr-home #alerts .callout a { margin-left: auto; white-space: nowrap; font-weight: 600; }
+.scr-home .prow { display: flex; align-items: center; gap: 8px; padding: 8px 2px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.scr-home .prow:last-child { border-bottom: none; }
+.scr-home .prow b { min-width: 96px; }
+.scr-home .prow .pv { font-family: var(--mono); font-size: 11px; color: var(--text2); background: var(--surface2); border: 1px solid var(--line); border-radius: 6px; padding: 0 6px; }
+.scr-home .prow .ps { flex: 1; min-width: 0; color: var(--text2); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scr-home .meter { margin: 10px 0 4px; }
+.scr-home .meter .mh { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--text2); margin-bottom: 5px; }
+.scr-home .meter .mh b { color: var(--text); font-variant-numeric: tabular-nums; }
+.scr-home .meter .bar { height: 10px; border-radius: 999px; background: var(--surface2); border: 1px solid var(--line); overflow: hidden; }
+.scr-home .meter .bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--ok), var(--accent)); transition: width .5s; }
+.scr-home .meter.warn .bar i { background: var(--warn); } .scr-home .meter.err .bar i { background: var(--err); }
+.scr-home .hours { display: flex; align-items: flex-end; gap: 2px; height: 44px; margin-top: 12px; }
+.scr-home .hours i { flex: 1; background: var(--accent); opacity: .5; border-radius: 2px 2px 0 0; min-height: 1px; }
+.scr-home .hours i.now { opacity: 1; }
+.scr-home .ulist { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+.scr-home .ulist b { font-weight: 700; color: var(--text2); }
+.scr-home .m-fable { color: #8b5cf6 !important; } .scr-home .m-opus { color: #d97757 !important; } .scr-home .m-sonnet { color: #3b82f6 !important; } .scr-home .m-haiku { color: #10b981 !important; }
+.scr-home .rrow { display: flex; align-items: center; gap: 8px; padding: 9px 2px; border-bottom: 1px solid var(--line); text-decoration: none !important; color: inherit; font-size: 13px; }
+.scr-home .rrow:last-child { border-bottom: none; }
+.scr-home .rrow:hover .rq { color: var(--accent); }
+.scr-home .rrow .rp { font-family: var(--mono); font-size: 11px; color: var(--text2); flex: none; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scr-home .rrow .rq { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scr-home .rrow .rw { font-size: 11.5px; color: var(--muted); flex: none; }
+
+/* 옛 admin.css 의 홈 부분 */
+  /* stats */
+  .scr-home .stats.hero { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .scr-home .stat .v .badge { vertical-align: 2px; }
+
+  /* 리서치·작업 공간 행 */
+  .scr-home .rrow { border-radius: 10px; }
+  .scr-home .rrow:hover { background: var(--surface2); }
+
+  /* issue agent card */
+  .scr-home .active { border-radius: 12px; padding: 1px; background: var(--line); margin-bottom: 12px; }
+  .scr-home .active.wait { background: linear-gradient(135deg, color-mix(in srgb, var(--warn) 70%, transparent), color-mix(in srgb, var(--accent) 60%, transparent)); }
+  .scr-home .active.run { background: linear-gradient(135deg, color-mix(in srgb, var(--run) 60%, transparent), color-mix(in srgb, var(--accent) 50%, transparent)); }
+  .scr-home .active .in { background: var(--surface); border-radius: 11px; padding: 14px 16px; }
+  .scr-home .active .ref { font-family: var(--mono); font-size: 12px; color: var(--text2); display: flex; align-items: center; gap: 8px; }
+  .scr-home .active .ttl { font-size: 14px; font-weight: 600; margin: 6px 0 10px; line-height: 1.45; }
+  .scr-home .dots { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; }
+  .scr-home .dots i { height: 6px; flex: 1; border-radius: 3px; background: var(--raised); }
+  .scr-home .dots i.d { background: var(--ok); } .scr-home .dots i.c { background: var(--accent); animation: blink 1.2s infinite; } .scr-home .dots i.w { background: var(--warn); }
+  .scr-home .dots span { font-size: 11.5px; color: var(--muted); font-family: var(--mono); white-space: nowrap; }
+  .scr-home .sess { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; cursor: pointer; text-decoration: none !important; color: inherit; }
+  .scr-home .sess:hover { background: var(--surface2); }
+  .scr-home .sess .ref { font-family: var(--mono); font-size: 11.5px; color: var(--text2); flex: none; }
+  .scr-home .sess .ttl { flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .scr-home .sess .when { font-size: 11.5px; color: var(--muted); flex: none; }
+
+  .scr-home .setup { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 12px; background: var(--warnbg); color: var(--text); font-size: 13px; margin-bottom: 14px; }
+  .scr-home .setup a { margin-left: auto; white-space: nowrap; }

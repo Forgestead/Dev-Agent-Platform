@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { embeddedFiles, listFiles, STATIC_SOURCE, staticAssetsModule } from '../scripts/build.ts';
+import { SCREENS } from '../src/api/screens.ts';
 import { loadConfig } from '../src/config/config.ts';
 import { createHandler } from '../src/http/app.ts';
 import { embeddedStatic, registerEmbeddedStatic, serveEmbedded } from '../src/http/embedded-static.ts';
@@ -66,17 +67,17 @@ describe('실행 파일에 넣은 화면', () => {
     const config = { ...loadConfig({}, new Map(), root), staticDir: null };
     expect(embeddedStatic()).toBeNull();
     const handler = () => createHandler(config);
-    expect((await handler()(new Request('http://127.0.0.1:8777/home.html'))).status).toBe(404);
-    registerEmbeddedStatic(Object.fromEntries(files({ 'home.html': '<html>넣은 화면</html>' })));
-    expect(await (await handler()(new Request('http://127.0.0.1:8777/home.html'))).text()).toBe('<html>넣은 화면</html>');
+    expect((await handler()(new Request('http://127.0.0.1:8777/legacy.html'))).status).toBe(404);
+    registerEmbeddedStatic(Object.fromEntries(files({ 'legacy.html': '<html>넣은 화면</html>' })));
+    expect(await (await handler()(new Request('http://127.0.0.1:8777/legacy.html'))).text()).toBe('<html>넣은 화면</html>');
     // /api 는 화면 파일로 답하지 않는다
     expect((await handler()(new Request('http://127.0.0.1:8777/api/nope'))).status).toBe(404);
 
     const dir = join(root, 'static');
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'home.html'), '<html>폴더</html>');
+    writeFileSync(join(dir, 'legacy.html'), '<html>폴더</html>');
     const withDir = createHandler({ ...config, staticDir: dir });
-    expect(await (await withDir(new Request('http://127.0.0.1:8777/home.html'))).text()).toBe('<html>폴더</html>');
+    expect(await (await withDir(new Request('http://127.0.0.1:8777/legacy.html'))).text()).toBe('<html>폴더</html>');
   });
 });
 
@@ -98,8 +99,25 @@ describe('빌드 스크립트', () => {
     expect(text).toContain(`  "vendor/x/a \\"q\\".js": f1,`);
   });
 
-  test('화면 폴더에 홈 화면이 있다(실행 파일에 넣을 것)', () => {
-    expect(listFiles(STATIC_SOURCE)).toContain('home.html');
+  test('넣을 화면 파일: 화면 앱 빌드와 아직 옮기지 않은 화면의 옛 문서가 없으면 만들지 않는다, 빌드 부산물은 뺀다', () => {
+    const dir = join(root, 'emb-files');
+    mkdirSync(join(dir, 'app', '.vite'), { recursive: true });
+    expect(() => embeddedFiles(dir)).toThrow('화면 앱 빌드가 없습니다');
+    writeFileSync(join(dir, 'app', 'index.html'), '<div id="root"></div>');
+    writeFileSync(join(dir, 'app', '.vite', 'license.json'), '[]');
+    const legacy = SCREENS.filter((s) => s.legacy).map((s) => s.page.slice(1));
+    if (legacy.length) {
+      expect(() => embeddedFiles(dir)).toThrow('옛 화면 파일이 없습니다');
+      for (const f of [...legacy, 'ui.js', 'ui.css']) {
+        writeFileSync(join(dir, f), 'x');
+      }
+    }
+    expect(embeddedFiles(dir)).not.toContain('app/.vite/license.json');
+    expect(embeddedFiles(dir)).toContain('app/index.html');
+  });
+
+  test('화면 폴더에 옛 화면 공통 파일이 있다(실행 파일에 넣을 것 — 화면 앱 빌드는 따로 확인한다)', () => {
+    expect(listFiles(STATIC_SOURCE)).toContain('ui.js');
   });
 });
 

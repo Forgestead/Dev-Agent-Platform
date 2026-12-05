@@ -8,7 +8,7 @@ import { mcpRoutes } from '../src/http/mcp-routes.ts';
 import { McpService } from '../src/mcp/mcp-service.ts';
 import { McpServerStore } from '../src/mcp/mcp-store.ts';
 
-/** 화면 API: 경로·요청·응답이 Java `McpController` 와 같다(플랫폼 탭 `admin.js` 의 MCP 카드가 그대로 부른다). */
+/** 화면 API: 경로·요청·응답이 Java `McpController` 와 같다(플랫폼 탭의 MCP 카드 — `web/src/screens/platform/McpCard.tsx` — 가 부른다). */
 
 const config = loadConfig({}, new Map(), tmpdir());
 const BASE = `http://127.0.0.1:${config.port}`;

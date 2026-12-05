@@ -140,3 +140,31 @@ test('TC-025 390px: 확인 창 가로 넘침 0, 버튼이 보인다', { tag: ['@
   await shot(page, testInfo, 'cancelled-390');
   expect(errors).toEqual([]);
 });
+
+test('TC-025 일부가 거부된 묶음도 들어간 것은 화면에 바로 보인다(카드를 다시 읽는다)', { tag: ['@core'] }, async ({ page }, testInfo) => {
+  const errors = collectConsoleErrors(page);
+  const skill = `qa-partial-${Date.now().toString(36)}`;
+  const mcp = `qa-secret-${Date.now().toString(36)}`;
+  const bundle = {
+    format: BUNDLE_FORMAT,
+    skills: [{ name: skill, description: 'QA 일부 거부 묶음', body: '- QA', enabled: true }],
+    // 비밀값을 그대로 담은 헤더는 서버가 거부한다(자리표시자 ${ENV} 만 받는다)
+    mcpServers: [{ name: mcp, type: 'http', url: 'http://127.0.0.1:9/mcp', headers: 'Authorization: Bearer literal-secret', enabled: true }],
+  };
+  const ui = await openScreen(page, '/platform');
+  const item = ui.locator('#skillList .it', { has: ui.locator('b', { hasText: new RegExp(`^${skill}$`) }) });
+  try {
+    await expect(ui.locator('#skillList')).not.toContainText('불러오는 중');
+    await pickBundle(ui, bundle);
+    await ui.locator('#bundleDlg .bc-btns').getByRole('button', { name: '가져오기' }).click();
+    await expect(ui.locator('.toast.err').last()).toBeVisible();
+    // ok=false 여도 스킬은 들어갔다 — 새로 읽지 않으면 목록에 보이지 않는다
+    await expect(item).toBeVisible();
+    expect(await mcpNames(page)).not.toContain(mcp);
+    await shot(page, testInfo, 'partial-import-reloaded');
+  } finally {
+    await page.request.post(`/api/skills/delete?name=${encodeURIComponent(skill)}`);
+    await page.request.post(`/api/mcp-servers/delete?name=${encodeURIComponent(mcp)}`);
+  }
+  expect(errors).toEqual([]);
+});

@@ -1,3 +1,4 @@
+import type { ResearchOverview } from '../api/lists.ts';
 import { type CodingAgent, type Overrides, type RunResult, UsageLimitError, inputTotal, isSessionMissing, tokensText } from '../agent/coding-agent.ts';
 import type { IssueConfig } from '../config/issue.ts';
 import type { ResearchConfig } from '../config/research.ts';
@@ -774,7 +775,7 @@ export class ResearchService {
 
   // ---------------------------------------------------------------- 조회
 
-  overview(limit: number): Record<string, unknown> {
+  overview(limit: number): ResearchOverview {
     const { jobs, agent, usage } = this.#d;
     const roots = jobs.findRoots(Math.max(1, Math.min(limit, 200)));
     const sum = new Map(jobs.summaries(roots.map((r) => r.id)).map((s) => [s.id, s]));
@@ -796,18 +797,23 @@ export class ResearchService {
         updatedAt: (s?.updatedAt ?? r.updatedAt).toISOString(),
       };
     });
-    const out: Record<string, unknown> = { enabled: this.enabled, threads, runningId: this.#runningId };
+    let running: ResearchOverview['running'];
     if (this.#runningId !== null) {
       const job = jobs.find(this.#runningId);
       const info = job === null ? null : (agent.runInfo(job.claudeSessionId) ?? agent.runInfo(this.#sideSessions.get(job.id) ?? null));
       if (job !== null && info !== null) {
-        out.running = { id: job.id, rootId: job.rootId, model: info.model, effort: info.effort, startedAt: info.startedAt };
+        running = { id: job.id, rootId: job.rootId, model: info.model, effort: info.effort, startedAt: info.startedAt };
       }
     }
     const limited = usage.isLimited();
-    out.limited = limited;
-    out.limitUntil = limited ? usage.limitUntilText() : null;
-    return out;
+    return {
+      enabled: this.enabled,
+      threads,
+      runningId: this.#runningId,
+      ...(running === undefined ? {} : { running }),
+      limited,
+      limitUntil: limited ? usage.limitUntilText() : null,
+    };
   }
 
   /** 스레드 상세: 첫 질문과 후속 항목 전부(결과 본문 포함) + 이벤트(모든 항목, id 순). 없으면 null. */

@@ -41,12 +41,17 @@ test('TC-006 홈에서 여섯 탭을 차례로 이동한다', { tag: ['@core'] }
   await expect(ui.locator('#verTag')).toHaveText(/^v\d+\.\d+\.\d+/);
   await shot(page, testInfo, 'home-again');
 
-  // Back goes to the previous tab without reloading it (the platform frame is reused).
+  // Back goes to the previous tab without reloading it (an old screen's frame is reused, a React screen stays drawn).
   await page.goBack();
   await expect(page).toHaveURL(/\/platform$/);
   ui = await screenFrame(page, '/platform');
   await expect(ui.getByText('스킬').first()).toBeVisible();
-  expect(await page.locator('iframe.tabframe[title="/platform.html"]').count()).toBe(1);
+  expect(await page.locator('iframe.tabframe[title="/platform.html"]').count()).toBe(REACT_SCREENS.has('/platform') ? 0 : 1);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/messenger$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/workspace$/);
+  expect(await page.locator('iframe.tabframe[title="/workspace.html"]').count()).toBe(1);
   expect(errors).toEqual([]);
 });
 

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { type ReactNode, useEffect, useRef } from 'react';
 
 import { Shown } from '../lib/awake.tsx';
 import { notices } from '../lib/notices.ts';
@@ -6,6 +6,7 @@ import { toggleTheme } from '../lib/theme.ts';
 import { Guard } from '../ui/Guard.tsx';
 import { Maintain } from '../ui/Maintain.tsx';
 import { maintainDialog } from '../ui/maintain-store.ts';
+import { closeSelectPopup } from '../ui/select-popup.ts';
 import { Toasts } from '../ui/toast.tsx';
 import { TopBar } from '../ui/TopBar.tsx';
 import { REACT_SCREENS } from './react-screens.tsx';
@@ -57,8 +58,28 @@ function onKeyDown(e: KeyboardEvent): void {
   }
 }
 
+/**
+ * React 화면 하나를 담는 칸. 가려질 때 그 안에 열린 창(모달 dialog)을 닫는다 — 모달은 문서 전체를 막으므로,
+ * 화면만 숨기면 보이지 않는 창이 다른 탭(틀 안의 옛 화면 포함)의 입력까지 막는다(뒤로 가기·Alt+숫자로 옮길 때).
+ */
+function ScreenBox({ shown, children }: { readonly shown: boolean; readonly children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!shown) {
+      box.current?.querySelectorAll<HTMLDialogElement>('dialog[open]').forEach((d) => d.close());
+    }
+  }, [shown]);
+  return (
+    <div className="screen" hidden={!shown} ref={box}>
+      {children}
+    </div>
+  );
+}
+
 export function Shell() {
   const st = useShell();
+  // 화면을 옮기면 떠 있는 선택 상자 목록을 닫는다(목록은 문서 끝에 붙어 있어 화면과 함께 숨지 않는다)
+  useEffect(() => closeSelectPopup(), [st.current]);
   useEffect(() => {
     document.addEventListener('click', onDocumentClick);
     document.addEventListener('mouseover', onDocumentOver);
@@ -84,11 +105,11 @@ export function Shell() {
             const Screen = REACT_SCREENS[id];
             return Screen === undefined ? null : (
               <Shown key={id} when={st.current === id}>
-                <div className="screen" hidden={st.current !== id}>
+                <ScreenBox shown={st.current === id}>
                   <Guard name={`${screenById(id)?.label ?? id} 화면`}>
                     <Screen hash={st.hashes[id] ?? ''} />
                   </Guard>
-                </div>
+                </ScreenBox>
               </Shown>
             );
           })}

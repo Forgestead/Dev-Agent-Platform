@@ -14,6 +14,7 @@ import {
   isSessionMissing,
   tokensText,
 } from '../agent/coding-agent.ts';
+import type { McpChoice, SkillChoice, WorkspaceOverview, WorkspaceThreadRow } from '../api/lists.ts';
 import type { WorkspaceConfig } from '../config/workspace.ts';
 import { WorkQueue } from '../issue/work-queue.ts';
 import { CLAUDE, ERROR, INFO, type IssueEventBus, type IssueEventView, REPLY, STATE } from '../issue/event-bus.ts';
@@ -90,19 +91,7 @@ export const NO_WORKSPACE_CHANNEL: WorkspaceChannel = {
   send: () => {},
 };
 
-export interface McpChoice {
-  readonly name: string;
-  readonly description: string | null;
-  /** 꺼 둔 서버도 고를 수는 있다(켜야 실린다). */
-  readonly enabled: boolean;
-}
-
-export interface SkillChoice {
-  readonly name: string;
-  readonly description: string | null;
-  /** 적용 단계가 「작업 공간」이라 모든 작업 공간에 실리는 것. */
-  readonly auto: boolean;
-}
+export type { McpChoice, SkillChoice } from '../api/lists.ts';
 
 /** 고를 수 있는 사용자 정의 MCP 서버·플랫폼 스킬(플랫폼 탭에서 등록). 그 기능을 옮길 때 끼운다. */
 export interface WorkspaceCatalog {
@@ -1029,12 +1018,12 @@ export class WorkspaceService {
   // ---- 조회
 
   /** 홈 화면용: 모든 작업 공간의 최근 대화. */
-  recent(limit: number): Record<string, unknown>[] {
+  recent(limit: number): WorkspaceThreadRow[] {
     return this.enabled ? this.#d.store.recentThreads(Math.max(1, Math.min(limit, 50))).map(threadRowView) : [];
   }
 
   /** 화면의 기본 정보: 작업 공간 목록(실행 중 여부·폴더 존재)과 모델·MCP·스킬 선택지. 가볍다(프로세스 호출 없음). */
-  overview(): Record<string, unknown> {
+  overview(): WorkspaceOverview {
     if (!this.enabled) {
       return { enabled: false, reason: '꺼져 있습니다(WORKSPACE_ENABLED=false).' };
     }
@@ -1073,7 +1062,7 @@ export class WorkspaceService {
   }
 
   /** 작업 공간의 대화 목록. */
-  threads(workspaceId: number, limit: number): Record<string, unknown>[] {
+  threads(workspaceId: number, limit: number): WorkspaceThreadRow[] {
     return this.enabled ? this.#d.store.threads(workspaceId, Math.max(1, Math.min(limit, 200))).map(threadRowView) : [];
   }
 
@@ -1135,7 +1124,7 @@ export class WorkspaceService {
 }
 
 /** 대화 목록 한 줄의 응답 모양(Java `ThreadRow` 와 같은 이름 — 시각은 ISO 글). */
-function threadRowView(r: ThreadRow): Record<string, unknown> {
+function threadRowView(r: ThreadRow): WorkspaceThreadRow {
   return {
     workspaceId: r.workspaceId,
     workspace: r.workspace,

@@ -11,7 +11,8 @@ const TAG = { tag: ['@task:T-034'] };
 const REPO_ROOT = path.resolve(process.cwd(), '..');
 const FIVE = ['demo-user/alpha', 'demo-user/bravo', 'demo-user/charlie', 'demo-user/delta', 'demo-user/echo'];
 const EMPTY_TEXT = '대상 프로젝트가 없습니다';
-// Every screen here is an old document in a frame of the web app (iframe.tabframe, title = its path).
+// Agent and research are old documents in frames of the web app (iframe.tabframe, title = its path);
+// home, platform and messenger are React screens drawn in the page itself.
 // Initial show of a hidden-created frame is skipped within 3 s of load (ui.js INITIAL_SHOW_MS).
 const PAST_INITIAL_MS = 3300;
 
@@ -94,7 +95,7 @@ async function warmAgentAndResearch(page: Page): Promise<{ agent: FrameLocator; 
 
 async function saveFromPlatform(scope: Scope, page: Page, selected: string[]): Promise<void> {
   await goTab(scope, '플랫폼');
-  const platform = frameOf(page, '/platform.html');
+  const platform = page;
   await platform.locator('#repoOpenBtn').click();
   await expect(platform.locator('#rpList input[data-p]')).toHaveCount(FIVE.length);
   const boxes = platform.locator('#rpList input[data-p]');
@@ -137,7 +138,7 @@ test('TC-032 ① 대상 0개로 에이전트·리서치를 띄운 뒤 플랫폼�
   expect(m.sets).toEqual([FIVE]);
   await shot(page, testInfo, 'platform-saved');
 
-  const platform = frameOf(page, '/platform.html');
+  const platform = page;
   await goTab(platform, '에이전트');
   await expect(agent.locator('#pfilter')).toBeVisible();
   await expect(agent.locator('#pfilter option')).toHaveCount(FIVE.length + 1);
@@ -179,7 +180,7 @@ test('TC-032 ② 모델·effort·질문·고른 칩은 유지하고 빠진 프�
 
   // From the research page (the first screen opened) go to platform and save without the first project.
   await saveFromPlatform(ui, page, FIVE.slice(1, 3));
-  await goTab(frameOf(page, '/platform.html'), '리서치');
+  await goTab(page, '리서치');
 
   await expect(ui.locator('#projChips .pc.sel')).toHaveCount(1);
   await expect(ui.locator('#projChips .pc.sel')).toHaveAttribute('title', FIVE[1]);
@@ -223,7 +224,7 @@ test('TC-032 ④ 다시 읽기 응답이 500이면 이전 목록 유지(빈 문�
   const { agent, research } = await warmAgentAndResearch(page);
   await expect(addOptions(research)).toHaveCount(2);
   await goTab(research, '플랫폼');
-  const platform = frameOf(page, '/platform.html');
+  const platform = page;
   await expect(platform.locator('#projList .chip')).toHaveCount(2);
   await pastInitial(page);
 
@@ -256,7 +257,7 @@ test('TC-032 ⑤⑥ 가려진 동안 요청 0, 보일 때 1회 · 홈 오가기�
 
   // Hidden: agent and research. The change is made on the platform tab.
   await saveFromPlatform(research, page, FIVE);
-  const platform = frameOf(page, '/platform.html');
+  const platform = page;
   await expect(platform.locator('#projList .chip')).toHaveCount(FIVE.length);
   m.log.length = 0;
   // Let a signal and any stray timer fire while both documents are hidden.
@@ -273,7 +274,7 @@ test('TC-032 ⑤⑥ 가려진 동안 요청 0, 보일 때 1회 · 홈 오가기�
   expect(countOf(m, '/research.html', '/api/research/options')).toBe(1);
 
   // Home round trip: no symptom text, no extra target reads from the hidden documents.
-  const home = frameOf(page, '/home.html');
+  const home = page;
   await goTab(research, '홈');
   await expect(home.getByRole('heading', { name: /이슈 에이전트/ })).toBeVisible();
   await expect(home.getByText(EMPTY_TEXT)).toHaveCount(0);

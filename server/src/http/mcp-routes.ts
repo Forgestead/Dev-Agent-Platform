@@ -1,5 +1,7 @@
 import type { Hono } from 'hono';
 
+import type { ActionResult } from '../api/common.ts';
+import type { McpServerList } from '../api/settings.ts';
 import { allowedTools } from '../mcp/mcp-server.ts';
 import type { McpService } from '../mcp/mcp-service.ts';
 import { InputError } from '../platform/input-error.ts';
@@ -28,7 +30,7 @@ export function mcpRoutes(mcp: McpService): (app: Hono) => void {
           missingEnv: mcp.missingEnv(s),
           updatedAt: s.updatedAt.toISOString(),
         })),
-      }),
+      } satisfies McpServerList),
     );
 
     /** 등록·수정(이름이 같으면 덮어쓴다). */
@@ -51,10 +53,10 @@ export function mcpRoutes(mcp: McpService): (app: Hono) => void {
         return c.json({
           ok: true,
           result: `MCP 서버 '${saved.name}' 저장 — 다음 실행부터 반영${missing.length === 0 ? '' : ` (주의: .env 에 [${missing.join(', ')}] 가 없습니다. 추가 후 재시작)`}`,
-        });
+        } satisfies ActionResult);
       } catch (e) {
         if (e instanceof InputError) {
-          return c.json({ ok: false, result: e.message });
+          return c.json({ ok: false, result: e.message } satisfies ActionResult);
         }
         throw e;
       }
@@ -63,7 +65,7 @@ export function mcpRoutes(mcp: McpService): (app: Hono) => void {
     app.post('/api/mcp-servers/delete', async (c) => {
       const name = (await Params.of(c.req.raw)).required('name');
       const removed = mcp.delete(name);
-      return c.json({ ok: removed, result: removed ? `MCP 서버 '${name}' 삭제` : `'${name}' 서버가 없습니다` });
+      return c.json({ ok: removed, result: removed ? `MCP 서버 '${name}' 삭제` : `'${name}' 서버가 없습니다` } satisfies ActionResult);
     });
   };
 }

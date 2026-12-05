@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 import type { CodingAgent } from '../agent/coding-agent.ts';
+import type { DoctorReport, DoctorSummary } from '../api/settings.ts';
 import { ENV_FILE } from '../boot/env-template.ts';
 import { type LegacyKeys, findLegacyKeys, legacyHints } from '../boot/legacy-env.ts';
 import { type EnvMap, readEnvFile } from '../config/env.ts';
@@ -39,20 +40,7 @@ export const DOCTOR_TTL_MS = 60_000;
 export const TOOL_TIMEOUT_MS = 10_000;
 const DETAIL_MAX = 160;
 
-/** 응답의 요약 부분(가장 나쁜 상태와 개수). */
-export interface DoctorSummary {
-  readonly status: 'ok' | 'warn' | 'fail';
-  readonly fail: number;
-  readonly warn: number;
-  readonly total: number;
-}
-
-/** `GET /api/system/doctor` 의 응답(Java `SystemController.doctor` 와 같은 키·순서). */
-export interface DoctorReport extends DoctorSummary {
-  readonly checks: readonly Check[];
-  /** 고칠 설정 파일의 절대 경로(화면이 「설정 파일: …」로 보여 준다). */
-  readonly envFile: string;
-}
+export type { DoctorReport, DoctorSummary } from '../api/settings.ts';
 
 /** 명령을 돌려 출력 첫 줄을 돌려준다. 실행 실패·시간 초과·오류 종료·빈 출력이면 null. */
 export type ToolRunner = (cmd: readonly string[]) => Promise<string | null>;

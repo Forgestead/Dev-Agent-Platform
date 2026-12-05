@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 
 import type { AgentOverview } from '../api/agent.ts';
+import type { ProjectList, RepoListResult, ResultText, SetProjectsResult } from '../api/settings.ts';
 import type { IssueAgentService } from '../issue/agent-service.ts';
 import type { IssueEventBus } from '../issue/event-bus.ts';
 import { sessionView } from '../issue/session-store.ts';
@@ -19,7 +20,7 @@ const clamp = (value: number, min: number, max: number): number => Math.max(min,
 
 /**
  * 이슈 에이전트의 화면 API. 경로·요청·응답은 Java 판(`AgentMonitorController`·`AdminController` 의 이슈 부분)과 같다 —
- * 지금 화면(`agent.html`·`admin.js`)이 그대로 부른다. 상태를 바꾸는 요청의 Origin 확인은 `createHandler` 가 라우터 앞에서 한다.
+ * 화면(옛 `agent.html`, 화면 앱의 홈·상단바)이 부른다. 상태를 바꾸는 요청의 Origin 확인은 `createHandler` 가 라우터 앞에서 한다.
  */
 export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
   const { service, events, usage } = deps;
@@ -79,7 +80,7 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
     });
 
     /** 특정 세션 중단(선분석·대기열 포함). */
-    app.post('/api/agent/sessions/:id/abort', async (c) => c.json({ result: await service.abortSession(pathId(c.req.param('id'))) }));
+    app.post('/api/agent/sessions/:id/abort', async (c) => c.json({ result: await service.abortSession(pathId(c.req.param('id'))) } satisfies ResultText));
 
     /** 실시간 이벤트(SSE). 모든 세션의 이벤트를 보내고 화면이 sessionId 로 거른다. */
     app.get('/api/agent/stream', () =>
@@ -102,23 +103,23 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
     );
 
     /** 이슈 에이전트 명령(메신저 `이슈 …` 와 같다). 예: cmd=상태 / cmd=owner/repo#12 / cmd=중단 */
-    app.post('/api/issues-command', async (c) => c.json({ result: await service.command((await Params.of(c.req.raw)).required('cmd')) }));
+    app.post('/api/issues-command', async (c) => c.json({ result: await service.command((await Params.of(c.req.raw)).required('cmd')) } satisfies ResultText));
 
     /** 대상 프로젝트 목록(항목마다 GitHub 조회 결과). */
     app.get('/api/issues-projects', async (c) =>
-      c.json({ enabled: service.enabled(), projects: service.enabled() ? await service.projects.projectList() : [] }),
+      c.json({ enabled: service.enabled(), projects: service.enabled() ? await service.projects.projectList() : [] } satisfies ProjectList),
     );
 
-    app.post('/api/issues-projects/add', async (c) => c.json({ result: await service.projects.addProject((await Params.of(c.req.raw)).required('path')) }));
+    app.post('/api/issues-projects/add', async (c) => c.json({ result: await service.projects.addProject((await Params.of(c.req.raw)).required('path')) } satisfies ResultText));
 
     /** 토큰의 내 GitHub 저장소 목록(화면 「GitHub에서 고르기」가 창을 열 때만 부른다). 실패해도 200 에 ok=false + reason. */
-    app.get('/api/issues-repos', async (c) => c.json(await service.projects.repoList((await Params.of(c.req.raw)).bool('refresh', false))));
+    app.get('/api/issues-repos', async (c) => c.json((await service.projects.repoList((await Params.of(c.req.raw)).bool('refresh', false))) satisfies RepoListResult));
 
     /** 대상 프로젝트를 보낸 묶음(path 여러 개, 0개 허용)으로 한 번에 저장한다. */
-    app.post('/api/issues-projects/set', async (c) => c.json(await service.projects.setProjects((await Params.of(c.req.raw)).all('path'))));
+    app.post('/api/issues-projects/set', async (c) => c.json((await service.projects.setProjects((await Params.of(c.req.raw)).all('path'))) satisfies SetProjectsResult));
 
     app.post('/api/issues-projects/remove', async (c) =>
-      c.json({ result: await service.projects.removeProject((await Params.of(c.req.raw)).required('path')) }),
+      c.json({ result: await service.projects.removeProject((await Params.of(c.req.raw)).required('path')) } satisfies ResultText),
     );
 
     /**
@@ -127,7 +128,7 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
      */
     app.post('/api/issues-reply', async (c) => {
       const params = await Params.of(c.req.raw);
-      return c.json({ result: service.injectReply(params.required('text'), params.optionalInt('sessionId'), params.text('note')) });
+      return c.json({ result: service.injectReply(params.required('text'), params.optionalInt('sessionId'), params.text('note')) } satisfies ResultText);
     });
 
     /** 대상 프로젝트 또는 내 저장소의 열린 이슈(최근 갱신 순 50건) + 세션 상태. */
