@@ -149,6 +149,8 @@ export class FakeIssues implements IssuesPort {
   readonly replies: string[] = [];
   /** `replyFromChoice` 호출(`replyKey`) */
   readonly choiceReplies: string[] = [];
+  /** `replyFromChoice` 에 실려 온 병합 head(호출마다 — 없으면 null) */
+  readonly mergeShas: (string | null)[] = [];
   /** `openIssuesForPick` 호출 */
   readonly picks: (readonly [string, number])[] = [];
   /** 명령 인자 → 답(Error 면 던진다) */
@@ -178,9 +180,10 @@ export class FakeIssues implements IssuesPort {
     return this.outcomes.get(body) ?? 'NO_WAITING';
   }
 
-  replyFromChoice(sessionId: number, expectedState: string, expectedGeneration: number, reply: string): string | null {
+  replyFromChoice(sessionId: number, expectedState: string, expectedGeneration: number, reply: string, mergeSha: string | null = null): string | null {
     const key = replyKey(sessionId, expectedState, expectedGeneration, reply);
     this.choiceReplies.push(key);
+    this.mergeShas.push(mergeSha);
     return this.staleReplies.get(key) ?? null;
   }
 

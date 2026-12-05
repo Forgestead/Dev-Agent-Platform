@@ -38,7 +38,7 @@ export const ARG_STATE = 'state';
 export const ARG_GENERATION = 'generation';
 export const ARG_REF = 'ref';
 export const ARG_MESSAGE = 'message';
-/** 병합 버튼: 보여 준 head(전체 SHA)·대상 브랜치 — 확인 글에만 쓴다(병합은 그 대기 세대의 head 로 한다) */
+/** 병합 버튼: 보여 준 head(전체 SHA)·대상 브랜치 — 확인 글에 싣고, 확인 [병합]이 SHA 를 서비스에 넘겨 지금 head 와 비교한다(N1) */
 export const ARG_SHA = 'sha';
 export const ARG_BASE = 'base';
 

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { AgentTimeoutError, type CodingAgent, isSessionMissing, type RunInfo, type RunResult, tokensText, UsageLimitError } from '../agent/coding-agent.ts';
 import type { CiDetail, CiPresence, CreateIssueResult, OpenIssueItem, OpenIssueList, StartIssueResult } from '../api/agent.ts';
+import type { ActionResult } from '../api/common.ts';
 import type { IssueConfig } from '../config/issue.ts';
 import { log } from '../log.ts';
 import { type Alerts, errorText } from '../ops/alerts.ts';
@@ -25,7 +26,7 @@ import {
 } from './ci.ts';
 import { CLAUDE, ERROR, GIT, INFO, type IssueEventBus, type IssueEventView, REMOTE, REPLY, STATE } from './event-bus.ts';
 import type { GitRunner } from './git-runner.ts';
-import { type GitHubClient, type Issue, isClosed, isTrustedAssociation, ownerRepo, type Project } from './github-client.ts';
+import { type GitHubClient, type Issue, isClosed, isTrustedAssociation, ownerRepo, pickMethod, type Project } from './github-client.ts';
 import type { IssueNotifier, WaitTarget } from './notifier.ts';
 import type { AddResult, IssueProjects, OwnRepo } from './projects.ts';
 import type { IssuePrompts } from './prompts.ts';
@@ -49,6 +50,7 @@ import {
   NEW,
   PR_FIXING,
   PR_POLL_STATES,
+  PRE_PR_WAITING,
   PREPARING,
   PUSHING,
   READY,
@@ -81,6 +83,7 @@ import {
   MERGE,
   mergeWaitText,
   norm,
+  normalizeMergeReply,
   parseSelfReply,
   parseWorkType,
   REASON_AUTOMATION_OFF,
@@ -97,6 +100,8 @@ import {
   reasonFixMax,
   reasonForeign,
   reasonHeadBehind,
+  reasonMergeError,
+  reasonMergeFailed,
   reasonPushFailed,
   reasonRebuttal,
   reasonSyncFailed,
@@ -271,6 +276,10 @@ const MERGE_WAIT_CHECK_MS = 10 * 60_000;
 const WORKFLOW_DIR = '.github/workflows';
 /** CI 가 없을 때의 검사 명령 줄 — 한 번에 하나(N7: 빌드·시험이 Claude 세션들과 함께 여럿 돌지 않게). */
 const LOCAL_CHECK_LINE = 'pr-local-check';
+/** 병합 대기 묶음 재촉 간격(정한 것 (m)) — 병합 대기는 세션마다 재촉하지 않는다. */
+const MERGE_DIGEST_MS = 24 * 3_600_000;
+/** 묶음 재촉에 넣는 병합 대기: 이보다 오래 기다린 것만(들어간 시각 `merge_wait_since` 기준 — N9). */
+const MERGE_DIGEST_MIN_WAIT_MS = 6 * 3_600_000;
 
 /**
  * 한 번의 PR 확인 결과(`#evaluate` → `#apply`). `ended` 의 `head` 는 그 응답의 PR head — 병합을 누가 시켰는지 맞출 때 쓴다(N2).
@@ -337,6 +346,8 @@ export class IssueAgentService {
   readonly #lastReadError = new Map<number, string>();
   /** 세션별 마지막 판정 오류 글(같은 까닭). 판정이 한 번 끝나면 지운다. */
   readonly #lastJudgeError = new Map<number, string>();
+  /** 마지막 병합 대기 묶음 재촉 시각(메모리 — 다시 띄우면 첫 주기에 한 번 보낼 수 있다). */
+  #lastDigestAt = 0;
 
   constructor(deps: IssueAgentDeps) {
     this.#d = deps;
@@ -456,8 +467,10 @@ export class IssueAgentService {
 
   /**
    * 메신저 명령 라우터가 넘긴 글을 확인 답변으로 전달한다(화면 입력과 같은 `#handleReply` 로 간다).
-   * 대기 세션이 1건이면 그 세션으로, 2건 이상이면 글 앞에 세션 참조(#1, shop#1, owner/repo#1)가 있어야 한다.
-   * 답변으로 인정하는 것은 명령(진행·승인·중단·diff·상태·검증)과 「피드백: …」 뿐이다 — 스티커·잡담이 설계 피드백으로
+   * 글 앞에 세션 참조(#1, shop#1, owner/repo#1 — 「병합 shop#1」 꼴도)가 있으면 그 세션으로(대기가 하나여도 참조를 뗀다).
+   * 참조가 없으면 대기가 하나일 때 그 세션, 여럿이면 PR 전 대기(설계·리뷰 확인)가 하나뿐일 때 그 세션 — 병합 대기는 대상을 붙여야 한다
+   * (되돌릴 수 없는 병합·PR 수정이 엉뚱한 곳에 가지 않게, 정한 것 (l)).
+   * 답변으로 인정하는 것은 명령(진행·승인·중단·diff·상태·검증·병합)과 「피드백: …」 뿐이다 — 스티커·잡담이 설계 피드백으로
    * 쓰여 재설계가 돌았던 일이 있었다. 무시·참조 누락 안내는 대기 단계당 한 번 여기서 보낸다.
    */
   deliverReply(text: string | null): ReplyOutcome {
@@ -469,16 +482,22 @@ export class IssueAgentService {
     if (waiting.length === 0) {
       return 'NO_WAITING';
     }
-    const body = (text ?? '').trim();
-    let target: IssueSession | null = waiting.length === 1 ? waiting[0]! : null;
+    // 「병합 shop#1」 → 「shop#1 병합」(참조가 앞이어야 읽는다) — 병합 대기 알림이 「병합 acme/shop#1」 꼴을 안내한다
+    const body = normalizeMergeReply((text ?? '').trim());
+    let target: IssueSession | null;
     let rest = body;
-    if (waiting.length > 1) {
-      const split = splitSessionRef(body, waiting);
-      if (split === null) {
-        return this.#rejectWithoutTarget(waiting, body);
-      }
+    const split = splitSessionRef(body, waiting);
+    if (split !== null) {
       target = waiting.find((w) => w.id === split.sessionId) ?? null;
       rest = split.rest;
+    } else if (waiting.length === 1) {
+      target = waiting[0]!;
+    } else {
+      const prePr = waiting.filter((w) => PRE_PR_WAITING.includes(w.state));
+      if (prePr.length !== 1) {
+        return this.#rejectWithoutTarget(waiting, body);
+      }
+      target = prePr[0]!;
     }
     const accepted = parseSelfReply(rest);
     if (accepted === null || target === null) {
@@ -529,7 +548,15 @@ export class IssueAgentService {
     const expected = s.state; // 같은 대기 단계·같은 세대의 답변만 적용한다
     log.info(`이슈 ${sessionRef(s)} 답변 수신`);
     this.#d.events.emit(id, REPLY, `자기 대화 답변: ${abbreviate(reply, 200)}`, reply);
-    this.#queue.submitFor(id, () => this.#handleReply(id, reply, expected, generation, null, feedback));
+    this.#queue.submitFor(id, () => this.#handleReply(id, reply, expected, generation, null, feedback), this.#replySlot(s));
+  }
+
+  /**
+   * 답 처리의 작업 줄 자리: PR 단계(병합 대기)의 답은 자리를 기다리지 않는다 — 병합·상태·중단이 다른 이슈의 분석 뒤에 줄 서지 않게.
+   * 피드백이면 그 안에서 PR_FIXING 으로 바꾸고, Claude 를 띄우는 `#prFix` 는 자리를 기다린다(정한 것 (g)).
+   */
+  #replySlot(s: IssueSession): { readonly slot: boolean } {
+    return { slot: !isPrStage(s) };
   }
 
   #waitGeneration(id: number): number {
@@ -561,14 +588,20 @@ export class IssueAgentService {
   /**
    * 메신저 버튼·답장 입력이 만든 답변을 그 세션·그 대기 세대에 전달한다(대상 지정이 필요 없다).
    * 대기 상태·세대가 다르면 적용하지 않고 지금 상태를 돌려준다. 전달했으면 null.
+   * `mergeSha`: 병합 확인 버튼이 실어 온 head(N1) — 서비스가 지금 head 와 비교해 같을 때만 병합한다. null 이면 글로 온 「병합」처럼 확인 카드부터.
    */
-  replyFromChoice(sessionId: number, expectedState: string, expectedGeneration: number, reply: string): string | null {
+  replyFromChoice(sessionId: number, expectedState: string, expectedGeneration: number, reply: string, mergeSha: string | null = null): string | null {
     const stale = this.staleWaitState(sessionId, expectedState, expectedGeneration);
     if (stale !== null) {
       return stale;
     }
-    this.#d.events.emit(sessionId, REPLY, `메신저 버튼 답변: ${abbreviate(reply, 200)}`, reply);
-    this.#queue.submitFor(sessionId, () => this.#handleReply(sessionId, reply, expectedState, expectedGeneration, null));
+    const s = this.#d.sessions.find(sessionId);
+    this.#d.events.emit(sessionId, REPLY, `메신저 버튼 답변: ${abbreviate(reply, 200)}${mergeSha === null ? '' : ` (head ${shortSha(mergeSha) || '없음'})`}`, reply);
+    this.#queue.submitFor(
+      sessionId,
+      () => this.#handleReply(sessionId, reply, expectedState, expectedGeneration, null, false, mergeSha),
+      s === null ? {} : this.#replySlot(s),
+    );
     return null;
   }
 
@@ -583,10 +616,14 @@ export class IssueAgentService {
       return;
     }
     for (const w of this.#d.sessions.findWaiting()) {
+      if (w.state === MERGE_WAIT) {
+        continue; // 병합 대기는 세션마다 재촉하지 않고 하루 한 번 묶어서(#mergeDigest)
+      }
       if (!this.#queue.isBusy(w.id)) {
         this.#remindIfStale(w);
       }
     }
+    this.#mergeDigest();
   }
 
   /** 확인 대기가 길어지면(기본 4시간) 그 간격으로 다시 알린다. 뒤에서 큐가 막혀 있는 것을 사용자가 알 수 있게. */
@@ -651,6 +688,10 @@ export class IssueAgentService {
     if (reply === '') {
       return '답변 내용이 비어 있습니다.';
     }
+    if (s.state === MERGE_WAIT && MERGE.has(norm(reply))) {
+      // 화면의 병합은 보여 준 head SHA 를 함께 보내는 「병합」 버튼(/api/issues-merge)으로만(정한 것 (ak))
+      return '병합은 화면의 「병합」 버튼으로 해 주세요(보신 head 를 확인하고 병합합니다).';
+    }
     const expected = s.state;
     const generation = this.#waitGeneration(id);
     // 코멘트는 승인(진행)일 때만 따로 다룬다 — 그 외 답변은 본문 자체가 피드백이다
@@ -659,8 +700,8 @@ export class IssueAgentService {
     log.info(`이슈 ${sessionRef(s)} 답변 주입(관리 API)`);
     notifier.sendSelf(`${PFX}(관리 페이지 답변) ${abbreviate(shown, 200)}`);
     events.emit(id, REPLY, `모니터 답변: ${abbreviate(shown, 200)}`, shown);
-    this.#queue.submitFor(id, () => this.#handleReply(id, reply, expected, generation, extra));
-    return `${sessionRef(s)} 에 답변을 전달했습니다: ${abbreviate(shown, 80)}`;
+    this.#queue.submitFor(id, () => this.#handleReply(id, reply, expected, generation, extra), this.#replySlot(s));
+    return `${sessionRef(s)} 에 답변을 전달했습니다: ${abbreviate(shown, 80)}`; // 화면이 「전달했습니다」로 성공을 가린다(화면 계약)
   }
 
   /**
@@ -1504,6 +1545,8 @@ export class IssueAgentService {
     note: string | null,
     /** 피드백이라고 밝혀 쓴 글 — 「검증만 다시」로 읽지 않는다. */
     feedback = false,
+    /** 병합 확인 버튼·화면 병합 버튼이 실어 온 head(N1). 글로 온 「병합」은 null — 확인 카드부터. */
+    mergeSha: string | null = null,
   ): Promise<void> {
     const { sessions, events, notifier, git } = this.#d;
     const s = sessions.find(id);
@@ -1540,7 +1583,12 @@ export class IssueAgentService {
       return;
     }
     if (DIFF.has(key)) {
-      const d = s.state === REVIEW_WAIT ? await git.diff(this.#dirOf(s), 6000) : '(아직 수정 전입니다)';
+      const d =
+        s.state === REVIEW_WAIT
+          ? await git.diff(this.#dirOf(s), 6000)
+          : s.state === MERGE_WAIT
+            ? ((await this.diffFor(id, 6000)) ?? '') // PR 의 범위 diff(정한 것 (aa))
+            : '(아직 수정 전입니다)';
       notifier.sendSelf(`${PFX}${sessionRef(s)} diff\n${d.trim() === '' ? '(변경 없음)' : d}`);
       return;
     }
@@ -1549,9 +1597,8 @@ export class IssueAgentService {
       return;
     }
     if (s.state === MERGE_WAIT) {
-      // 병합 대기의 답(병합·피드백)은 아직 받지 않는다 — PR 전 갈래(「진행」 = 푸시, 그 밖 = 추가 수정)로 흘려보내지 않는다
-      events.emit(id, INFO, `병합 대기 답변 — 아직 처리하지 않음: ${abbreviate(raw, 80)}`);
-      notifier.sendSelf(`${PFX}${sessionRef(s)} 병합 대기 — 병합은 GitHub 에서 해 주세요. 지금은 「상태」「diff」「중단」만 받습니다.`);
+      // 병합 대기의 답(병합·피드백) — PR 전 갈래(「진행」 = 푸시, 그 밖 = 추가 수정)로 흘려보내지 않는다
+      await this.#mergeWaitReply(s, raw, key, feedback, mergeSha);
       return;
     }
     if (!feedback && MERGE.has(key)) {
@@ -2671,8 +2718,9 @@ export class IssueAgentService {
         s.ciSince = new Date(this.#now());
         this.#setDetail(s, o.detail);
         if (s.state === MERGE_WAIT) {
-          // 같은 상태로 다시 — 대기 세대를 올려 앞 버튼(앞 SHA)을 무효로 하고 새 head 로 다시 알린다
+          // 같은 상태로 다시 — 대기 세대를 올려 앞 버튼(앞 SHA)을 무효로 하고 새 head 로 다시 알린다. 새로 묻는 것이니 기다린 시간도 새로(N9)
           s.waitReason = reasonForeign(o.head);
+          s.mergeWaitSince = new Date(this.#now());
           this.#transition(s, MERGE_WAIT);
           this.#announceMergeWait(s);
         } else {
@@ -2727,6 +2775,7 @@ export class IssueAgentService {
   #toMergeWait(s: IssueSession, reason: string, options: { readonly next?: boolean } = {}): void {
     s.waitReason = reason;
     s.mergeManual = true;
+    s.mergeWaitSince = new Date(this.#now()); // 묶음 재촉의 기다린 시간(N9) — updated_at 은 10분 확인이 바꾼다
     this.#transition(s, MERGE_WAIT);
     this.#announceMergeWait(s);
     if (options.next !== false) {
@@ -2782,17 +2831,20 @@ export class IssueAgentService {
       });
       return;
     }
-    const kind = this.#mergeKindOf(from, o);
+    const kind = this.#mergeKindOf(s, from, o);
     events.emit(id, REMOTE, `GitHub 에서 병합됨${kind === 'unexpected' ? ' — 봇이 부르지 않은 병합' : ''} (${shortSha(o.mergeSha)})`);
     this.#transition(s, MERGING);
     settle(() => this.#afterMerge(id, o.mergeSha, kind, from));
   }
 
   /**
-   * GitHub 에서 병합된 PR 을 누가 병합했나: 병합 대기 중이면 사람이 GitHub 에서, 그 밖(CI_WAIT·PR_FIXING)이면 봇이 부르지 않은 병합.
-   * 병합 버튼의 응답을 모른 채 끝난 병합(N2)은 여기서 시도 기록과 `o.head`·`o.mergeSha` 를 맞춰 `human_button` 으로 적는다(S12).
+   * GitHub 에서 병합된 PR 을 누가 병합했나: 사람의 병합 버튼이 그 head 로 병합을 시도했으면(응답을 못 받았거나 재시작 — N2) 그 버튼,
+   * 아니면 병합 대기 중이면 사람이 GitHub 에서, 그 밖(CI_WAIT·PR_FIXING)이면 봇이 부르지 않은 병합.
    */
-  #mergeKindOf(from: string, _o: Extract<PrOutcome, { kind: 'ended' }>): 'human_button' | 'human_github' | 'unexpected' {
+  #mergeKindOf(s: IssueSession, from: string, o: Extract<PrOutcome, { kind: 'ended' }>): 'human_button' | 'human_github' | 'unexpected' {
+    if (s.mergeAttemptSha !== null && o.head === s.mergeAttemptSha) {
+      return 'human_button';
+    }
     return from === MERGE_WAIT ? 'human_github' : 'unexpected';
   }
 
@@ -2851,6 +2903,187 @@ export class IssueAgentService {
         : `${PFX}완료 ${sessionRef(s)} 병합 → ${base} (${shortSha(mergeSha)}) — ${s.issueTitle}\nPR: ${s.prUrl ?? ''}${note}`,
     );
     this.#startNextIfIdle();
+  }
+
+  // ---------------------------------------------------------------- 병합 대기의 답 · 사람의 병합
+
+  /**
+   * 병합 대기의 답(§1-4). 상태·diff·중단은 `#handleReply` 가 앞에서 처리했다.
+   * - 「병합」: 글로 왔으면(`mergeSha` null) 지금 head 를 실은 확인 카드부터(N1), 확인 버튼·화면 버튼이면 실어 온 head 로 병합.
+   * - 「진행」·「검증」(`피드백:` 없이): 병합·검증으로 읽지 않고 안내만(정한 것 (ak) — 병합 대기의 CI 는 GitHub 이 돌린다).
+   * - 그 밖: 피드백 → PR_FIXING(사람이 부른 수정 — 자동 회차를 세지 않는다). Claude 는 작업 줄 자리를 기다린다(정한 것 (g)).
+   */
+  async #mergeWaitReply(s: IssueSession, raw: string, key: string, feedback: boolean, mergeSha: string | null): Promise<void> {
+    const { events, notifier } = this.#d;
+    const id = s.id;
+    if (!feedback && MERGE.has(key)) {
+      if (mergeSha === null) {
+        this.#askMergeConfirm(s);
+      } else {
+        await this.#mergeGuarded(s, mergeSha);
+      }
+      return;
+    }
+    if (!feedback && (APPROVE.has(key) || isVerifyOnly(raw))) {
+      events.emit(id, INFO, `병합 대기 답변 — 병합·피드백이 아니라 적용하지 않음: ${abbreviate(raw, 80)}`);
+      notifier.sendSelf(
+        `${PFX}${sessionRef(s)} 는 병합 대기입니다 — 병합하려면 「병합」이라고 적어 주세요(「${abbreviate(raw, 20)}」은 병합으로 읽지 않습니다). ` +
+          '고치게 하려면 「피드백: …」.',
+      );
+      return;
+    }
+    s.feedbackRounds += 1;
+    s.waitReason = null;
+    this.#transition(s, PR_FIXING);
+    events.emit(id, INFO, '병합 대기 피드백 — 같은 수정 세션이 고쳐 PR 에 커밋을 더합니다(작업 줄 자리를 기다림)');
+    this.#queue.submitFor(id, () => this.#prFix(id, { kind: 'human', feedback: raw }));
+  }
+
+  /** 메신저 글 「병합」(N1): 바로 병합하지 않고 지금 head 를 실은 확인 카드를 보낸다 — 카드의 [병합]이 그 head 그대로일 때만 병합한다. */
+  #askMergeConfirm(s: IssueSession): void {
+    const base = prBaseOf(s);
+    this.#d.events.emit(s.id, INFO, `「병합」 — 확인 카드를 보냄(head ${shortSha(s.headSha)})`);
+    this.#d.notifier.sendConfirm(
+      `${PFX}「${sessionRef(s)}」 ${shortSha(s.headSha)} 를 ${base} 에 병합할까요?\n[병합]을 누르면 이 head 그대로일 때만 병합합니다. 화면: ${this.#dashboardUrl(s)}`,
+      { sessionId: s.id, ref: sessionRef(s), state: s.state, generation: this.#waitGeneration(s.id), sha: s.headSha, base },
+    );
+  }
+
+  /**
+   * 사람의 병합을 감싼다: 예상하지 못한 예외로 MERGING 에 남지 않게 사람에게(병합 호출이 나갔는지 모르니 시도 기록은 둔다 — 다음 확인이 본다).
+   * 어떻게 끝나든 중단 표시를 지운다(N5) — 남은 표시가 다음 피드백 수정을 「중단됨」으로 읽게 하지 않게.
+   */
+  async #mergeGuarded(s: IssueSession, sha: string): Promise<void> {
+    const { events, sessions } = this.#d;
+    const id = s.id;
+    try {
+      await this.#humanMerge(s, sha);
+    } catch (e) {
+      events.emit(id, ERROR, `병합 처리 오류: ${abbreviate(messageOf(e), 300)}`, errorText(e));
+      const cur = sessions.find(id);
+      if (cur !== null && cur.state === MERGING) {
+        this.#toMergeWait(cur, reasonMergeError(messageOf(e)));
+      }
+    } finally {
+      this.#abortRequested.delete(id);
+    }
+  }
+
+  /**
+   * 사람의 병합(§5 「병합」): 확인한 head 가 지금 head 일 때만, 그 SHA 로 병합 API 를 부른다 — 그 사이 들어온 커밋이 있으면 GitHub 이 409 로 거부한다.
+   * 결과: 병합됨 → 끝맺음(human_button) / 실패인데 다시 읽으니 병합돼 있음 → 같음 / 409 → CI 를 다시 본다 / 응답 모름 → CI 를 다시 보고
+   * 시도 기록을 둔다(N2 — 다음 확인이 그 head 로 병합된 것을 보면 human_button) / 405·422·403·그 밖 → 까닭과 함께 병합 대기(N3).
+   * Claude 를 쓰지 않으므로 사용량 한도와 상관없이 돈다(정한 것 (u)).
+   */
+  async #humanMerge(s: IssueSession, sha: string): Promise<void> {
+    const { github, events, notifier, projects, sessions } = this.#d;
+    const id = s.id;
+    if (s.headSha === null || sha !== s.headSha || s.prNumber === null) {
+      const seen = shortSha(sha) || '없음';
+      events.emit(id, INFO, `병합하지 않음 — 확인한 head(${seen})가 지금 head(${shortSha(s.headSha)})와 다름`);
+      notifier.sendSelf(
+        `${PFX}⚠️ 병합하지 않았습니다 ${sessionRef(s)} — 확인하신 head(${seen})가 지금 PR head(${shortSha(s.headSha)})와 다릅니다. ` +
+          '최근 병합 대기 알림을 보고 다시 답해 주세요.',
+      );
+      return;
+    }
+    const number = s.prNumber;
+    const base = prBaseOf(s);
+    this.#transition(s, MERGING);
+    const method = pickMethod(projects.mergeMethod(s.projectPath), await github.mergeOptions(s.projectPath).catch(() => null));
+    let cur = sessions.find(id);
+    if (cur === null || cur.state !== MERGING) {
+      return;
+    }
+    // 시도한 SHA·시각을 먼저 남긴다(N2): 응답을 못 받거나 재시작해도 그 head 로 병합된 것을 보면 이 버튼의 병합으로 적는다
+    cur.mergeAttemptSha = sha;
+    cur.mergeAttemptAt = new Date(this.#now());
+    sessions.update(cur);
+    events.emit(id, REMOTE, `병합 요청 PR #${number} head ${shortSha(sha)} → ${base} (${method})`);
+    const out = await github.mergePullRequest(cur.projectPath, number, sha, method); // 예외를 던지지 않는다(응답 코드로 나눈다)
+    if (out.merged) {
+      await this.#afterMerge(id, out.sha, 'human_button', MERGE_WAIT);
+      return;
+    }
+    events.emit(id, ERROR, `병합 실패(${out.status} ${out.kind}): ${abbreviate(out.message, 300)}`);
+    // 응답을 못 받았거나 그 사이 GitHub 에서 병합됐을 수 있다 — 정말 병합되지 않았는지 다시 읽는다
+    const st = await github.pullStatus(cur.projectPath, number).catch(() => null);
+    if (st?.merged === true) {
+      await this.#afterMerge(id, st.mergeCommitSha, 'human_button', MERGE_WAIT);
+      return;
+    }
+    cur = sessions.find(id);
+    if (cur === null || cur.state !== MERGING) {
+      return;
+    }
+    if (out.kind === 'UNKNOWN' || out.kind === 'HEAD_CHANGED') {
+      // head 가 바뀌었거나 결과를 모른다: CI 를 다시 본다 — 새 커밋이면 다음 확인이 「다른 커밋」으로 다시 묻고, 병합돼 있으면 끝맺는다
+      if (out.kind === 'HEAD_CHANGED') {
+        cur.mergeAttemptSha = null; // GitHub 이 거부했다 — 이 시도로는 병합되지 않는다
+        cur.mergeAttemptAt = null;
+      }
+      cur.ciState = 'pending';
+      cur.ciSince = new Date(this.#now());
+      cur.ciDetail = null;
+      cur.waitReason = null;
+      this.#transition(cur, CI_WAIT);
+      const why = out.kind === 'HEAD_CHANGED' ? 'PR head 가 바뀌었습니다' : `결과를 알 수 없습니다${out.status > 0 ? `(${out.status})` : ''}`;
+      notifier.sendSelf(`${PFX}⚠️ 병합하지 못함 ${sessionRef(cur)} — ${why}. CI 를 다시 확인한 뒤 병합 대기로 알립니다.`);
+      this.#startNextIfIdle();
+      return;
+    }
+    cur.mergeAttemptSha = null;
+    cur.mergeAttemptAt = null;
+    this.#toMergeWait(cur, reasonMergeFailed(out.status, out.message));
+  }
+
+  /**
+   * 화면의 「병합」 버튼(§1-4·§6-4): 화면이 보여 준 head SHA 와 함께 온다. 병합 대기이고 그 SHA 가 지금 head 일 때만 받는다.
+   * 작업 줄 자리를 기다리지 않는다(정한 것 (g)). 두 번 눌러도 두 번째는 `#handleReply` 가 버린다(상태·세대가 바뀜).
+   */
+  mergeFromPage(id: number, sha: string): ActionResult {
+    if (!this.#config.enabled) {
+      return { ok: false, result: '이슈 에이전트가 비활성 상태입니다.' };
+    }
+    const s = this.#d.sessions.find(id);
+    if (s === null || s.state !== MERGE_WAIT) {
+      const what = s === null ? `세션 ${id}` : `${sessionRef(s)}(지금 ${s.state})`;
+      return { ok: false, result: `${what} 는 병합 대기가 아닙니다. 화면을 새로고침해 주세요.` };
+    }
+    if (sha !== s.headSha) {
+      return { ok: false, result: `PR head 가 바뀌었습니다(보신 것 ${shortSha(sha)} → 지금 ${shortSha(s.headSha)}). 화면을 새로고침해 바뀐 내용을 확인해 주세요.` };
+    }
+    const generation = this.#waitGeneration(id);
+    log.info(`이슈 ${sessionRef(s)} 병합 요청(화면)`);
+    this.#d.events.emit(id, REPLY, `화면 병합 버튼: head ${shortSha(sha)}`);
+    this.#queue.submitFor(id, () => this.#handleReply(id, '병합', MERGE_WAIT, generation, null, false, sha), { slot: false });
+    return { ok: true, result: `${sessionRef(s)} 병합을 시작합니다(${shortSha(sha)} → ${prBaseOf(s)}).` };
+  }
+
+  /**
+   * 병합 대기 묶음 재촉(정한 것 (m)): 마지막 묶음에서 24시간이 지났고 6시간 넘게 기다린 병합 대기가 있으면 버튼 없는 알림 하나.
+   * 기다린 시간은 병합 대기에 들어간 시각(`merge_wait_since`, N9)부터 잰다. 확인 대기 재촉을 껐으면(`ISSUE_WAIT_REMIND_MS=0`) 보내지 않는다.
+   */
+  #mergeDigest(): void {
+    if (this.#config.waitRemindMs <= 0) {
+      return;
+    }
+    const now = this.#now();
+    if (now - this.#lastDigestAt < MERGE_DIGEST_MS) {
+      return;
+    }
+    const since = (s: IssueSession): number => (s.mergeWaitSince ?? s.updatedAt).getTime();
+    const old = this.#d.sessions.findInStates([MERGE_WAIT]).filter((s) => now - since(s) >= MERGE_DIGEST_MIN_WAIT_MS);
+    if (old.length === 0) {
+      return;
+    }
+    this.#lastDigestAt = now;
+    const lines = old.slice(0, 10).map((s) => `• ${sessionRef(s)} (${Math.floor((now - since(s)) / 3_600_000)}시간) ${abbreviate(s.waitReason ?? '', 60)}`);
+    // 첫 줄의 「기다리고」로 알림함 수준이 wait 다
+    this.#d.notifier.sendSelf(
+      `${PFX}⏰ 병합 대기 ${old.length}건이 기다리고 있습니다(하루 한 번 알림)\n${lines.join('\n')}${old.length > 10 ? `\n…외 ${old.length - 10}건` : ''}` +
+        `\n답변: 「병합 <대상>」 / 「<대상> 피드백: …」 / 「<대상> 중단」  (화면 http://localhost:${this.#d.port}/agent)`,
+    );
   }
 
   // ---------------------------------------------------------------- PR 수정 (PR_FIXING — CI 실패·사람 피드백)
@@ -2916,6 +3149,10 @@ export class IssueAgentService {
     const { events, notifier, git, refs, prompts, verifier, sessions } = this.#d;
     let s = this.#stillFixing(id);
     if (s === null) {
+      // 자리를 기다리는 사이 중단·GitHub 쪽 끝맺음이 상태를 가져갔다 — 줄 서 있던 수정은 버린다(N4)
+      const cur = sessions.find(id);
+      const why = this.#abortRequested.has(id) ? ' (중단 요청)' : '';
+      events.emit(id, INFO, `줄 서 있던 ${job.kind === 'human' ? '피드백' : 'CI'} 수정 버림 — 세션이 ${cur?.state ?? '없음'}${why}`);
       return;
     }
     const human = job.kind === 'human';
@@ -2958,7 +3195,20 @@ export class IssueAgentService {
         // 작업트리가 지금 head 위면 안 올린 변경(앞 회차가 끊긴 것)을 그대로 잇는다. 아니면 다른 커밋을 받아야 하니
         // 원격에 맞추며 버린다 — 버린 목록은 활동 로그와 프롬프트에
         if ((await git.headSha(dir)) !== s.headSha) {
-          const r = await git.syncToRemote(dir, branch, true);
+          // 버리기 전에 원격 머리를 본다(N8): 사람이 본 head·봇이 올린 것이 아니면 그 뒤에 또 들어온 커밋이다 — 맞추지 않고 사람에게
+          const known = [...(s.headSha === null ? [] : [s.headSha]), ...pushedOf(s)];
+          const r = await git.syncToRemote(dir, branch, true, known);
+          if (r.result === 'foreign') {
+            const cur = this.#stillFixing(id);
+            if (cur === null) {
+              return;
+            }
+            events.emit(id, REMOTE, `다른 커밋이 PR 에 또 들어옴: ${shortSha(r.remote)} — 원격에 맞추지 않고 병합 대기로`);
+            cur.headSha = r.remote; // 푸시 목록에는 넣지 않는다 — 봇이 올린 것만 적는다
+            cur.ciState = null;
+            this.#toMergeWait(cur, reasonForeign(r.remote));
+            return;
+          }
           events.emit(id, GIT, `원격 ${branch} 에 맞춤(${r.result})${r.local.length > 0 ? ` — 안 올린 변경을 버림: ${r.local.join(', ')}` : ''}`);
           if (r.local.length > 0) {
             note = `\n\n참고: 작업트리를 원격 ${branch} 에 맞추면서 앞 회차의 안 올린 변경(${r.local.join(', ')})을 버렸습니다. 필요하면 다시 반영하세요.`;

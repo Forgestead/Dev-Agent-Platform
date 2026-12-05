@@ -222,6 +222,8 @@ export class FakeGitHub {
   beforeStatus: (() => void | Promise<void>) | null = null;
   /** mergeOptions 직전에 끼워 넣을 일(사람 병합 ↔ 중단 겹침 시험 — I3). */
   beforeMergeOptions: (() => void | Promise<void>) | null = null;
+  /** mergePullRequest 안에서(결과를 정하기 전에) 끼워 넣을 일 — 병합 호출 중의 중단·GitHub 쪽 병합을 흉내 낸다. */
+  beforeMerge: (() => void | Promise<void>) | null = null;
 
   async openPullRequest(repo: string, head: string, base: string, title: string, description: string, draft: boolean): Promise<PullRequestRef> {
     this.#enter('openPullRequest', `${repo} ${head}→${base}${draft ? ' draft' : ''}`);
@@ -278,6 +280,7 @@ export class FakeGitHub {
   async mergePullRequest(repo: string, number: number, sha: string, method: string): Promise<MergeOutcome> {
     this.#enter('mergePullRequest', `${repo}#${number} ${sha.slice(0, 7)} ${method}`);
     this.merges.push({ repo, number, sha, method });
+    await this.beforeMerge?.();
     const r = this.mergeResults.shift() ?? { merged: true as const, sha: 'f'.repeat(40) };
     if (r.merged) {
       this.setPr(number, { state: 'MERGED', merged: true, mergeCommitSha: r.sha });
@@ -408,6 +411,8 @@ export class FakeGit {
   onPush: ((branch: string, sha: string) => void) | null = null;
   lastSha: string | null = null;
   syncResult: SyncResult = { result: 'ff', local: [] };
+  /** 원격 PR 브랜치의 지금 SHA — 맞추기 전의 낯선 커밋 확인(N8)을 흉내 낸다. null 이면 흉내 내지 않는다(아는 것으로 본다). */
+  remoteHead: string | null = null;
   /** HEAD·base 의 .github/workflows 파일 */
   workflowFiles: { path: string; text: string }[] = [];
   baseWorkflowFiles: { path: string; text: string }[] = [];
@@ -429,8 +434,11 @@ export class FakeGit {
     return this.#push(branch, message);
   }
 
-  async syncToRemote(_dir: string, branch: string, hard: boolean): Promise<SyncResult> {
+  async syncToRemote(_dir: string, branch: string, hard: boolean, known: readonly string[] | null = null): Promise<SyncResult> {
     await this.#enter('syncToRemote', `${branch}${hard ? ' hard' : ''}`);
+    if (known !== null && this.remoteHead !== null && !known.includes(this.remoteHead)) {
+      return { result: 'foreign', local: this.syncResult.local, remote: this.remoteHead };
+    }
     return this.syncResult;
   }
 

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { loadConfig } from '../src/config/config.ts';
 import { createHandler, type Handler } from '../src/http/app.ts';
 import { issueRoutes } from '../src/http/issue-routes.ts';
-import { DESIGN, SUMMARY, harness, issue, result, type Harness } from './support/issue-harness.ts';
+import { ciRun, DESIGN, SUMMARY, SHA1, harness, issue, result, type Harness } from './support/issue-harness.ts';
 
 const config = loadConfig({}, new Map(), tmpdir());
 const BASE = `http://127.0.0.1:${config.port}`;
@@ -249,6 +249,41 @@ describe('이슈 명령·답변 API', () => {
     await post(handler, '/api/issues-create', { project: 'acme/shop', title: '둘째', description: '본문' });
     expect(h.github.created[1]).toEqual({ repo: 'acme/shop', title: '둘째', description: '본문', labels: 'ai-fix' });
     await h.settle();
+  });
+
+  test('병합 버튼(/api/issues-merge): 화면에서 온 요청만, 보여 준 head 일 때만', async () => {
+    const { h, handler } = setup();
+    h.automation.setPrAutomation(true);
+    await toDesignWait(h);
+    h.agent.script.push(result(SUMMARY), result('## 판정\nPASS'));
+    h.service.injectReply('진행', 1);
+    await h.settle();
+    h.service.injectReply('진행', 1); // 푸시 → PR → CI_WAIT
+    await h.settle();
+    h.github.setPr(1, { checks: [ciRun('test', 'SUCCESS')] });
+    h.service.checkPrs();
+    await h.settle();
+    expect(h.session(1).state).toBe('MERGE_WAIT');
+
+    const form = { sessionId: '1', sha: SHA1 };
+    // Origin 없는 호출(세션이 돌리는 curl 등)은 받지 않는다
+    expect(await post(handler, '/api/issues-merge', form)).toEqual({ status: 200, body: { ok: false, result: '병합은 화면의 「병합」 버튼으로만 합니다.' } });
+    // 화면이 보여 준 head 가 지금 head 가 아니면 받지 않는다
+    expect((await post(handler, '/api/issues-merge', { ...form, sha: 'd'.repeat(40) }, { Origin: BASE })).body).toEqual({
+      ok: false,
+      result: 'PR head 가 바뀌었습니다(보신 것 ddddddd → 지금 abc1234). 화면을 새로고침해 바뀐 내용을 확인해 주세요.',
+    });
+    // 다른 사이트는 라우터 앞에서 막힌다
+    expect((await post(handler, '/api/issues-merge', form, { Origin: 'https://evil.example' })).status).toBe(403);
+    // 빠진 값은 400
+    expect((await post(handler, '/api/issues-merge', { sessionId: '1' }, { Origin: BASE })).status).toBe(400);
+    await h.settle();
+    expect(h.github.merges).toEqual([]);
+
+    expect((await post(handler, '/api/issues-merge', form, { Origin: BASE })).body).toEqual({ ok: true, result: 'acme/shop#1 병합을 시작합니다(abc1234 → develop).' });
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'DONE', mergeKind: 'human_button' });
+    expect(h.github.merges).toEqual([{ repo: 'acme/shop', number: 1, sha: SHA1, method: 'merge' }]);
   });
 
   test('다른 사이트에서 온 상태 변경 요청은 라우트에 닿지 않는다', async () => {

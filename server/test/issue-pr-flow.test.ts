@@ -2,6 +2,8 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, rmSync } from 'node:fs';
 
 import { AgentError, AgentTimeoutError, UsageLimitError } from '../src/agent/coding-agent.ts';
+import type { WaitTarget } from '../src/issue/notifier.ts';
+import { writeProjectSettings } from '../src/issue/project-settings.ts';
 import { reasonCheckError, reasonHeadBehind } from '../src/issue/texts.ts';
 import { type AgentStep, ciRun, DESIGN, fakeSha, type Harness, harness, type HarnessOptions, issue, result, SHA1, SUMMARY } from './support/issue-harness.ts';
 
@@ -687,18 +689,21 @@ describe('GitHub 에서 처리된 PR(S9)', () => {
     });
     h.service.injectReply('설계를 다시 해 주세요', 2);
     await until(() => h.service.busySessionIds().includes(2), '#2 재설계 시작');
-    // #1 에 답이 들어와 칸을 기다린다(바쁨이 아니다)
+    // #1 의 피드백은 바로 PR_FIXING 으로 바꾸고, 수정(Claude)은 칸을 기다린다(바쁨이 아니다)
     h.service.injectReply('피드백: 고쳐 주세요', 1);
+    await until(() => h.session(1).state === 'PR_FIXING', '#1 PR_FIXING');
     // 그 사이 GitHub 에서 병합됐다
     h.github.setPr(1, { state: 'MERGED', merged: true, mergeCommitSha: 'd'.repeat(40) });
-    h.clock.now += 11 * 60_000;
     h.service.checkPrs();
     await until(() => h.session(1).state === 'DONE', '#1 끝맺음');
+    expect(h.session(1).mergeKind).toBe('unexpected'); // 봇이 병합을 부르지 않은 PR_FIXING 중의 병합
     expect(h.github.closed).toEqual([{ repo: 'acme/shop', number: 1 }]);
     expect(h.session(2).state).toBe('ANALYZING'); // #2 는 아직 붙잡혀 있다
     release();
     await h.settle();
-    expect(h.session(1).state).toBe('DONE'); // 줄 서 있던 답변은 끝난 세션에 적용되지 않는다
+    expect(h.session(1).state).toBe('DONE'); // 줄 서 있던 피드백 수정은 끝난 세션에 적용되지 않는다
+    expect(h.log(1).some((l) => l.startsWith('INFO 줄 서 있던 피드백 수정 버림 — 세션이 DONE'))).toBe(true);
+    expect(h.agent.requests.filter((r) => r.prompt.includes('고쳐 주세요'))).toEqual([]);
   });
 });
 
@@ -1089,5 +1094,324 @@ describe('PR 수정: CI 실패(S11)', () => {
     expect(h.agent.killed).toContain('agent-session-1');
     expect(h.git.calls.some((c) => c.startsWith('commitAndPushFollowUp'))).toBe(false);
     expect(states(h).slice(-2)).toEqual(['PR_FIXING → MERGING', 'MERGING → DONE']);
+  });
+});
+
+/** toCiWait → CI 통과 → MERGE_WAIT(「CI 통과 — 리뷰 미구현, 사람 확인」). */
+async function toMergeWait(h: Harness, next: readonly AgentStep[] = []): Promise<void> {
+  await toCiWait(h, 1, next);
+  h.github.setPr(1, { checks: [ciRun('test', 'SUCCESS')] });
+  await check(h);
+  expect(h.session(1).state).toBe('MERGE_WAIT');
+}
+
+/** 메신저 글로 병합(N1): 글 → 확인 카드(보여 준 head) → 카드의 [병합]. 카드의 대기 정보를 돌려준다. */
+async function mergeByMessenger(h: Harness, text = '병합'): Promise<WaitTarget> {
+  expect(h.service.deliverReply(text)).toBe('DELIVERED');
+  await h.settle();
+  const card = h.sent.at(-1)!.wait!;
+  expect(card).toMatchObject({ confirmMerge: true });
+  expect(h.service.replyFromChoice(card.sessionId, card.state, card.generation, '병합', card.sha ?? '')).toBeNull();
+  await h.settle();
+  return card;
+}
+
+describe('병합 대기의 답과 사람 병합(S12)', () => {
+  test('메신저 「병합」은 확인 카드부터(N1) — 카드의 [병합]이 보여 준 head 로 병합하고 이슈 닫기·브랜치·작업트리 정리, DONE(human_button)', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    const inbox = h.notifications.recent().length;
+    expect(h.service.deliverReply('병합')).toBe('DELIVERED');
+    await h.settle();
+    const card = h.sent.at(-1)!;
+    expect(card.text.split('\n')[0]).toBe('[이슈] 「acme/shop#1」 abc1234 를 develop 에 병합할까요?');
+    expect(card.wait).toMatchObject({ sessionId: 1, state: 'MERGE_WAIT', sha: SHA1, base: 'develop', confirmMerge: true });
+    expect(h.notifications.recent()).toHaveLength(inbox); // 확인 카드는 메신저에만
+    expect(h.github.merges).toEqual([]); // 아직 병합하지 않았다
+    expect(h.session(1).state).toBe('MERGE_WAIT');
+
+    expect(h.service.replyFromChoice(1, 'MERGE_WAIT', card.wait!.generation, '병합', SHA1)).toBeNull();
+    await h.settle();
+    const s = h.session(1);
+    expect(s).toMatchObject({ state: 'DONE', mergeKind: 'human_button', mergeSha: 'f'.repeat(40), mergeAttemptSha: SHA1 });
+    expect(s.mergeAttemptAt).not.toBeNull();
+    expect(h.github.merges).toEqual([{ repo: 'acme/shop', number: 1, sha: SHA1, method: 'merge' }]);
+    expect(states(h).slice(-3)).toEqual(['CI_WAIT → MERGE_WAIT', 'MERGE_WAIT → MERGING', 'MERGING → DONE']);
+    expect(h.github.closed).toEqual([{ repo: 'acme/shop', number: 1 }]);
+    expect(h.github.deletedBranches).toEqual(['fix/1']);
+    expect(existsSync(h.git.sessionDir('acme/shop', 1))).toBe(false);
+    expect(lastSent(h)).toStartWith('[이슈] 완료 acme/shop#1 병합 → develop (fffffff)');
+  });
+
+  test('확인한 head 가 지금 head 와 다르면 병합하지 않는다(N1)', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    h.service.deliverReply('병합');
+    await h.settle();
+    const card = h.sent.at(-1)!.wait!;
+    expect(h.service.replyFromChoice(1, 'MERGE_WAIT', card.generation, '병합', 'c'.repeat(40))).toBeNull();
+    await h.settle();
+    expect(h.github.merges).toEqual([]);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', mergeAttemptSha: null });
+    expect(lastSent(h)).toStartWith('[이슈] ⚠️ 병합하지 않았습니다 acme/shop#1 — 확인하신 head(ccccccc)가 지금 PR head(abc1234)와 다릅니다');
+    // head 를 싣지 않은 버튼 답도 병합하지 않는다
+    h.service.replyFromChoice(1, 'MERGE_WAIT', card.generation, '병합', '');
+    await h.settle();
+    expect(h.github.merges).toEqual([]);
+    expect(lastSent(h)).toContain('확인하신 head(없음)');
+  });
+
+  test('「병합 acme/shop#1」 꼴도 받는다(대기가 하나여도 참조를 뗀다)', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    await mergeByMessenger(h, '병합 acme/shop#1');
+    expect(h.session(1).state).toBe('DONE');
+  });
+
+  test('대상 없는 답은 PR 전 대기로 — 그곳의 「병합」은 안내만, 병합은 대상을 붙여야 한다', async () => {
+    const h = setup({}, [issue(1), issue(2)]);
+    await toMergeWait(h, [result(DESIGN)]); // #1 병합 대기, #2 설계 확인 대기
+    expect(h.session(2).state).toBe('DESIGN_WAIT');
+    expect(h.service.deliverReply('병합')).toBe('DELIVERED');
+    await h.settle();
+    expect(h.session(2).state).toBe('DESIGN_WAIT');
+    expect(lastSent(h)).toContain('아직 PR 전(DESIGN_WAIT)이라 병합할 수 없습니다');
+    expect(h.github.merges).toEqual([]);
+    await mergeByMessenger(h, '병합 shop#1');
+    expect(h.session(1).state).toBe('DONE');
+  });
+
+  test('병합 대기가 둘이면 대상 없는 답은 받지 않는다', async () => {
+    const h = setup({ env: { ISSUE_CONCURRENCY: '2' } }, [issue(1), issue(2)]);
+    h.agent.script.push(result(DESIGN), result(DESIGN));
+    await h.service.scan();
+    await h.settle();
+    for (const id of [1, 2]) {
+      h.agent.script.push(result(SUMMARY), PASS);
+      h.service.injectReply('진행', id);
+      await h.settle();
+      h.service.injectReply('진행', id);
+      await h.settle();
+      h.github.setPr(id, { checks: [ciRun('test', 'SUCCESS')] });
+    }
+    await check(h);
+    expect([h.session(1).state, h.session(2).state]).toEqual(['MERGE_WAIT', 'MERGE_WAIT']);
+    expect(h.service.deliverReply('피드백: 이름을 바꿔 주세요')).toBe('NEEDS_REF');
+    expect(h.service.deliverReply('병합')).toBe('NEEDS_REF');
+    await h.settle();
+    expect([h.session(1).state, h.session(2).state]).toEqual(['MERGE_WAIT', 'MERGE_WAIT']);
+  });
+
+  test('「진행」은 병합이 아니다, 화면 입력칸의 「병합」은 버튼으로 보낸다', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    h.service.deliverReply('진행');
+    await h.settle();
+    expect(h.session(1).state).toBe('MERGE_WAIT');
+    expect(lastSent(h)).toContain('병합하려면 「병합」이라고 적어 주세요');
+    expect(h.service.injectReply('병합', 1)).toBe('병합은 화면의 「병합」 버튼으로 해 주세요(보신 head 를 확인하고 병합합니다).');
+    expect(h.github.merges).toEqual([]);
+  });
+
+  test('diff 는 범위 diff, 상태는 현황', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    h.service.deliverReply('diff');
+    await h.settle();
+    expect(lastSent(h)).toBe(`[이슈] acme/shop#1 diff\nrange develop...abc1234\n${h.git.diffText}`);
+    h.service.deliverReply('상태');
+    await h.settle();
+    expect(lastSent(h)).toContain('상태: MERGE_WAIT');
+  });
+
+  test('피드백 → PR 에 커밋을 더한다(자동 회차는 세지 않는다, 원격 맞춤 없이 잇는다)', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    h.agent.script.push(FIXED);
+    expect(h.service.deliverReply('피드백: 로그 메시지를 한국어로')).toBe('DELIVERED');
+    await h.settle();
+    const s = h.session(1);
+    expect(s).toMatchObject({ state: 'CI_WAIT', ciFixRounds: 0, feedbackRounds: 1, headSha: fakeSha(2) });
+    expect(states(h).slice(-2)).toEqual(['MERGE_WAIT → PR_FIXING', 'PR_FIXING → CI_WAIT']);
+    expect(h.agent.requests.at(-1)!.prompt).toContain('사용자 피드백:\n로그 메시지를 한국어로');
+    expect(h.log(1).some((l) => l.startsWith('CLAUDE ▶ PR 피드백 반영 시작'))).toBe(true);
+    expect(h.git.pushed.at(-1)!.message).toBe('fix: 피드백 반영 (#1)');
+    expect(h.git.calls.some((c) => c.startsWith('syncToRemote'))).toBe(false);
+    expect(lastSent(h)).toStartWith('[이슈] 피드백 반영 푸시 acme/shop#1 — head abc1235');
+  });
+
+  test('화면 입력칸의 피드백도 같다 — 결과 글에 「전달했습니다」(화면 계약)', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    h.agent.script.push(FIXED);
+    expect(h.service.injectReply('로그 메시지를 한국어로', 1)).toStartWith('acme/shop#1 에 답변을 전달했습니다: 로그 메시지를 한국어로');
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', feedbackRounds: 1, headSha: fakeSha(2) });
+  });
+
+  test('다른 커밋이 든 병합 대기에 피드백 → 원격에 맞추며 안 올린 변경을 버리고 그 커밋을 받아들인다', async () => {
+    const h = setup();
+    await toCiWait(h);
+    const other = 'b'.repeat(40);
+    h.github.setPr(1, { headRefOid: other });
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', headSha: other });
+    h.git.syncResult = { result: 'reset', local: ['A.java'] };
+    h.git.remoteHead = other; // 맞추기 전 원격 머리 = 사람이 본 head
+    h.agent.script.push(FIXED);
+    h.service.deliverReply('피드백: 받아들이고 이어서 고쳐 주세요');
+    await h.settle();
+    expect(h.git.calls).toContain('syncToRemote fix/1 hard');
+    expect(h.log(1).some((l) => l.includes('안 올린 변경을 버림: A.java'))).toBe(true);
+    expect(h.agent.requests.at(-1)!.prompt).toContain('앞 회차의 안 올린 변경(A.java)을 버렸습니다');
+    const s = h.session(1);
+    expect(JSON.parse(s.pushedShas)).toEqual([SHA1, other, fakeSha(2)]);
+    expect(s).toMatchObject({ state: 'CI_WAIT', headSha: fakeSha(2) });
+  });
+
+  test('피드백의 원격 맞춤 앞에 낯선 커밋을 본다 — 사람이 본 뒤 또 들어온 커밋이면 고치지 않고 병합 대기(N8)', async () => {
+    const h = setup();
+    await toCiWait(h);
+    const other = 'b'.repeat(40);
+    h.github.setPr(1, { headRefOid: other });
+    await check(h);
+    const newer = 'c'.repeat(40);
+    h.git.remoteHead = newer; // 사람이 본 head(bbbbbbb) 뒤에 또 들어왔다
+    h.git.syncResult = { result: 'reset', local: ['A.java'] };
+    const runs = h.agent.requests.length;
+    h.service.deliverReply('피드백: 이어서 고쳐 주세요');
+    await h.settle();
+    const s = h.session(1);
+    expect(s).toMatchObject({ state: 'MERGE_WAIT', headSha: newer, waitReason: '다른 커밋이 들어옴(ccccccc) — 받아들일지 정해 주세요' });
+    expect(JSON.parse(s.pushedShas)).toEqual([SHA1]); // 받아들이지 않았다
+    expect(h.agent.requests).toHaveLength(runs); // 고치지 않았다
+    expect(h.log(1).some((l) => l.includes('안 올린 변경을 버림'))).toBe(false);
+    expect(h.sent.at(-1)!.wait).toMatchObject({ state: 'MERGE_WAIT', sha: newer });
+  });
+
+  test('화면 병합: 지금 head 와 같은 SHA 일 때만, 병합 대기일 때만', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    expect(h.service.mergeFromPage(1, 'c'.repeat(40))).toEqual({
+      ok: false,
+      result: 'PR head 가 바뀌었습니다(보신 것 ccccccc → 지금 abc1234). 화면을 새로고침해 바뀐 내용을 확인해 주세요.',
+    });
+    expect(h.service.mergeFromPage(1, SHA1)).toEqual({ ok: true, result: 'acme/shop#1 병합을 시작합니다(abc1234 → develop).' });
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'DONE', mergeKind: 'human_button' });
+    expect(h.service.mergeFromPage(1, SHA1)).toEqual({ ok: false, result: 'acme/shop#1(지금 DONE) 는 병합 대기가 아닙니다. 화면을 새로고침해 주세요.' });
+    expect(h.service.mergeFromPage(99, SHA1)).toEqual({ ok: false, result: '세션 99 는 병합 대기가 아닙니다. 화면을 새로고침해 주세요.' });
+  });
+
+  test('병합 방식: 프로젝트 설정이 먼저, 비우면 저장소가 허용하는 것 중 merge → squash → rebase', async () => {
+    const h = setup();
+    writeProjectSettings(h.settings, 'acme/shop', { mergeMethod: 'squash' });
+    await toMergeWait(h);
+    await mergeByMessenger(h);
+    expect(h.github.merges[0]!.method).toBe('squash');
+
+    const h2 = setup();
+    h2.github.mergeOpts = { merge: false, squash: false, rebase: true, deleteBranchOnMerge: false };
+    await toMergeWait(h2);
+    await mergeByMessenger(h2);
+    expect(h2.github.merges[0]!.method).toBe('rebase');
+  });
+
+  test('병합 실패: 405 는 병합 대기(방식·보호·승인 안내와 GitHub 문구, 새 세대), 409 는 CI 를 다시 본다 — 시도 기록은 지운다(N3·N2)', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    const gen = h.sent.at(-1)!.wait!.generation;
+    h.github.mergeResults.push({ merged: false, status: 405, kind: 'NOT_MERGEABLE', message: 'GitHub 405 오류: Pull Request is not mergeable' });
+    await mergeByMessenger(h);
+    expect(h.session(1)).toMatchObject({
+      state: 'MERGE_WAIT',
+      waitReason: '병합 실패(405): GitHub 405 오류: Pull Request is not mergeable — 병합 방식(설정 → 대상 프로젝트)·브랜치 보호·승인 조건을 확인하세요',
+      mergeAttemptSha: null,
+      mergeAttemptAt: null,
+    });
+    expect(h.sent.at(-1)!.wait!.generation).toBeGreaterThan(gen);
+
+    h.github.mergeResults.push({ merged: false, status: 409, kind: 'HEAD_CHANGED', message: 'Head branch was modified.' });
+    await mergeByMessenger(h);
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', ciState: 'pending', mergeAttemptSha: null });
+    expect(lastSent(h)).toStartWith('[이슈] ⚠️ 병합하지 못함 acme/shop#1 — PR head 가 바뀌었습니다');
+    expect(h.notifications.recent()[0]!.level).toBe('warn');
+  });
+
+  test('병합 응답을 모르는데 GitHub 에서는 병합돼 있으면 정리한다', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    h.github.mergeResults.push({ merged: false, status: 502, kind: 'UNKNOWN', message: 'Bad gateway' });
+    h.github.beforeMerge = () => h.github.setPr(1, { state: 'MERGED', merged: true, mergeCommitSha: 'e'.repeat(40) });
+    await mergeByMessenger(h);
+    expect(h.session(1)).toMatchObject({ state: 'DONE', mergeKind: 'human_button', mergeSha: 'e'.repeat(40) });
+  });
+
+  test('병합 응답을 모르고 아직 병합 전으로 보이면 CI 를 다시 본다 — 그 뒤 그 head 로 병합된 것을 보면 human_button(N2)', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    h.github.mergeResults.push({ merged: false, status: -1, kind: 'UNKNOWN', message: 'GitHub 연결 실패' });
+    await mergeByMessenger(h);
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', mergeAttemptSha: SHA1 });
+    expect(lastSent(h)).toStartWith('[이슈] ⚠️ 병합하지 못함 acme/shop#1 — 결과를 알 수 없습니다');
+    // GitHub 이 늦게 병합을 끝냈다 — 봇이 부르지 않은 병합(unexpected)으로 읽지 않는다
+    h.github.setPr(1, { state: 'MERGED', merged: true, mergeCommitSha: 'e'.repeat(40) });
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'DONE', mergeKind: 'human_button', mergeSha: 'e'.repeat(40) });
+    expect(lastSent(h)).toStartWith('[이슈] 완료 acme/shop#1 병합 → develop (eeeeeee)');
+  });
+
+  test('병합 호출이 예외로 끝나면 병합 대기로 — 그 뒤 피드백 수정은 정상으로 끝난다(N5)', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    h.github.failing.set('mergePullRequest', new Error('boom'));
+    await mergeByMessenger(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: '병합 처리 중 오류: boom — 병합됐는지 다음 확인이 봅니다', mergeAttemptSha: SHA1 });
+    expect(h.log(1).some((l) => l.startsWith('ERROR 병합 처리 오류: boom'))).toBe(true);
+    h.github.failing.delete('mergePullRequest');
+    h.agent.script.push(FIXED);
+    h.service.deliverReply('피드백: 다시 고쳐 주세요');
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', headSha: fakeSha(2) });
+  });
+
+  test('다른 커밋으로 다시 들어온 병합 대기에는 앞 버튼이 먹지 않는다', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    const old = h.sent.at(-1)!.wait!.generation;
+    h.github.setPr(1, { headRefOid: 'b'.repeat(40) });
+    h.clock.now += 11 * 60_000; // 병합 대기는 10분마다 읽는다
+    await check(h);
+    expect(h.service.replyFromChoice(1, 'MERGE_WAIT', old, '병합', SHA1)).toBe('MERGE_WAIT(새 결과)');
+    await h.settle();
+    expect(h.github.merges).toEqual([]);
+  });
+
+  test('병합 대기는 대기마다 재촉하지 않고 하루 한 번 묶어서 — 기다린 시간은 병합 대기에 들어간 때부터(N9)', async () => {
+    const h = setup({ env: { ISSUE_WAIT_REMIND_MS: '3600000' } });
+    await toMergeWait(h);
+    expect(h.session(1).mergeWaitSince).not.toBeNull();
+    const count = () => h.sent.filter((m) => m.text.includes('병합 대기 1건이 기다리고 있습니다')).length;
+    h.clock.now += 5 * 3_600_000;
+    // 10분 확인이 체크를 새로 써 updated_at 이 바뀐다 — 기다린 시간은 그것과 상관없다
+    h.github.setPr(1, { checks: [ciRun('test', 'SUCCESS'), ciRun('lint', 'SUCCESS')] });
+    await check(h);
+    expect(h.session(1).updatedAt.getTime()).toBeGreaterThan(h.session(1).mergeWaitSince!.getTime() + 4 * 3_600_000);
+    h.service.remindWaiting();
+    await h.settle();
+    expect(count()).toBe(0); // 6시간 전
+    h.clock.now += 2 * 3_600_000;
+    h.service.remindWaiting();
+    h.service.remindWaiting();
+    await h.settle();
+    expect(count()).toBe(1);
+    expect(lastSent(h)).toContain('• acme/shop#1 (7시간)');
+    expect(h.sent.filter((m) => m.text.includes('시간째 기다리고 있습니다'))).toEqual([]); // 세션별 재촉은 없다
+    expect(h.sent.at(-1)!.wait).toBeNull(); // 버튼 없는 알림
+    expect(h.notifications.recent()[0]!.level).toBe('wait');
+    h.clock.now += 24 * 3_600_000;
+    h.service.remindWaiting();
+    await h.settle();
+    expect(count()).toBe(2);
   });
 });

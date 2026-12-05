@@ -20,7 +20,7 @@ export interface WaitTarget {
   readonly sessionId: number;
   /** `group/repo#12` */
   readonly ref: string;
-  /** 알림 시점의 대기 상태(DESIGN_WAIT / REVIEW_WAIT) */
+  /** 알림 시점의 대기 상태(DESIGN_WAIT / REVIEW_WAIT / MERGE_WAIT) */
   readonly state: string;
   /** 그 시점의 대기 세대(지난 버튼을 가리는 데 쓴다) */
   readonly generation: number;
@@ -30,6 +30,11 @@ export interface WaitTarget {
   readonly base?: string | null;
   /** 병합 대기: GitHub 규칙이 막음(BLOCKED) — 병합 버튼을 그리지 않는다 */
   readonly blocked?: boolean;
+  /**
+   * 메신저 글 「병합」의 확인 카드(N1): 대기 버튼 대신 [병합]/[취소] 만 단다 — [병합]은 `sha` 를 실어 보내고 서비스가 지금 head 와 비교한다.
+   * 버튼을 못 그리는 메신저면 화면에서 병합하라고 덧붙인다.
+   */
+  readonly confirmMerge?: boolean;
 }
 
 /**
@@ -95,13 +100,22 @@ export class IssueNotifier {
     this.#send(text, wait);
   }
 
+  /**
+   * 메신저 글 「병합」의 확인 카드(`wait.confirmMerge`, N1). 알림함에는 남기지 않는다 — 메신저에서 친 글의 답이고, 화면은 자기 「병합」 버튼을 쓴다.
+   */
+  sendConfirm(text: string, wait: WaitTarget): void {
+    this.#send(text, { ...wait, confirmMerge: true }, false);
+  }
+
   /** 지금까지 맡긴 전송이 끝나기를 기다린다(테스트·종료용). */
   flush(): Promise<void> {
     return this.#sending;
   }
 
-  #send(text: string, wait: WaitTarget | null): void {
-    this.#deps.notifications.addIssue(text); // 화면 알림함(메신저와 무관하게 남는다)
+  #send(text: string, wait: WaitTarget | null, inbox = true): void {
+    if (inbox) {
+      this.#deps.notifications.addIssue(text); // 화면 알림함(메신저와 무관하게 남는다)
+    }
     if (!this.#channel.enabled()) {
       return; // 메신저 알림을 껐다: 확인·진행은 에이전트 화면과 알림함에서
     }

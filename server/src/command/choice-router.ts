@@ -351,11 +351,11 @@ export class ChoiceRouter {
   }
 
   /**
-   * 확인한 병합: 그 대기 세대 그대로일 때만 「병합」을 보낸다. SHA 는 싣지 않는다 — 세대가 같으면 head 도 보여 준 그것이다
-   * (다른 커밋이 들어오면 대기 세대가 오른다, 정한 것 (h)·(k)).
+   * 확인한 병합: 그 대기 세대 그대로일 때만 「병합」을 보낸다(다른 커밋이 들어오면 대기 세대가 오른다, 정한 것 (h)·(k)).
+   * 보여 준 head 도 실어 보낸다 — 서비스가 지금 head 와 한 번 더 비교한다(N1). 병합 대기 알림의 [병합]·메신저 글 「병합」의 확인 카드가 여기로 온다.
    */
   async #confirmMerge(e: ChoiceEntry, confirmMsgId: string): Promise<void> {
-    const stale = this.#d.issues.replyFromChoice(sessionOf(e), e.args[ARG_STATE]!, generationOf(e), '병합');
+    const stale = this.#d.issues.replyFromChoice(sessionOf(e), e.args[ARG_STATE]!, generationOf(e), '병합', e.args[ARG_SHA] ?? '');
     if (stale !== null) {
       await this.#say(staleText(e, stale));
     }
