@@ -233,7 +233,12 @@ test('TC-044 작업 공간: 대화 카드·확인 후 실행 허용/거부·바�
   await page.route(`**/api/workspaces/${wsId}/threads**`, (route) =>
     route.fulfill({ json: [{ workspaceId: wsId, workspace: 'qa-folder', id: 9001, turns: 3, title: '요청 9001', state: live ? 'RUNNING' : 'DONE', updatedAt: new Date().toISOString() }] }),
   );
+  let refuseNext = true; // the first answer is refused (as a request without Origin would be) — the card must come back
   await page.route('**/api/workspaces/approvals/*', (route) => {
+    if (refuseNext) {
+      refuseNext = false;
+      return route.fulfill({ json: { ok: false, result: '화면에서 보낸 요청이 아닙니다.' } });
+    }
     keep(route.request());
     return route.fulfill({ json: { ok: true, result: '처리했습니다.' } });
   });
@@ -263,6 +268,11 @@ test('TC-044 작업 공간: 대화 카드·확인 후 실행 허용/거부·바�
   await expect(cards).toHaveCount(2);
   await expect(cards.first()).toContainText('rm -rf build');
   await shot(page, testInfo, 'approvals');
+  // A refused answer: the card leaves, then the next poll (2 s while live) brings it back since the session still waits
+  await cards.first().locator('[data-act="allow"]').click();
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toHaveCount(2, { timeout: 6000 });
+  await expect(cards.first()).toContainText('rm -rf build');
   await cards.first().locator('[data-act="allow"]').click();
   await expect(cards).toHaveCount(1);
   await cards.first().locator('input').fill('그 파일은 건드리지 마');

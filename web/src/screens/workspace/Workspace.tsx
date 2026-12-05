@@ -623,13 +623,19 @@ export function Workspace({ hash }: ScreenProps) {
     }
     decided.current.add(id);
     putConv({ ...convRef.current, pending: convRef.current.pending.filter((p) => p.id !== id) });
+    let sent = false;
     try {
       const r = await api.workspace.decide(id, act !== 'deny', act === 'always', act === 'deny' && message !== '' ? message : null);
+      sent = r.ok;
       if (!r.ok) {
         toast(r.result, 'warn');
       }
     } catch {
-      toast('확인을 보내지 못했습니다', 'err');
+      toast('확인을 보내지 못했습니다 — 카드가 다시 뜨면 다시 답하세요', 'err');
+    }
+    if (!sent) {
+      // 서버가 아직 기다리고 있으면 다음 조회에 카드가 다시 뜬다(이미 끝난 확인은 서버 목록에 없어 뜨지 않는다)
+      decided.current.delete(id);
     }
     void loadThread(true);
     void loadOverview();
