@@ -700,3 +700,161 @@ describe('GitHub 에서 처리된 PR(S9)', () => {
     expect(h.session(1).state).toBe('DONE'); // 줄 서 있던 답변은 끝난 세션에 적용되지 않는다
   });
 });
+
+describe('CI 가 없을 때 로컬 검사(S10)', () => {
+  /** 첫 확인(2분 유예) → 3분 뒤 확인. */
+  async function noCiCheck(h: Harness): Promise<void> {
+    await check(h);
+    h.clock.now += 3 * 60_000; // 2분 유예 지남
+    await check(h);
+  }
+
+  test('명시한 검사 명령이 통과하면 병합 대기, 기준 브랜치를 받아 합친 임시 작업트리에서 돌리고 지운다', async () => {
+    const h = setup();
+    h.verifier.command = 'npm test';
+    await toCiWait(h);
+    await noCiCheck(h);
+    const s = h.session(1);
+    expect(s).toMatchObject({ state: 'MERGE_WAIT', ciState: 'local_success', waitReason: '검사 명령 통과(CI 없음) — 리뷰 미구현, 사람 확인' });
+    expect(h.verifier.commandRuns).toHaveLength(1);
+    expect(h.verifier.commandRuns[0]!.worktree).toBe(`${h.git.sessionDir('acme/shop', 1)}__check`);
+    expect(h.git.calls).toEqual(expect.arrayContaining(['mergeTreeConflicts develop', 'checkTree develop', 'disposeCheck']));
+    // 합치기 바로 앞에서 기준 브랜치를 받는다(N6 — 유예 동안 앞서간 base 와 합치게)
+    expect(h.git.calls[h.git.calls.indexOf('mergeTreeConflicts develop') - 1]).toBe('fetchBase develop');
+    expect(JSON.parse(s.ciDetail!).local).toMatchObject({ command: 'npm test', ok: true });
+    expect(lastSent(h)).toContain('CI 없음 — 검사 명령 통과: npm test');
+  });
+
+  test('검사 명령이 실패하면 수정 차례, 같은 head 로는 다시 돌리지 않는다', async () => {
+    const h = setup();
+    h.verifier.command = 'npm test';
+    h.verifier.local = { name: '검사 명령: npm test', ok: false, skipped: false, output: 'FAIL a.test.js', elapsedMs: 900 };
+    await toCiWait(h);
+    h.usage.limited = true; // 수정 차례를 기다리게 둔다(S11 뒤에도 이 시험이 그대로 맞게 — 한도 동안에는 집지 않는다)
+    await noCiCheck(h);
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', ciState: 'local_failure' });
+    expect(JSON.parse(h.session(1).ciDetail!).local).toMatchObject({ command: 'npm test', ok: false, output: 'FAIL a.test.js' });
+    await check(h);
+    expect(h.verifier.commandRuns).toHaveLength(1);
+  });
+
+  test('검사 결과는 그 head 에만 — 새 head 면 다시 돌리고, GitHub 이 아직 앞 head 를 주면 돌리지 않는다(I1)', async () => {
+    const h = setup();
+    h.verifier.command = 'npm test';
+    h.verifier.local = { name: '검사 명령: npm test', ok: false, skipped: false, output: 'FAIL', elapsedMs: 900 };
+    await toCiWait(h);
+    h.usage.limited = true;
+    await noCiCheck(h);
+    expect(h.session(1).ciState).toBe('local_failure');
+    // 봇이 뒤따르는 커밋을 올렸다고 치자 — GitHub 은 아직 앞 head 를 준다
+    const next = fakeSha(2);
+    const s = h.session(1);
+    s.headSha = next;
+    s.pushedShas = JSON.stringify([SHA1, next]);
+    s.ciState = 'pending';
+    s.ciSince = new Date(h.clock.now - 3 * 60_000);
+    h.sessions.update(s);
+    await check(h);
+    expect(h.verifier.commandRuns).toHaveLength(1);
+    expect(h.session(1).ciState).toBe('pending');
+    // GitHub 이 새 head 를 반영하면 앞 head 의 결과를 쓰지 않고 다시 돌린다
+    h.github.setPr(1, { headRefOid: next });
+    h.verifier.local = { name: '검사 명령: npm test', ok: true, skipped: false, output: 'ok', elapsedMs: 900 };
+    await check(h);
+    expect(h.verifier.commandRuns).toHaveLength(2);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'local_success' });
+    expect(JSON.parse(h.session(1).ciDetail!)).toMatchObject({ headSha: next, local: { ok: true } });
+  });
+
+  test('기준 브랜치와 충돌하면 명령을 돌리지 않고 사람에게', async () => {
+    const h = setup();
+    h.verifier.command = 'npm test';
+    h.git.conflicts = true;
+    await toCiWait(h);
+    await noCiCheck(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: '충돌 — 기준 브랜치와 겹칩니다. GitHub 에서 풀어 주세요(봇의 충돌 해결은 다음 판)' });
+    expect(h.verifier.commandRuns).toHaveLength(0);
+
+    // 옛 git(merge-tree 판정 불가)이면 임시 작업트리의 합치기로 본다
+    const h2 = setup();
+    h2.verifier.command = 'npm test';
+    h2.git.conflicts = null;
+    h2.git.checkConflicted = true;
+    await toCiWait(h2);
+    await noCiCheck(h2);
+    expect(h2.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: '충돌 — 기준 브랜치와 겹칩니다. GitHub 에서 풀어 주세요(봇의 충돌 해결은 다음 판)' });
+    expect(h2.verifier.commandRuns).toHaveLength(0);
+    expect(h2.git.calls).toContain('disposeCheck');
+  });
+
+  test('다른 CI 설정 파일(Jenkinsfile)이 있으면 로컬 검사를 하지 않는다', async () => {
+    const h = setup();
+    h.verifier.command = 'npm test';
+    h.git.otherCi = ['Jenkinsfile'];
+    await toCiWait(h);
+    await noCiCheck(h);
+    expect(h.session(1).state).toBe('CI_WAIT');
+    expect(h.verifier.commandRuns).toHaveLength(0);
+    expect(JSON.parse(h.session(1).ciDetail!).presence).toEqual({ kind: 'other', names: ['Jenkinsfile'] });
+  });
+
+  test('검사 중에 상태가 바뀌면 검사를 멈추게 한다(aborted 가 DB 를 본다)', async () => {
+    const h = setup();
+    h.verifier.command = 'npm test';
+    await toCiWait(h);
+    h.verifier.during = () => {
+      const s = h.session(1);
+      s.state = 'ABORTED'; // 중단이 들어왔다고 치자
+      h.sessions.update(s);
+    };
+    await noCiCheck(h);
+    expect(h.verifier.commandRuns[0]!.aborted()).toBe(true);
+    expect(h.git.calls).toContain('disposeCheck');
+    expect(h.session(1).state).toBe('ABORTED');
+    expect(h.log(1).some((l) => l.startsWith('INFO 검사 명령'))).toBe(false); // 죽인 명령의 결과를 남기지 않는다
+  });
+
+  test('임시 작업트리를 만들지 못하면 한 번 남기고 사람에게 — 1분마다 되풀이하지 않는다(I4)', async () => {
+    const h = setup();
+    h.verifier.command = 'npm test';
+    h.git.failing.set('checkTree', new Error('disk full'));
+    await toCiWait(h);
+    await noCiCheck(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: reasonCheckError('disk full') });
+    expect(h.log(1).filter((l) => l.startsWith('ERROR PR 확인 중 오류'))).toHaveLength(1);
+    expect(h.verifier.commandRuns).toHaveLength(0);
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.log(1).filter((l) => l.startsWith('ERROR PR 확인 중 오류'))).toHaveLength(1);
+    expect(h.git.calls.filter((c) => c.startsWith('checkTree'))).toHaveLength(1);
+  });
+
+  test('검사 명령은 한 번에 하나 — 여러 세션이 함께 CI 없음이어도 차례로 돈다(N7)', async () => {
+    const h = setup({}, [issue(1), issue(2)]);
+    await toCiWait(h, 1, [result(DESIGN)]);
+    h.agent.script.push(result(SUMMARY), PASS);
+    h.service.injectReply('진행', 2);
+    await h.settle();
+    h.service.injectReply('진행', 2);
+    await h.settle();
+    expect(h.session(2).state).toBe('CI_WAIT');
+    h.verifier.command = 'npm test';
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    h.verifier.during = () => gate;
+    await check(h); // 2분 유예
+    h.clock.now += 3 * 60_000;
+    h.service.checkPrs();
+    await until(() => h.verifier.commandRuns.length === 1, '첫 검사 명령');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.verifier.commandRuns).toHaveLength(1); // 둘째는 첫째가 끝나기를 기다린다
+    h.service.checkPrs(); // 기다리는 동안의 다음 확인은 겹치지 않는다
+    await new Promise((r) => setTimeout(r, 5));
+    expect(h.verifier.commandRuns).toHaveLength(1);
+    release();
+    await h.settle();
+    expect(h.verifier.commandRuns).toHaveLength(2);
+    expect(h.session(1).state).toBe('MERGE_WAIT');
+    expect(h.session(2).state).toBe('MERGE_WAIT');
+  });
+});

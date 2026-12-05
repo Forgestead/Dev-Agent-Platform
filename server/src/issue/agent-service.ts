@@ -18,6 +18,7 @@ import {
   type PullStatus,
   type RollupCheck,
   rollupVerdict,
+  tailLines,
   toCheckViews,
   workflowsApplying,
 } from './ci.ts';
@@ -83,6 +84,7 @@ import {
   parseWorkType,
   REASON_AUTOMATION_OFF,
   REASON_DIRTY,
+  REASON_LOCAL_PASS,
   REASON_NO_CHECKS,
   REASON_NO_REVIEW,
   REASON_NO_RUN,
@@ -257,6 +259,8 @@ export const PR_CHECK_MS = 60_000;
 /** 병합 대기는 사람을 기다리므로 GitHub 을 10분마다만 읽는다(병합·닫힘·다른 커밋·체크 갱신을 알아채려고). */
 const MERGE_WAIT_CHECK_MS = 10 * 60_000;
 const WORKFLOW_DIR = '.github/workflows';
+/** CI 가 없을 때의 검사 명령 줄 — 한 번에 하나(N7: 빌드·시험이 Claude 세션들과 함께 여럿 돌지 않게). */
+const LOCAL_CHECK_LINE = 'pr-local-check';
 
 /**
  * 한 번의 PR 확인 결과(`#evaluate` → `#apply`). `ended` 의 `head` 는 그 응답의 PR head — 병합을 누가 시켰는지 맞출 때 쓴다(N2).
@@ -2425,13 +2429,76 @@ export class IssueAgentService {
           // CI 가 있는데 체크가 아직 없다 — 10분 기다린다
           return elapsed > NO_RUN_MS ? { kind: 'wait', reason: REASON_NO_RUN, ciState: 'no_run', detail } : { kind: 'stay', ciState: 'pending', detail };
         }
+        if (detail.local !== null) {
+          // 이 head 로 이미 돌렸다(`#baseDetail` 은 같은 head 의 결과만 물려준다) — 다시 돌리지 않는다(실패한 채 칸을 기다리는 세션)
+          return detail.local.ok ? { kind: 'wait', reason: REASON_LOCAL_PASS, ciState: 'local_success', detail } : this.#onFailure(s, detail, 'local_failure');
+        }
         return elapsed < NO_CI_GRACE_MS ? { kind: 'stay', ciState: 'pending', detail } : this.#noChecks(s, detail);
     }
   }
 
-  /** CI 도 다른 CI 설정 파일도 없을 때(2분 유예 뒤). */
-  async #noChecks(_s: IssueSession, detail: CiDetail): Promise<PrOutcome> {
-    return { kind: 'wait', reason: REASON_NO_CHECKS, ciState: 'none', detail };
+  /**
+   * CI 도 다른 CI 설정 파일도 없을 때(2분 유예 뒤, §2-3): 명시한 검사 명령 하나를 PR head 에 기준 브랜치를 합친 임시 작업트리에서 돌린다.
+   * 명령이 없으면 사람에게. 명령은 한 번에 하나(N7) — 줄을 기다리는 동안 이 세션의 확인 표시(`#checking`)는 그대로라 같은 세션의 확인이 겹치지 않는다.
+   */
+  async #noChecks(s: IssueSession, detail: CiDetail): Promise<PrOutcome> {
+    const command = this.#d.verifier.configuredCommand(s.projectPath);
+    if (command === null) {
+      return { kind: 'wait', reason: REASON_NO_CHECKS, ciState: 'none', detail };
+    }
+    return new Promise<PrOutcome>((resolve, reject) => {
+      this.#queue.submitSerial(LOCAL_CHECK_LINE, async () => {
+        try {
+          resolve(await this.#localCheck(s, detail, command));
+        } catch (e) {
+          reject(e);
+        }
+      });
+    });
+  }
+
+  /**
+   * 로컬 검사 한 번: 작업트리 → 기준 브랜치 받기(N6) → 충돌 확인 → 임시 작업트리 → 명령 → 지우기.
+   * 작업트리·임시 작업트리를 만들지 못하면 예외 — `#judgeFailed` 가 한 번 남기고 사람에게 넘긴다(I4). 줄을 기다리거나 명령이 도는 사이
+   * 중단·새 푸시가 들어오면(DB 의 상태·head) 명령을 죽이고 결과 없이 물러난다.
+   */
+  async #localCheck(s: IssueSession, detail: CiDetail, command: string): Promise<PrOutcome> {
+    const { git, verifier, events, sessions } = this.#d;
+    const head = s.headSha;
+    // #abort 는 중단 표시를 일찍 지우므로 표시가 아니라 DB 의 상태를 본다
+    const stale = (): boolean => {
+      const cur = sessions.find(s.id);
+      return cur === null || cur.state !== CI_WAIT || cur.headSha !== head;
+    };
+    if (stale()) {
+      throw new SessionLeftPrStage();
+    }
+    const base = prBaseOf(s);
+    const dir = await this.#prWorktree(s);
+    await this.#fetchBase(dir, base);
+    if ((await git.mergeTreeConflicts(dir, base)) === true) {
+      return { kind: 'wait', reason: REASON_DIRTY, ciState: 'none', detail }; // 명령을 돌리지 않는다. null(옛 git)이면 임시 작업트리로 본다
+    }
+    const tree = await git.checkTree(dir, base);
+    try {
+      if (tree.conflicted) {
+        return { kind: 'wait', reason: REASON_DIRTY, ciState: 'none', detail };
+      }
+      events.emit(s.id, INFO, `CI 없음 — 검사 명령으로 확인합니다: ${command}`);
+      const c = await verifier.runCommand(tree.dir, s.projectPath, stale);
+      if (stale()) {
+        throw new SessionLeftPrStage(); // 죽인 명령의 결과는 남기지 않는다
+      }
+      if (c === null) {
+        return { kind: 'wait', reason: REASON_NO_CHECKS, ciState: 'none', detail };
+      }
+      const local = { command, ok: c.ok && !c.skipped, output: tailLines(c.output, LOG_TAIL_LINES), elapsedMs: c.elapsedMs };
+      const withLocal: CiDetail = { ...detail, local };
+      events.emit(s.id, INFO, `검사 명령 ${local.ok ? '통과' : '실패'} (${Math.round(c.elapsedMs / 1000)}s)`, local.output);
+      return local.ok ? { kind: 'wait', reason: REASON_LOCAL_PASS, ciState: 'local_success', detail: withLocal } : this.#onFailure(s, withLocal, 'local_failure');
+    } finally {
+      await tree.dispose().catch((e: unknown) => log.warn(`임시 검사 작업트리 지우기 실패 ${sessionRef(s)}: ${errorText(e)}`));
+    }
   }
 
   /** CI(또는 로컬 검사) 실패의 행선지: 자동화 꺼짐·상한이면 사람에게, 아니면 수정 차례. */
