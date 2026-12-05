@@ -366,6 +366,28 @@ describe('실제 git 으로', () => {
     expect(existsSync(join(dir, 'c.txt'))).toBe(false);
   }, REAL_GIT_MS);
 
+  test('원격과 맞추기 전 낯선 커밋 확인: 원격 머리가 아는 SHA 가 아니면 작업트리를 건드리지 않는다(N8)', async () => {
+    const bare = origin();
+    const dir = await git.prepare('own/repo', bare, 'main', 12);
+    writeFileSync(join(dir, 'a.txt'), 'v1\n');
+    const mine = await git.commitAndPush(dir, 'fix/12', 'fix: 처음');
+    const other = join(tmp, 'other');
+    sh(tmp, 'git', 'clone', '-q', '-b', 'fix/12', bare, other);
+    writeFileSync(join(other, 'b.txt'), 'b\n');
+    sh(other, 'git', 'add', '-A');
+    sh(other, 'git', '-c', 'user.name=o', '-c', 'user.email=o@x', 'commit', '-q', '-m', 'other');
+    sh(other, 'git', 'push', '-q', 'origin', 'fix/12');
+    const remoteHead = sh(other, 'git', 'rev-parse', 'HEAD').trim();
+
+    writeFileSync(join(dir, 'a.txt'), 'local only\n');
+    expect(await git.syncToRemote(dir, 'fix/12', true, [mine])).toEqual({ result: 'foreign', local: ['a.txt'], remote: remoteHead });
+    expect(await git.headSha(dir)).toBe(mine);
+    expect(await git.hasChanges(dir)).toBe(true); // 안 올린 변경을 버리지 않았다
+    // 아는 SHA 면 평소대로 맞춘다
+    expect(await git.syncToRemote(dir, 'fix/12', true, [mine, remoteHead])).toEqual({ result: 'reset', local: ['a.txt'] });
+    expect(await git.headSha(dir)).toBe(remoteHead);
+  }, REAL_GIT_MS);
+
   test('PR 브랜치에서 작업트리 다시 만들기 · 범위 diff · 바뀐 파일', async () => {
     const bare = origin();
     let dir = await git.prepare('own/repo', bare, 'main', 12);

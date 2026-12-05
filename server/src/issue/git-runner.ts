@@ -74,11 +74,13 @@ export interface GitCommand {
   readonly env: Record<string, string>;
 }
 
-/** 원격 PR 브랜치와 맞춘 결과(§1-3 의 2). `local` 은 안 올린 변경(작업트리의 파일, 안 올린 커밋이 있으면 `(올리지 않은 커밋)`). */
-export interface SyncResult {
-  readonly result: 'ff' | 'reset' | 'failed';
-  readonly local: readonly string[];
-}
+/**
+ * 원격 PR 브랜치와 맞춘 결과(§1-3 의 2). `local` 은 안 올린 변경(작업트리의 파일, 안 올린 커밋이 있으면 `(올리지 않은 커밋)`).
+ * `foreign`: 받은 원격 머리(`remote`)가 아는 SHA 가 아니라 작업트리를 건드리지 않았다(N8).
+ */
+export type SyncResult =
+  | { readonly result: 'ff' | 'reset' | 'failed'; readonly local: readonly string[] }
+  | { readonly result: 'foreign'; readonly local: readonly string[]; readonly remote: string };
 
 /** 로컬 검사용 임시 작업트리(§2-3): PR head 에 기준 브랜치를 커밋 없이 합쳐 둔 곳. `dispose` 가 지운다. */
 export interface CheckTree {
@@ -389,14 +391,22 @@ export class GitRunner {
    * 원격 PR 브랜치와 맞춘다(§1-3 의 2): fetch → 안 올린 변경이 없으면 `merge --ff-only`.
    * 안 올린 변경(작업트리 변경·안 올린 커밋)이 있거나 갈라졌으면(누가 강제 푸시) `hard` 일 때만 `reset --hard` + `clean`, 아니면 failed.
    * `local` 은 버린(또는 버려야 할) 것의 목록이다.
+   * `known`(사람이 본 head·봇이 올린 SHA)을 주면 받은 원격 머리가 그 안에 있을 때만 맞춘다 — 아니면 아무것도 건드리지 않고
+   * `foreign`(N8: 사람의 피드백을 받은 뒤 들어온 낯선 커밋 위에 고치지 않는다). 받기와 확인이 같은 차례 안이라 그 사이에 머리가 바뀌지 않는다.
    */
-  syncToRemote(dir: string, branch: string, hard: boolean): Promise<SyncResult> {
+  syncToRemote(dir: string, branch: string, hard: boolean, known: readonly string[] | null = null): Promise<SyncResult> {
     return this.#serial(queueKey(dir), async () => {
       this.verifyWorktree(dir);
       await this.#runRemote(dir, 'fetch', '--quiet', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`);
       const dirty = await this.#changed(dir);
       const ahead = (await this.#run(dir, 'rev-list', '--count', `origin/${branch}..HEAD`)).trim() !== '0';
       const local = ahead ? [...dirty, '(올리지 않은 커밋)'] : dirty;
+      if (known !== null) {
+        const remote = (await this.#run(dir, 'rev-parse', `refs/remotes/origin/${branch}`)).trim();
+        if (!known.includes(remote)) {
+          return { result: 'foreign', local, remote };
+        }
+      }
       if (local.length === 0) {
         try {
           await this.#run(dir, 'merge', '--ff-only', '--quiet', `origin/${branch}`);
