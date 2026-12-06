@@ -80,32 +80,37 @@ export const MAX_FAILURE_LOGS = 3;
 /** 이 파일이 있으면 「CI 있음」(§2-1 의 3). */
 export const OTHER_CI_FILES: readonly string[] = ['Jenkinsfile', '.circleci/config.yml', '.travis.yml', 'azure-pipelines.yml'];
 
+/** `checksError` 에 싣는 GraphQL 오류 글의 길이 상한. */
+const MAX_ERROR_CHARS = 200;
 const PASS_CONCLUSIONS = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
 const PENDING_CONTEXT = new Set(['PENDING', 'EXPECTED']);
 /** `types` 를 적은 pull_request 워크플로가 이 PR 의 푸시로 도는 종류. */
 const RUN_TYPES = new Set(['opened', 'synchronize', 'reopened']);
 
 /**
- * GraphQL 응답 한 쪽을 읽는다. HTTP 200 이어도 `errors` 가 있거나 모양이 틀리면 던진다.
+ * GraphQL 응답 한 쪽을 읽는다. HTTP 200 이어도 PR 자체(`state`·`headRefOid`)를 읽지 못하면 던진다 — `errors` 가 있으면 그 글로.
+ * PR 은 읽혔는데 `errors` 가 섞여 있으면(GraphQL 부분 오류 — 한 필드만 권한이 없어도 `data` 와 `errors` 가 함께 온다) 던지지 않고
+ * 읽힌 것과 `checksError`(첫 오류 글)를 돌려준다: 병합·닫힘·head 변화는 그대로 보고, 체크 판정만 믿지 않게.
  * 마지막 커밋이 PR head 가 아니면(옛 커밋의 결과) 체크를 버린다(§2-2).
  */
 export function parsePullStatusPage(body: unknown): PullStatusPage {
   if (!isRecord(body)) {
     throw new Error('GraphQL 응답 모양이 다릅니다');
   }
+  let checksError: string | null = null;
   if (Array.isArray(body.errors) && body.errors.length > 0) {
     const first: unknown = body.errors[0];
-    const message = isRecord(first) && typeof first.message === 'string' ? first.message : '알 수 없는 오류';
-    throw new Error(`GraphQL 오류: ${message.slice(0, 200)}`);
+    const message = isRecord(first) && typeof first.message === 'string' ? first.message.trim() : '';
+    checksError = (message === '' ? '알 수 없는 오류' : message).slice(0, MAX_ERROR_CHARS);
   }
   const data = isRecord(body.data) ? body.data : null;
   const repo = data !== null && isRecord(data.repository) ? data.repository : null;
   const pr = repo !== null && isRecord(repo.pullRequest) ? repo.pullRequest : null;
-  if (pr === null) {
-    throw new Error('PR 을 찾지 못했습니다');
-  }
-  if (typeof pr.headRefOid !== 'string' || typeof pr.state !== 'string') {
-    throw new Error('GraphQL 응답 모양이 다릅니다');
+  if (pr === null || typeof pr.headRefOid !== 'string' || typeof pr.state !== 'string') {
+    if (checksError !== null) {
+      throw new Error(`GraphQL 오류: ${checksError}`);
+    }
+    throw new Error(pr === null ? 'PR 을 찾지 못했습니다' : 'GraphQL 응답 모양이 다릅니다');
   }
   const headRefOid = pr.headRefOid;
   const mergeCommit = isRecord(pr.mergeCommit) && typeof pr.mergeCommit.oid === 'string' ? pr.mergeCommit.oid : null;
@@ -131,6 +136,7 @@ export function parsePullStatusPage(body: unknown): PullStatusPage {
       mergeCommitSha: mergeCommit,
       checks,
       truncated: false,
+      checksError,
     },
     next,
   };
@@ -187,9 +193,10 @@ export function cancelledOnly(failed: readonly RollupCheck[]): boolean {
   return failed.length > 0 && failed.every((c) => c.kind === 'run' && (c.conclusion === 'CANCELLED' || c.conclusion === 'STALE'));
 }
 
-/** 쪽을 합친다: 첫 쪽의 PR 상태에 뒤 쪽의 체크를 잇는다. */
+/** 쪽을 합친다: 첫 쪽의 PR 상태에 뒤 쪽의 체크를 잇는다. 어느 쪽에든 체크 오류가 있으면 남긴다(앞쪽 것 먼저). */
 export function mergePages(first: PullStatus, more: readonly PullStatus[], truncated: boolean): PullStatus {
-  return { ...first, checks: [...first.checks, ...more.flatMap((m) => m.checks)], truncated };
+  const checksError = [first, ...more].map((p) => p.checksError ?? null).find((e) => e !== null) ?? null;
+  return { ...first, checks: [...first.checks, ...more.flatMap((m) => m.checks)], truncated, checksError };
 }
 
 /** 체크 하나의 결과: 통과 · 진행 중 · 실패. */

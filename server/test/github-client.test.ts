@@ -427,6 +427,24 @@ describe('PR 뒤 자동화 호출', () => {
     expect(e.message).toContain('GraphQL 오류: Something went wrong');
   });
 
+  test('PR 상태: PR 은 읽혔는데 errors 가 섞였으면(부분 오류) 실패가 아니라 체크 오류로 돌려준다 — 글에 토큰이 없다', async () => {
+    const partial = (errors: string, next: string | null) => {
+      const body = JSON.parse(gql([node('a', 'SUCCESS')], next).body) as Record<string, unknown>;
+      return json(200, JSON.stringify({ ...body, errors: JSON.parse(errors) }));
+    };
+    server.on('POST /graphql', partial(`[{"type":"FORBIDDEN","path":["repository","pullRequest","commits"],"message":"Resource not accessible\\n by ${TOKEN}"}]`, null));
+    const st = await client().pullStatus('own/repo', 8);
+    expect(st).toMatchObject({ state: 'OPEN', headRefOid: HEAD, mergeStateStatus: 'BLOCKED', truncated: false });
+    expect(st.checks.map((c) => c.name)).toEqual(['a']);
+    expect(st.checksError).toBe('Resource not accessible by ***');
+    // 뒤 쪽에서 난 오류도 남는다
+    server.queue('POST /graphql', gql([node('a', 'SUCCESS')], 'C1'), partial('[{"message":"둘째 쪽을 읽지 못함"}]', null));
+    expect((await client().pullStatus('own/repo', 8)).checksError).toBe('둘째 쪽을 읽지 못함');
+    // 오류가 없으면 null
+    server.queue('POST /graphql', gql([node('a', 'SUCCESS')], null));
+    expect((await client().pullStatus('own/repo', 8)).checksError).toBeNull();
+  });
+
   test('PR 상태: 2xx 가 아니면 실패, 오류 글에 토큰이 없다', async () => {
     server.on('POST /graphql', json(502, `{"message":"bad gateway ${TOKEN}"}`));
     const e = await failure(() => client().pullStatus('own/repo', 8));

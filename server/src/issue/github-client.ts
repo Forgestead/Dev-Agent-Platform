@@ -660,10 +660,15 @@ export class GitHubClient {
     return raw.body;
   }
 
-  /** GraphQL 상태 한 쪽을 읽는다. 읽기 실패(200 의 `errors`·모양 틀림)는 `GitHubError`(OTHER, 200)로 — 글에 토큰이 섞이지 않게. */
+  /**
+   * GraphQL 상태 한 쪽을 읽는다. 읽기 실패(PR 을 못 읽은 `errors`·모양 틀림)는 `GitHubError`(OTHER, 200)로 — 글에 토큰이 섞이지 않게.
+   * PR 은 읽힌 부분 오류의 글(`checksError`)도 같은 가리기를 거친다.
+   */
   #readStatusPage(body: unknown): ReturnType<typeof parsePullStatusPage> {
     try {
-      return parsePullStatusPage(body);
+      const page = parsePullStatusPage(body);
+      const error = page.status.checksError ?? null;
+      return error === null ? page : { ...page, status: { ...page.status, checksError: this.#sanitize(error) } };
     } catch (e) {
       throw new GitHubError('OTHER', 200, this.#sanitize(e instanceof Error ? e.message : 'GraphQL 응답을 읽지 못했습니다'));
     }

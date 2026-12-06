@@ -71,6 +71,33 @@ describe('GraphQL 상태 읽기', () => {
     expect(() => parsePullStatusPage('x')).toThrow();
   });
 
+  test('PR 은 읽혔는데 errors 가 섞인 응답(부분 오류)은 던지지 않고 체크 오류로 싣는다', () => {
+    const checkRun = { __typename: 'CheckRun', name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS', isRequired: false, detailsUrl: null, databaseId: 1 };
+    const forbidden = { type: 'FORBIDDEN', path: ['repository', 'pullRequest', 'commits', 'nodes', 0, 'commit', 'statusCheckRollup'], message: '  Resource not accessible by personal access token ' };
+    // 체크를 통째로 못 읽음: PR 상태(병합됨)는 그대로 읽힌다
+    const merged = parsePullStatusPage({ ...page([], { rollup: 'null', merged: true }), errors: [forbidden, { message: '둘째' }] });
+    expect(merged.status).toMatchObject({ state: 'MERGED', merged: true, headRefOid: HEAD, mergeCommitSha: 'm'.repeat(40), checks: [], checksError: 'Resource not accessible by personal access token' });
+    expect(merged.next).toBeNull();
+    // 읽힌 체크는 남긴다(한 필드만 못 읽은 경우), 오류 글은 200자까지
+    const partial = parsePullStatusPage({ ...page([checkRun], { next: 'C' }), errors: [{ message: 'x'.repeat(300) }] });
+    expect(partial.status.checks.map((c) => c.name)).toEqual(['build']);
+    expect(partial.status.checksError).toBe('x'.repeat(200));
+    expect(partial.next).toBe('C');
+    // 글이 없는 오류 항목
+    expect(parsePullStatusPage({ ...page([]), errors: [{}] }).status.checksError).toBe('알 수 없는 오류');
+    // 오류가 없으면 null
+    expect(parsePullStatusPage(page([checkRun])).status.checksError).toBeNull();
+  });
+
+  test('errors 가 있어도 PR 자체를 못 읽었으면 던진다', () => {
+    const errors = [{ type: 'NOT_FOUND', message: 'Could not resolve to a PullRequest with the number of 8.' }];
+    expect(() => parsePullStatusPage({ data: { repository: { pullRequest: null } }, errors })).toThrow('GraphQL 오류: Could not resolve to a PullRequest');
+    expect(() => parsePullStatusPage({ data: null, errors })).toThrow('GraphQL 오류: Could not resolve');
+    // 핵심 값(state·headRefOid)이 빠졌다
+    expect(() => parsePullStatusPage({ data: { repository: { pullRequest: { state: 'OPEN', headRefOid: null } } }, errors: [{ message: 'head 를 읽지 못함' }] })).toThrow('GraphQL 오류: head 를 읽지 못함');
+    expect(() => parsePullStatusPage({ data: { repository: { pullRequest: { state: 'OPEN' } } } })).toThrow('GraphQL 응답 모양이 다릅니다');
+  });
+
   test('작업 id 는 체크 주소에서 먼저 읽고 databaseId 는 그다음이다(32비트를 넘는 id)', () => {
     const node = (detailsUrl: string | null, databaseId: unknown) => ({ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', isRequired: false, detailsUrl, databaseId });
     const runIdOf = (detailsUrl: string | null, databaseId: unknown) => parsePullStatusPage(page([node(detailsUrl, databaseId)])).status.checks[0]!.runId;
@@ -102,6 +129,17 @@ describe('GraphQL 상태 읽기', () => {
     // suite 를 주지 않는 응답(가짜 GitHub·옛 GHES)
     expect(running(undefined)).toBe(false);
     expect(running(null)).toBe(false);
+  });
+
+  test('쪽 합치기: 어느 쪽의 체크 오류든 남긴다', () => {
+    const a = parsePullStatusPage(page([], { next: 'C' })).status;
+    const b = parsePullStatusPage({ ...page([]), errors: [{ message: '둘째 쪽 오류' }] }).status;
+    expect(mergePages(a, [b], false).checksError).toBe('둘째 쪽 오류');
+    expect(mergePages(b, [a], false).checksError).toBe('둘째 쪽 오류');
+    expect(mergePages(a, [a], false).checksError).toBeNull();
+    // checksError 가 없는 값(가짜가 만든 것)도 null 로
+    const { checksError: _dropped, ...bare } = a;
+    expect(mergePages(bare, [], false).checksError).toBeNull();
   });
 
   test('쪽 합치기: 체크를 잇고 다 읽지 못했는지 단다', () => {
