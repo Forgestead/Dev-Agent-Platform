@@ -421,6 +421,14 @@ describe('PR 뒤 자동화 호출', () => {
     expect(st.truncated).toBe(true);
   });
 
+  test('PR 상태: 쪽을 넘기는 사이 head 가 바뀌면 두 커밋의 체크를 섞지 않고 실패한다', async () => {
+    const pushed = gql([node('b', 'SUCCESS')], null);
+    server.queue('POST /graphql', gql([node('a', 'FAILURE')], 'C1'), { ...pushed, body: pushed.body.replaceAll(HEAD, 'b'.repeat(40)) });
+    const e = await failure(() => client().pullStatus('own/repo', 8));
+    expect(e.message).toContain('PR head 가 바뀌었습니다');
+    expect(server.requests).toHaveLength(2);
+  });
+
   test('PR 상태: 200 에 errors 가 있으면 실패', async () => {
     server.on('POST /graphql', json(200, '{"errors":[{"message":"Something went wrong"}]}'));
     const e = await failure(() => client().pullStatus('own/repo', 8));

@@ -418,7 +418,10 @@ export class GitHubClient {
     return { url, number };
   }
 
-  /** PR 상태·마지막 커밋의 체크(GraphQL — §2-2). contexts 는 100개씩 `MAX_CONTEXT_PAGES` 쪽까지(넘으면 `truncated`). */
+  /**
+   * PR 상태·마지막 커밋의 체크(GraphQL — §2-2). contexts 는 100개씩 `MAX_CONTEXT_PAGES` 쪽까지(넘으면 `truncated`).
+   * 뒤 쪽의 head 가 첫 쪽과 다르면(읽는 사이 푸시) 예외. PR 은 읽혔는데 응답에 오류가 섞였으면 예외 없이 `checksError` 에 싣는다.
+   */
   async pullStatus(repo: string, number: number): Promise<PullStatus> {
     const [owner, name] = ownerRepo(repo);
     issueNumber(number);
@@ -429,6 +432,9 @@ export class GitHubClient {
       const page = this.#readStatusPage(await this.#graphql(PULL_STATUS_QUERY, { owner, name, number, cursor }));
       if (first === null) {
         first = page.status;
+      } else if (page.status.headRefOid !== first.headRefOid) {
+        // 쪽을 넘기는 사이 푸시가 왔다 — 두 커밋의 체크를 섞어 판정하지 않는다(부르는 쪽이 다음 주기에 다시 읽는다)
+        throw new GitHubError('OTHER', 200, 'PR 상태를 읽는 사이 PR head 가 바뀌었습니다');
       } else {
         more.push(page.status);
       }
