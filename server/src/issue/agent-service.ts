@@ -110,6 +110,7 @@ import {
   reasonFixMax,
   reasonForeign,
   reasonHeadBehind,
+  reasonLocalNotRun,
   reasonMergeError,
   reasonMergeFailed,
   reasonPushFailed,
@@ -2813,7 +2814,12 @@ export class IssueAgentService {
       if (c === null) {
         return { kind: 'wait', reason: REASON_NO_CHECKS, ciState: 'none', detail };
       }
-      const local = { command, ok: c.ok && !c.skipped, output: tailLines(c.output, LOG_TAIL_LINES), elapsedMs: c.elapsedMs };
+      if (c.skipped) {
+        // 셸을 띄우지 못해 명령이 시작조차 못 했다 — 실패로 읽으면 돌지도 않은 명령을 고치라며 수정 회차를 쓴다
+        events.emit(s.id, ERROR, `검사 명령을 실행하지 못함 — 병합 대기로: ${abbreviate(c.output, 200)}`, c.output);
+        return { kind: 'wait', reason: reasonLocalNotRun(c.output), ciState: 'none', detail };
+      }
+      const local = { command, ok: c.ok, output: tailLines(c.output, LOG_TAIL_LINES), elapsedMs: c.elapsedMs };
       const withLocal: CiDetail = { ...detail, local };
       events.emit(s.id, INFO, `검사 명령 ${local.ok ? '통과' : '실패'} (${Math.round(c.elapsedMs / 1000)}s)`, local.output);
       return local.ok ? { kind: 'wait', reason: REASON_LOCAL_PASS, ciState: 'local_success', detail: withLocal } : this.#onFailure(s, withLocal, 'local_failure');

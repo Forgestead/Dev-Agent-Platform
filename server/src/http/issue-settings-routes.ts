@@ -21,7 +21,8 @@ const REVIEW_ON = '리뷰 확인 자동 켬 — 봇 검사 통과 + 리뷰어 PA
 const REVIEW_OFF = '리뷰 확인 자동 끔 — 검증이 끝나면 리뷰 확인을 기다립니다';
 const PR_ON = 'PR 뒤 자동화 켬 — 다음에 PR 을 올리는 세션부터 일반 PR 로 올리고 CI 를 지켜봅니다(병합은 사람이 합니다)';
 const PR_ON_NO_PR = 'PR 뒤 자동화 켬 — 단, ISSUE_CREATE_PR=false 라 PR 을 만들지 않아 적용되지 않습니다';
-const PR_OFF = 'PR 뒤 자동화 끔 — 다음에 PR 을 올리는 세션부터 Draft PR 을 올리고 끝냅니다(이미 CI 를 보고 있는 세션은 끝까지 갑니다)';
+const PR_OFF =
+  'PR 뒤 자동화 끔 — 다음에 PR 을 올리는 세션부터 Draft PR 을 올리고 끝냅니다(이미 PR 을 올린 세션은 CI 결과가 나오면 고치지 않고 사람에게 넘깁니다)';
 const DELETE_ON = '병합 뒤 브랜치 지우기 켬';
 const DELETE_OFF = '병합 뒤 브랜치 지우기 끔 — 병합한 브랜치를 남깁니다';
 
