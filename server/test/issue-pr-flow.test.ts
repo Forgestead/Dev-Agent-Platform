@@ -1007,7 +1007,7 @@ describe('CI 가 없을 때 로컬 검사(S10)', () => {
     const runsBefore = h.agent.requests.length;
     await noCiCheck(h);
     const s = h.session(1);
-    expect(s).toMatchObject({ state: 'MERGE_WAIT', ciState: 'none', ciFixRounds: 0, waitReason: '검사 명령을 실행하지 못함 — 실행 불가(spawn sh ENOENT) — 건너뜀' });
+    expect(s).toMatchObject({ state: 'MERGE_WAIT', ciState: 'none', ciFixRounds: 0, waitReason: '검사 명령을 실행하지 못함 — 실행 불가(spawn sh ENOENT)' });
     expect(h.agent.requests).toHaveLength(runsBefore); // 돌지도 않은 명령을 고치라고 하지 않는다
     expect(h.verifier.commandRuns).toHaveLength(1);
   });
