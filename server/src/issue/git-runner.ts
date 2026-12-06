@@ -90,8 +90,8 @@ export interface CheckTree {
   dispose(): Promise<void>;
 }
 
-/** `filesAt` 이 읽는 파일 수·크기 상한(워크플로 YAML). */
-const MAX_REF_FILES = 20;
+/** `filesAt` 이 읽는 파일 수·크기 상한(워크플로 YAML). 파일 수가 넘으면 일부만 읽지 않고 실패한다. */
+export const MAX_REF_FILES = 100;
 const MAX_REF_FILE_BYTES = 200 * 1024;
 
 export interface GitRunnerOptions {
@@ -475,15 +475,16 @@ export class GitRunner {
   }
 
   /**
-   * ref 의 폴더에 든 YAML(`.yml`·`.yaml`, 바로 아래만) — 워크플로 판정용. 앞 20개, 200KB 넘는 파일은 건너뛴다.
-   * ref 나 폴더가 없으면 빈 목록. 그 밖의 실패는 예외(「CI 가 있는지」 판정이 「있음」으로 본다 — 정한 것 (al)).
+   * ref 의 폴더에 든 YAML(`.yml`·`.yaml`, 바로 아래만) — 워크플로 판정용. 200KB 넘는 파일은 건너뛴다.
+   * ref 나 폴더가 없으면 빈 목록. YAML 이 100개(`MAX_REF_FILES`)를 넘거나 그 밖의 실패는 예외(「CI 가 있는지」 판정이 「있음」으로
+   * 본다 — 정한 것 (al)): 일부만 돌려주면 읽지 않은 워크플로가 판정에서 빠져 CI 가 있는 PR 을 「CI 없음」으로 읽을 수 있다.
    */
   async filesAt(dir: string, ref: string, folder: string): Promise<{ path: string; text: string }[]> {
     this.verifyWorktree(dir);
     if ((await this.#execCode(dir, ['rev-parse', '--verify', '--quiet', `${ref}^{tree}`])).code !== 0) {
       return []; // ref 가 없다(기준 브랜치를 아직 받지 않았다 등)
     }
-    const out: { path: string; text: string }[] = [];
+    const found: { path: string; oid: string; size: number }[] = [];
     // `-l`: 크기를 함께 받아 큰 파일은 읽기 전에 거른다. 항목 = `<mode> <type> <oid> <size>\t<path>`
     for (const entry of (await this.#run(dir, 'ls-tree', '-z', '-l', ref, '--', `${folder.replace(/\/+$/, '')}/`)).split('\0')) {
       const tab = entry.indexOf('\t');
@@ -492,17 +493,21 @@ export class GitRunner {
       }
       const [, type, oid, size] = entry.slice(0, tab).split(/\s+/);
       const path = entry.slice(tab + 1);
-      if (type !== 'blob' || oid === undefined || !/\.ya?ml$/i.test(path)) {
-        continue;
+      if (type === 'blob' && oid !== undefined && /\.ya?ml$/i.test(path)) {
+        found.push({ path, oid, size: Number(size) });
       }
-      if (out.length >= MAX_REF_FILES) {
-        break;
-      }
-      if (Number(size) > MAX_REF_FILE_BYTES) {
+    }
+    if (found.length > MAX_REF_FILES) {
+      // 앞의 것만 읽고 「전부」인 것처럼 돌려주지 않는다 — 읽지 않은 워크플로가 이 PR 에서 도는 것일 수 있다
+      throw new Error(`${folder} 의 YAML 이 ${found.length}개라 다 읽지 않습니다(상한 ${MAX_REF_FILES}개)`);
+    }
+    const out: { path: string; text: string }[] = [];
+    for (const f of found) {
+      if (f.size > MAX_REF_FILE_BYTES) {
         continue;
       }
       // cat-file 은 textconv·필터를 돌리지 않는다(저장소 설정이 정한 외부 프로그램이 실행되지 않게)
-      out.push({ path, text: await this.#run(dir, 'cat-file', 'blob', oid) });
+      out.push({ path: f.path, text: await this.#run(dir, 'cat-file', 'blob', f.oid) });
     }
     return out;
   }

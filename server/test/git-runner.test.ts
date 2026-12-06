@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { githubConfig } from '../src/config/github.ts';
-import { DIFF_SAFE, GitRunner, authEnv } from '../src/issue/git-runner.ts';
+import { DIFF_SAFE, GitRunner, MAX_REF_FILES, authEnv } from '../src/issue/git-runner.ts';
 import { cleanEnv } from '../src/platform/child-env.ts';
 
 /**
@@ -449,6 +449,30 @@ describe('실제 git 으로', () => {
     expect(await git.pathsAt(dir, 'HEAD', ['Jenkinsfile', '.travis.yml', '.github'])).toEqual(['Jenkinsfile', '.github']);
     expect(await git.pathsAt(dir, 'origin/main', ['Jenkinsfile'])).toEqual([]);
     expect(await git.pathsAt(dir, 'HEAD', [])).toEqual([]);
+  }, REAL_GIT_MS);
+
+  test('파일 읽기: YAML 이 많아도 상한까지는 전부 읽고, 넘으면 앞의 것만 주지 않고 실패한다', async () => {
+    const bare = origin();
+    const dir = await git.prepare('own/repo', bare, 'main', 12);
+    const folder = join(dir, '.github', 'workflows');
+    mkdirSync(folder, { recursive: true });
+    const name = (i: number) => `w${String(i).padStart(3, '0')}.yml`;
+    // 이름순 맨 뒤의 것만 PR 에서 돈다 — 앞 20개만 읽던 때에는 빠졌다
+    for (let i = 0; i < 25; i++) {
+      writeFileSync(join(folder, name(i)), i === 24 ? 'on: pull_request\n' : 'on: workflow_dispatch\n');
+    }
+    await git.commitAndPush(dir, 'fix/12', 'ci: 워크플로 25개');
+    const files = await git.filesAt(dir, 'HEAD', '.github/workflows');
+    expect(files).toHaveLength(25);
+    expect(files[24]).toEqual({ path: `.github/workflows/${name(24)}`, text: 'on: pull_request\n' });
+
+    // 상한을 넘으면 읽지 않고 실패한다(부르는 쪽이 「CI 있음」으로 본다). YAML 이 아닌 것은 세지 않는다
+    for (let i = 25; i <= MAX_REF_FILES; i++) {
+      writeFileSync(join(folder, name(i)), 'on: workflow_dispatch\n');
+    }
+    writeFileSync(join(folder, 'README.md'), 'x\n');
+    await git.commitAndPushFollowUp(dir, 'fix/12', 'ci: 더 많이');
+    await expect(git.filesAt(dir, 'HEAD', '.github/workflows')).rejects.toThrow(`YAML 이 ${MAX_REF_FILES + 1}개라 다 읽지 않습니다`);
   }, REAL_GIT_MS);
 
   test('임시 검사 작업트리: PR head 에 기준 브랜치를 합쳐 두고, 충돌을 알리고, 지운다', async () => {
