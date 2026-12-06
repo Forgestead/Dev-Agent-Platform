@@ -282,6 +282,10 @@ const MERGE_DIGEST_MS = 24 * 3_600_000;
 /** 묶음 재촉에 넣는 병합 대기: 이보다 오래 기다린 것만(들어간 시각 `merge_wait_since` 기준 — N9). */
 const MERGE_DIGEST_MIN_WAIT_MS = 6 * 3_600_000;
 
+/** 병합을 누가 했나(`issue_session.merge_kind`). */
+const MERGE_KINDS = ['human_button', 'human_github', 'unexpected'] as const;
+type MergeKind = (typeof MERGE_KINDS)[number];
+
 /**
  * 한 번의 PR 확인 결과(`#evaluate` → `#apply`). `ended` 의 `head` 는 그 응답의 PR head — 병합을 누가 시켰는지 맞출 때 쓴다(N2).
  * `wait`·`stay` 의 `detail` 이 null 이면 CI 기록을 건드리지 않는다(I1 — 다른 head 의 체크를 쓰지 않을 때).
@@ -2866,7 +2870,7 @@ export class IssueAgentService {
       });
       return;
     }
-    const kind = this.#mergeKindOf(s, from, o);
+    const kind = this.#mergeKindOf(s, from, o.head);
     events.emit(id, REMOTE, `GitHub 에서 병합됨${kind === 'unexpected' ? ' — 봇이 부르지 않은 병합' : ''} (${shortSha(o.mergeSha)})`);
     this.#transition(s, MERGING);
     settle(() => this.#afterMerge(id, o.mergeSha, kind, from));
@@ -2875,31 +2879,44 @@ export class IssueAgentService {
   /**
    * GitHub 에서 병합된 PR 을 누가 병합했나: 사람의 병합 버튼이 그 head 로 병합을 시도했으면(응답을 못 받았거나 재시작 — N2) 그 버튼,
    * 아니면 병합 대기 중이면 사람이 GitHub 에서, 그 밖(CI_WAIT·PR_FIXING)이면 봇이 부르지 않은 병합.
+   * 이미 적어 둔 판정이 있으면(끝맺다가 재기동으로 끊겼다) 그것을 쓴다 — 되돌아온 병합 대기에서 다시 정하면 `unexpected` 가 `human_github` 로 덮인다.
    */
-  #mergeKindOf(s: IssueSession, from: string, o: Extract<PrOutcome, { kind: 'ended' }>): 'human_button' | 'human_github' | 'unexpected' {
-    if (s.mergeAttemptSha !== null && o.head === s.mergeAttemptSha) {
+  #mergeKindOf(s: IssueSession, from: string, head: string | null): MergeKind {
+    const written = MERGE_KINDS.find((k) => k === s.mergeKind);
+    if (written !== undefined) {
+      return written;
+    }
+    if (s.mergeAttemptSha !== null && head === s.mergeAttemptSha) {
       return 'human_button';
     }
     return from === MERGE_WAIT ? 'human_github' : 'unexpected';
   }
 
   /** 병합 뒤: 이슈 코멘트·닫기 → 브랜치 지우기 → 작업트리 → DONE → 알림. 바깥 호출이 실패해도 DONE 으로 간다. 사람 병합(S12)도 이것을 부른다. */
-  async #afterMerge(id: number, mergeSha: string | null, kind: 'human_button' | 'human_github' | 'unexpected', from: string): Promise<void> {
+  async #afterMerge(id: number, mergeSha: string | null, kind: MergeKind, from: string): Promise<void> {
     const { sessions, events, github, notifier, projects } = this.#d;
     const s = sessions.find(id);
     if (s === null || s.state !== MERGING) {
       return;
     }
     const base = prBaseOf(s) || '?';
-    s.mergedAt = new Date(this.#now());
-    s.mergeSha = mergeSha;
-    s.mergeKind = kind;
-    sessions.update(s);
-    try {
-      // 이슈는 PR 이 세션의 기준 브랜치에 병합되면 닫는다 — 닫는 낱말은 기본 브랜치 병합에서만 먹으므로 봇이 닫는다
-      await github.comment(s.projectPath, s.issueNumber, `:robot: \`${base}\` 에 병합됨 (#${s.prNumber}, ${shortSha(mergeSha)})\n\n_${this.#agentName()} 이슈 에이전트_`);
-    } catch (e) {
-      events.emit(id, ERROR, `이슈 코멘트 실패: ${abbreviate(messageOf(e), 200)}`);
+    // 끝맺다가 끊긴 세션(재기동 → 병합 대기 → 다음 확인이 다시 여기로): 적어 둔 판정·시각을 두고, 코멘트를 한 번 더 달지 않는다.
+    // 닫기·브랜치·작업트리 정리는 다시 해도 같다
+    const resumed = MERGE_KINDS.find((k) => k === s.mergeKind);
+    if (resumed !== undefined) {
+      kind = resumed;
+      events.emit(id, INFO, '병합 뒤 정리를 이어 갑니다(앞에서 끊김) — 이슈 코멘트는 다시 달지 않습니다');
+    } else {
+      s.mergedAt = new Date(this.#now());
+      s.mergeSha = mergeSha;
+      s.mergeKind = kind;
+      sessions.update(s);
+      try {
+        // 이슈는 PR 이 세션의 기준 브랜치에 병합되면 닫는다 — 닫는 낱말은 기본 브랜치 병합에서만 먹으므로 봇이 닫는다
+        await github.comment(s.projectPath, s.issueNumber, `:robot: \`${base}\` 에 병합됨 (#${s.prNumber}, ${shortSha(mergeSha)})\n\n_${this.#agentName()} 이슈 에이전트_`);
+      } catch (e) {
+        events.emit(id, ERROR, `이슈 코멘트 실패: ${abbreviate(messageOf(e), 200)}`);
+      }
     }
     try {
       await github.closeIssue(s.projectPath, s.issueNumber);
@@ -2938,7 +2955,7 @@ export class IssueAgentService {
     }
     notifier.sendSelf(
       kind === 'unexpected'
-        ? `${PFX}예상하지 못한 병합 ${sessionRef(s)} — 봇이 부르지 않은 병합(${from} 중). 이슈·브랜치·작업트리를 정리했습니다. PR: ${s.prUrl ?? ''}`
+        ? `${PFX}예상하지 못한 병합 ${sessionRef(s)} — 봇이 부르지 않은 병합(${resumed !== undefined ? '재기동 전에 확인' : `${from} 중`}). 이슈·브랜치·작업트리를 정리했습니다. PR: ${s.prUrl ?? ''}`
         : `${PFX}완료 ${sessionRef(s)} 병합 → ${base} (${shortSha(mergeSha)}) — ${s.issueTitle}\nPR: ${s.prUrl ?? ''}${note}`,
     );
     this.#startNextIfIdle();
@@ -3013,7 +3030,7 @@ export class IssueAgentService {
 
   /**
    * 사람의 병합(§5 「병합」): 확인한 head 가 지금 head 일 때만, 그 SHA 로 병합 API 를 부른다 — 그 사이 들어온 커밋이 있으면 GitHub 이 409 로 거부한다.
-   * 결과: 병합됨 → 끝맺음(human_button) / 실패인데 다시 읽으니 병합돼 있음 → 같음 / 409 → CI 를 다시 본다 / 응답 모름 → CI 를 다시 보고
+   * 결과: 병합됨 → 끝맺음(human_button) / 실패인데 다시 읽으니 병합돼 있음 → 병합된 head 가 시도한 SHA 면 같음, 아니면 GitHub 에서의 병합 / 409 → CI 를 다시 본다 / 응답 모름 → CI 를 다시 보고
    * 시도 기록을 둔다(N2 — 다음 확인이 그 head 로 병합된 것을 보면 human_button) / 405·422·403·그 밖 → 까닭과 함께 병합 대기(N3).
    * Claude 를 쓰지 않으므로 사용량 한도와 상관없이 돈다(정한 것 (u)).
    */
@@ -3057,17 +3074,19 @@ export class IssueAgentService {
     // 응답을 못 받았거나 그 사이 GitHub 에서 병합됐을 수 있다 — 정말 병합되지 않았는지 다시 읽는다
     const st = await github.pullStatus(cur.projectPath, number).catch(() => null);
     if (st?.merged === true) {
-      await this.#afterMerge(id, st.mergeCommitSha, 'human_button', MERGE_WAIT);
+      // 병합된 head 가 시도한 SHA 일 때만 이 버튼의 병합이다 — 그 사이 들어온 커밋째 GitHub 에서 병합됐으면(409 뒤) 사람이 본 head 가 아니다
+      await this.#afterMerge(id, st.mergeCommitSha, this.#mergeKindOf(cur, MERGE_WAIT, st.headRefOid), MERGE_WAIT);
       return;
     }
     cur = sessions.find(id);
     if (cur === null || cur.state !== MERGING) {
       return;
     }
-    // 병합 호출 중에 온 중단(정한 것 (ah)): 병합되지 않은 것이 확실할 때만 닫는다 — GitHub 이 거부했거나 다시 읽어 병합 안 됨을 봤다.
-    // 결과를 모르면(응답 없음 + 다시 읽기 실패) 병합됐을 수 있어 닫지 않는다(닫으면 끝난 세션이라 병합된 PR 을 더 보지 않는다)
+    // 병합 호출 중에 온 중단(정한 것 (ah)): 병합되지 않은 것이 확실할 때만 닫는다 — GitHub 이 거부했을 때다.
+    // 응답을 못 받았으면(UNKNOWN) 다시 읽어 「아직 병합 전」이어도 닫지 않는다: GitHub 이 요청을 받아 늦게 병합을 끝낼 수 있고,
+    // 닫으면 끝난 세션이라 병합된 PR 을 더 보지 않는다(이슈가 열린 채 남고 시도 기록도 사라진다)
     if (this.#abortRequested.delete(id)) {
-      if (out.kind !== 'UNKNOWN' || st !== null) {
+      if (out.kind !== 'UNKNOWN') {
         cur.mergeAttemptSha = null;
         cur.mergeAttemptAt = null;
         await this.#abortPr(cur, '사용자 요청');

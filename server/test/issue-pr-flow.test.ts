@@ -1409,6 +1409,16 @@ describe('병합 대기의 답과 사람 병합(S12)', () => {
     expect(lastSent(h)).toStartWith('[이슈] 완료 acme/shop#1 병합 → develop (eeeeeee)');
   });
 
+  test('병합이 거부됐는데 다른 head 로 병합돼 있으면 버튼의 병합으로 적지 않는다', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    // 사람이 본 head 뒤에 커밋이 들어왔고 그 커밋째 GitHub 에서 병합됐다 — 봇의 병합 호출은 409
+    h.github.mergeResults.push({ merged: false, status: 409, kind: 'HEAD_CHANGED', message: 'Head branch was modified.' });
+    h.github.beforeMerge = () => h.github.setPr(1, { state: 'MERGED', merged: true, mergeCommitSha: 'e'.repeat(40), headRefOid: 'b'.repeat(40) });
+    await mergeByMessenger(h);
+    expect(h.session(1)).toMatchObject({ state: 'DONE', mergeKind: 'human_github', mergeSha: 'e'.repeat(40) });
+  });
+
   test('병합 호출이 예외로 끝나면 병합 대기로 — 그 뒤 피드백 수정은 정상으로 끝난다(N5)', async () => {
     const h = setup();
     await toMergeWait(h);
@@ -1612,6 +1622,26 @@ describe('PR 단계의 중단·재기동·한도(S13)', () => {
     expect(h.session(1)).toMatchObject({ state: 'DONE', mergeKind: 'human_button' });
   });
 
+  test('병합 응답을 못 받았으면 다시 읽어 「아직 병합 전」이어도 중단을 적용하지 않는다 — 늦게 끝난 병합을 놓치지 않는다', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    h.github.mergeResults.push({ merged: false, status: 502, kind: 'UNKNOWN', message: 'Bad gateway' });
+    h.github.beforeMerge = async () => {
+      await h.service.abortSession(1);
+    };
+    expect(h.service.mergeFromPage(1, SHA1).ok).toBe(true);
+    await h.settle();
+    // 다시 읽기는 성공했고 병합 전이다 — 그래도 닫지 않고 시도 기록을 둔다
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', mergeAttemptSha: SHA1 });
+    expect(h.sent.some((m) => m.text.includes('중단 요청은 병합 결과를 알 수 없어 적용하지 않았습니다'))).toBe(true);
+    expect(h.github.comments.some((c) => c.body.includes('자동 처리 중단'))).toBe(false);
+    // GitHub 이 늦게 병합을 끝냈다 — 이슈를 닫고 버튼의 병합으로 끝맺는다
+    h.github.setPr(1, { state: 'MERGED', merged: true, mergeCommitSha: 'e'.repeat(40) });
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'DONE', mergeKind: 'human_button' });
+    expect(h.github.closed).toEqual([{ repo: 'acme/shop', number: 1 }]);
+  });
+
   test('푸시한 뒤 PR 을 올리는 사이 온 중단(N5): CI 확인으로 넘어간 바로 그 자리에서 PR 을 남긴 채 닫는다', async () => {
     const h = setup();
     await toReviewWait(h);
@@ -1671,6 +1701,25 @@ describe('PR 단계의 중단·재기동·한도(S13)', () => {
     await check(h);
     expect(h.session(merging.id)).toMatchObject({ state: 'DONE', mergeKind: 'human_github' });
     expect(h.session(tried.id)).toMatchObject({ state: 'DONE', mergeKind: 'human_button' });
+  });
+
+  test('병합 뒤 정리가 재기동으로 끊겼으면 적어 둔 판정을 두고 이슈 코멘트를 다시 달지 않는다', async () => {
+    const h = setup();
+    await toCiWait(h);
+    // CI 확인 중에 누군가 GitHub 에서 병합 → 봇이 부르지 않은 병합으로 끝맺는 중(코멘트까지 달고) 프로세스가 죽었다
+    const s = h.session(1);
+    Object.assign(s, { state: 'MERGING', mergedAt: new Date(h.clock.now), mergeSha: 'e'.repeat(40), mergeKind: 'unexpected' });
+    h.sessions.update(s);
+    h.github.setPr(1, { state: 'MERGED', merged: true, mergeCommitSha: 'e'.repeat(40) });
+    const comments = h.github.comments.length;
+    await h.service.start();
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: REASON_MERGE_UNKNOWN });
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'DONE', mergeKind: 'unexpected', mergeSha: 'e'.repeat(40) });
+    expect(h.github.comments.length).toBe(comments); // 「병합됨」 코멘트가 한 번 더 달리지 않는다
+    expect(h.github.closed).toEqual([{ repo: 'acme/shop', number: 1 }]); // 닫기는 다시 한다
+    expect(lastSent(h)).toStartWith('[이슈] 예상하지 못한 병합 acme/shop#1');
+    expect(h.log(1)).toContain('REMOTE GitHub 에서 병합됨 — 봇이 부르지 않은 병합 (eeeeeee)');
   });
 
   test('사용량 한도여도 GitHub 읽기·병합은 돈다(정한 것 (u))', async () => {
