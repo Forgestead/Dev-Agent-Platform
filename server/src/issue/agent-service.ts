@@ -282,6 +282,9 @@ const MERGE_DIGEST_MS = 24 * 3_600_000;
 /** 묶음 재촉에 넣는 병합 대기: 이보다 오래 기다린 것만(들어간 시각 `merge_wait_since` 기준 — N9). */
 const MERGE_DIGEST_MIN_WAIT_MS = 6 * 3_600_000;
 
+/** CI 유무를 확인하지 못한 판정에 쓰는 값 — 「있음」으로 본다. 기록(`ci_detail.presence`)에는 넣지 않는다. */
+const PRESENCE_UNKNOWN: CiPresence = { kind: 'other', names: ['(확인 실패)'] };
+
 /** 병합을 누가 했나(`issue_session.merge_kind`). */
 const MERGE_KINDS = ['human_button', 'human_github', 'unexpected'] as const;
 type MergeKind = (typeof MERGE_KINDS)[number];
@@ -351,6 +354,8 @@ export class IssueAgentService {
   readonly #lastReadError = new Map<number, string>();
   /** 세션별 마지막 판정 오류 글(같은 까닭). 판정이 한 번 끝나면 지운다. */
   readonly #lastJudgeError = new Map<number, string>();
+  /** CI 유무 확인이 마지막으로 실패한 까닭(세션 id → 글) — 같은 오류를 확인마다 남기지 않게. 성공하면 지운다. */
+  readonly #lastPresenceError = new Map<number, string>();
   /** 마지막 병합 대기 묶음 재촉 시각(메모리 — 다시 띄우면 첫 주기에 한 번 보낼 수 있다). */
   #lastDigestAt = 0;
 
@@ -2521,8 +2526,10 @@ export class IssueAgentService {
 
   /** rollup 판정(§2-2). `base` 는 이 head 의 기록(`#baseDetail`) — head 가 세션의 head 와 같을 때만 불린다. */
   async #judgeCi(s: IssueSession, st: PullStatus, base: CiDetail): Promise<PrOutcome> {
-    const presence = base.presence ?? (await this.#ciPresence(s));
-    const detail: CiDetail = { ...base, presence, failure: null };
+    // 확인이 실패했으면(null) 이번 판정만 「CI 있음」으로 보고 기록하지 않는다 — 다음 확인이 다시 묻는다(한 번의 502 가 그 head 내내 굳지 않게)
+    const known = base.presence ?? (await this.#ciPresence(s));
+    const presence = known ?? PRESENCE_UNKNOWN;
+    const detail: CiDetail = { ...base, presence: known, failure: null };
     const verdict = rollupVerdict(st.checks, presence.kind === 'required' ? presence.names : [], st.truncated);
     const elapsed = this.#now() - (s.ciSince?.getTime() ?? this.#now());
     switch (verdict.kind) {
@@ -2628,11 +2635,12 @@ export class IssueAgentService {
   }
 
   /**
-   * 「CI 가 있는지」(§2-1): 필수 체크 → 이 PR 에서 도는 워크플로 → 다른 CI 설정 파일 → 없음. head 마다 한 번만 부른다(결과는 ci_detail.presence).
-   * 확인하다 실패하면 「있음」으로 본다 — 못 읽었는데 「CI 없음」으로 치면 로컬 검사로 넘어가 통과로 보일 수 있다.
+   * 「CI 가 있는지」(§2-1): 필수 체크 → 이 PR 에서 도는 워크플로 → 다른 CI 설정 파일 → 없음. head 마다 답을 얻을 때까지 부른다(결과는 ci_detail.presence).
+   * 확인하다 실패하면 null — 부르는 쪽이 이번 판정만 「있음」으로 본다(못 읽었는데 「CI 없음」으로 치면 로컬 검사로 넘어가 통과로 보일 수 있다).
+   * 실패는 저장하지 않으니 다음 확인이 다시 묻는다. 같은 오류는 활동 로그에 한 번만 남긴다.
    * 기준 브랜치를 받지 못했거나(N6) 그 사이 세션이 끝났으면(N11) 판정하지 않고 던진다.
    */
-  async #ciPresence(s: IssueSession): Promise<CiPresence> {
+  async #ciPresence(s: IssueSession): Promise<CiPresence | null> {
     const { github, git, events } = this.#d;
     const base = prBaseOf(s);
     try {
@@ -2641,6 +2649,7 @@ export class IssueAgentService {
       }
       const required = await github.requiredChecks(s.projectPath, base);
       if (required.length > 0) {
+        this.#lastPresenceError.delete(s.id);
         return { kind: 'required', names: required };
       }
       const dir = await this.#prWorktree(s);
@@ -2651,16 +2660,22 @@ export class IssueAgentService {
       const disabled = await github.disabledWorkflows(s.projectPath);
       const names = workflowsApplying(head, baseFiles, base, changed, disabled, s.branchName ?? '');
       if (names.length > 0) {
+        this.#lastPresenceError.delete(s.id);
         return { kind: 'workflow', names };
       }
       const other = await git.pathsAt(dir, 'HEAD', OTHER_CI_FILES);
+      this.#lastPresenceError.delete(s.id);
       return other.length > 0 ? { kind: 'other', names: other } : { kind: 'none', names: [] };
     } catch (e) {
       if (e instanceof SessionLeftPrStage || e instanceof BaseFetchFailed) {
         throw e;
       }
-      events.emit(s.id, ERROR, `CI 설정 확인 실패 — CI 가 있다고 봅니다: ${abbreviate(messageOf(e), 200)}`);
-      return { kind: 'other', names: ['(확인 실패)'] };
+      const msg = abbreviate(messageOf(e), 200);
+      if (this.#lastPresenceError.get(s.id) !== msg) {
+        this.#lastPresenceError.set(s.id, msg);
+        events.emit(s.id, ERROR, `CI 설정 확인 실패 — CI 가 있다고 봅니다(다음 확인에서 다시): ${msg}`);
+      }
+      return null;
     }
   }
 
@@ -3556,6 +3571,7 @@ export class IssueAgentService {
     this.#lastPrCheck.delete(id);
     this.#lastReadError.delete(id);
     this.#lastJudgeError.delete(id);
+    this.#lastPresenceError.delete(id);
   }
 
   // ---------------------------------------------------------------- 끊긴 수정의 처리

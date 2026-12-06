@@ -569,12 +569,30 @@ describe('PR 확인(S9)', () => {
     h3.github.failing.set('requiredChecks', new Error('GitHub API 403'));
     await toCiWait(h3);
     await check(h3);
-    expect(JSON.parse(h3.session(1).ciDetail!).presence).toEqual({ kind: 'other', names: ['(확인 실패)'] });
-    expect(h3.log(1).some((l) => l.startsWith('ERROR CI 설정 확인 실패 — CI 가 있다고 봅니다: GitHub API 403'))).toBe(true);
+    expect(JSON.parse(h3.session(1).ciDetail!).presence).toBeNull(); // 확인 실패는 기록하지 않는다
+    expect(h3.log(1).some((l) => l.startsWith('ERROR CI 설정 확인 실패 — CI 가 있다고 봅니다(다음 확인에서 다시): GitHub API 403'))).toBe(true);
     // CI 가 있다고 보므로 2분 유예가 지나도 「기계로 확인할 수 없음」으로 가지 않는다
     h3.clock.now += 3 * 60_000;
     await check(h3);
     expect(h3.session(1)).toMatchObject({ state: 'CI_WAIT', ciState: 'pending' });
+    expect(h3.log(1).filter((l) => l.startsWith('ERROR CI 설정 확인 실패'))).toHaveLength(1); // 같은 오류는 한 번만
+  });
+
+  test('CI 유무 확인이 한 번 실패해도 그 head 에 굳지 않는다 — 다음 확인이 다시 물어 로컬 검사로 간다', async () => {
+    const h = setup();
+    h.verifier.command = 'npm test';
+    h.github.failing.set('requiredChecks', new Error('GitHub API 502'));
+    await toCiWait(h);
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', ciState: 'pending' });
+    expect(JSON.parse(h.session(1).ciDetail!).presence).toBeNull();
+    // 다음 확인에서는 읽힌다: CI 가 없는 저장소 → 유예 뒤 정해 둔 검사 명령을 돌린다(「CI 가 돌지 않음」으로 가지 않는다)
+    h.github.failing.delete('requiredChecks');
+    h.clock.now += 3 * 60_000;
+    await check(h);
+    const s = h.session(1);
+    expect(JSON.parse(s.ciDetail!).presence).toEqual({ kind: 'none', names: [] });
+    expect(s).toMatchObject({ state: 'MERGE_WAIT', ciState: 'local_success' });
   });
 
   test('확인하는 사이 끝난 세션의 작업트리를 다시 만들지 않는다(N11)', async () => {
