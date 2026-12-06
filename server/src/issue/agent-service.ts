@@ -100,6 +100,7 @@ import {
   REASON_NOTHING,
   reasonCancelled,
   reasonCheckError,
+  reasonChecksUnreadable,
   reasonFixFailed,
   reasonFixMax,
   reasonForeign,
@@ -107,6 +108,7 @@ import {
   reasonMergeError,
   reasonMergeFailed,
   reasonPushFailed,
+  reasonReadFailed,
   reasonRebuttal,
   reasonRestart,
   reasonSyncFailed,
@@ -370,6 +372,12 @@ export class IssueAgentService {
   readonly #lastReadError = new Map<number, string>();
   /** 세션별 마지막 판정 오류 글(같은 까닭). 판정이 한 번 끝나면 지운다. */
   readonly #lastJudgeError = new Map<number, string>();
+  /** PR 상태 읽기가 실패하기 시작한 시각(세션 id → ms). 읽히면 지운다 — CI 상한 넘게 이어지면 사람에게 알린다. */
+  readonly #readFailingSince = new Map<number, number>();
+  /** 읽기 실패를 이미 사람에게 알린 세션 — 실패가 이어지는 동안 한 번만. 읽히면 지운다. */
+  readonly #readFailTold = new Set<number>();
+  /** 체크만 읽지 못하는 응답을 처음 본 시각(세션 id → 그 head 와 ms). head 가 바뀌거나 읽히면 새로 잰다. */
+  readonly #checksUnreadableSince = new Map<number, { readonly head: string | null; readonly since: number }>();
   /** CI 유무 확인이 마지막으로 실패한 까닭(세션 id → 글) — 같은 오류를 확인마다 남기지 않게. 성공하면 지운다. */
   readonly #lastPresenceError = new Map<number, string>();
   /** 마지막 병합 대기 묶음 재촉 시각(메모리 — 다시 띄우면 첫 주기에 한 번 보낼 수 있다). */
@@ -2509,6 +2517,8 @@ export class IssueAgentService {
     try {
       st = await github.pullStatus(s.projectPath, s.prNumber);
       this.#lastReadError.delete(id);
+      this.#readFailingSince.delete(id);
+      this.#readFailTold.delete(id);
     } catch (e) {
       // GitHub 를 못 읽었다 — 세션은 그대로 두고 다음 확인에서 다시(같은 오류는 한 번만 남긴다)
       const msg = abbreviate(messageOf(e), 200);
@@ -2516,6 +2526,7 @@ export class IssueAgentService {
         this.#lastReadError.set(id, msg);
         events.emit(id, ERROR, `PR 상태 읽기 실패(다음 확인에서 다시): ${msg}`);
       }
+      this.#readKeepsFailing(s, msg);
       return;
     }
     let outcome: PrOutcome;
@@ -2532,7 +2543,39 @@ export class IssueAgentService {
   }
 
   /**
-   * 한 번의 판정: 병합 → 닫힘 → (PR_FIXING 은 여기까지) → head 비교 → 병합 대기 → 충돌 → CI.
+   * PR 상태 읽기가 CI 상한(`ciTimeoutMin`) 넘게 계속 실패한다(토큰 만료·회수, 저장소 이름 바뀜 …): 읽지 못하는 동안은 CI 상한도
+   * 병합·닫힘도 볼 수 없으니 조용히 두지 않는다. CI 확인 중이면 병합 대기로 넘기고, 병합 대기면 상태는 두고 한 번 알린다(알림함·메신저).
+   * PR 수정 중이면 그 수정이 끝난 뒤의 확인이 본다. 실패가 이어지는 동안 한 번만.
+   */
+  #readKeepsFailing(s: IssueSession, msg: string): void {
+    const { sessions, events, notifier, automation } = this.#d;
+    const id = s.id;
+    const now = this.#now();
+    const since = this.#readFailingSince.get(id) ?? now;
+    this.#readFailingSince.set(id, since);
+    const min = automation.ciTimeoutMin();
+    if (now - since <= min * 60_000 || this.#readFailTold.has(id)) {
+      return;
+    }
+    const cur = sessions.find(id); // 읽는 사이 바뀌었을 수 있다
+    if (cur === null || cur.state !== s.state || cur.headSha !== s.headSha) {
+      return;
+    }
+    if (cur.state === CI_WAIT) {
+      this.#readFailTold.add(id);
+      this.#apply(id, s.state, s.headSha, { kind: 'wait', reason: reasonReadFailed(msg), ciState: cur.ciState ?? 'pending', detail: null });
+    } else if (cur.state === MERGE_WAIT) {
+      this.#readFailTold.add(id);
+      events.emit(id, ERROR, `PR 상태를 ${min}분 넘게 읽지 못함 — 사람에게 알림: ${msg}`);
+      notifier.sendSelf(
+        `${PFX}⚠️ PR 상태를 읽지 못함 ${sessionRef(cur)} — ${min}분 넘게 GitHub 에서 읽지 못했습니다: ${msg}\n` +
+          '그동안 GitHub 에서의 병합·닫힘·새 커밋을 알아채지 못합니다. 토큰과 저장소를 확인해 주세요(읽히면 저절로 이어 갑니다).',
+      );
+    }
+  }
+
+  /**
+   * 한 번의 판정: 병합 → 닫힘 → (PR_FIXING 은 여기까지) → head 비교 → 체크를 읽지 못한 응답 → 병합 대기 → 충돌 → CI.
    * `s` 는 확인을 시작할 때 읽은 것이다 — 결과는 `#apply` 가 다시 읽어 상태·head 가 그대로일 때만 쓴다.
    */
   async #evaluate(s: IssueSession, st: PullStatus): Promise<PrOutcome> {
@@ -2559,6 +2602,11 @@ export class IssueAgentService {
         : { kind: 'stay', ciState: s.ciState, detail: null };
     }
     // 여기부터는 GitHub 의 head 가 세션의 head 와 같다 — `#baseDetail`·`#judgeCi` 는 이때만 부른다(I1)
+    const unreadable = st.checksError ?? null;
+    if (unreadable !== null) {
+      return this.#checksUnreadable(s, st, unreadable);
+    }
+    this.#checksUnreadableSince.delete(s.id);
     const detail = this.#baseDetail(st, prev);
     if (s.state === MERGE_WAIT) {
       return { kind: 'stay', ciState: s.ciState, detail }; // 사람을 기다린다 — 체크·mergeState 만 새로 쓴다(I2)
@@ -2567,6 +2615,32 @@ export class IssueAgentService {
       return { kind: 'wait', reason: REASON_DIRTY, ciState: s.ciState ?? 'pending', detail };
     }
     return this.#judgeCi(s, st, detail);
+  }
+
+  /**
+   * PR 은 읽혔는데 체크만 읽지 못한 응답(`checksError` — GraphQL 의 부분 오류: 토큰이 체크를 못 읽는 경우 등). 병합·닫힘·head 는 앞에서
+   * 이미 봤다. 이 응답의 체크(비어 있다)로는 통과·실패·「체크 없음」을 판정하지 않고 CI 기록도 건드리지 않는다. CI 확인 중이면 기다리다가
+   * 10분(`NO_RUN_MS`) 넘게 이어지면 사람에게, 병합 대기면 그대로 둔다. 충돌(DIRTY)은 체크와 무관하게 읽히니 그대로 넘긴다.
+   */
+  #checksUnreadable(s: IssueSession, st: PullStatus, message: string): PrOutcome {
+    const msg = abbreviate(message, 200);
+    const now = this.#now();
+    const seen = this.#checksUnreadableSince.get(s.id);
+    const first = seen === undefined || seen.head !== s.headSha;
+    const since = first ? now : seen.since;
+    if (first) {
+      this.#checksUnreadableSince.set(s.id, { head: s.headSha, since });
+      this.#d.events.emit(s.id, ERROR, `CI 결과(체크)를 읽지 못함 — 이 응답으로는 판정하지 않습니다(다음 확인에서 다시): ${msg}`);
+    }
+    if (s.state !== CI_WAIT) {
+      return { kind: 'stay', ciState: s.ciState, detail: null };
+    }
+    if (st.mergeStateStatus === 'DIRTY') {
+      return { kind: 'wait', reason: REASON_DIRTY, ciState: s.ciState ?? 'pending', detail: null };
+    }
+    return now - since > NO_RUN_MS
+      ? { kind: 'wait', reason: reasonChecksUnreadable(msg), ciState: s.ciState ?? 'pending', detail: null }
+      : { kind: 'stay', ciState: s.ciState ?? 'pending', detail: null };
   }
 
   /**
@@ -3646,6 +3720,9 @@ export class IssueAgentService {
     this.#lastReadError.delete(id);
     this.#lastJudgeError.delete(id);
     this.#lastPresenceError.delete(id);
+    this.#readFailingSince.delete(id);
+    this.#readFailTold.delete(id);
+    this.#checksUnreadableSince.delete(id);
   }
 
   // ---------------------------------------------------------------- 끊긴 수정의 처리

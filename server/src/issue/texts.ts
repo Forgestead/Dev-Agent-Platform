@@ -490,6 +490,19 @@ export function reasonCheckError(message: string): string {
   return `확인 중 오류: ${abbreviate(message, 200)} — 사람이 확인해 주세요`;
 }
 
+/**
+ * PR 상태 읽기(GitHub)가 CI 상한 넘게 계속 실패했다 — 토큰 만료·회수, 저장소 이름 바뀜 등. CI_WAIT 에 조용히 남지 않게 사람에게.
+ * 글은 오류 글 앞부분(토큰은 GitHub 계층이 이미 뺐다).
+ */
+export function reasonReadFailed(message: string): string {
+  return `GitHub 에서 PR 상태를 읽지 못했습니다: ${abbreviate(message, 200)}`;
+}
+
+/** PR 은 읽혔는데 체크(CI 결과)만 읽지 못하는 응답이 10분 넘게 이어졌다 — 그 응답으로 통과·실패를 판정하지 않는다. */
+export function reasonChecksUnreadable(message: string): string {
+  return `CI 결과를 읽지 못했습니다(토큰 권한을 확인하세요): ${abbreviate(message, 200)}`;
+}
+
 export function reasonWorktree(message: string): string {
   return `작업트리를 다시 만들지 못함: ${abbreviate(message, 200)}`;
 }

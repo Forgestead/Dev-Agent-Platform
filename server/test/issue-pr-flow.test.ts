@@ -743,6 +743,116 @@ describe('GitHub 에서 처리된 PR(S9)', () => {
     expect(h.log(1).filter((l) => l.includes('PR 상태 읽기 실패'))).toHaveLength(1);
   });
 
+  test('PR 상태 읽기가 CI 상한 넘게 계속 실패하면 병합 대기로 넘긴다 — 읽히면 다시 잰다', async () => {
+    const h = setup();
+    h.automation.setCiTimeoutMin(30);
+    await toCiWait(h);
+    h.github.setPr(1, { checks: [ciRun('test', null)] });
+    h.github.failing.set('pullStatus', new Error('GitHub 401 Bad credentials'));
+    await check(h);
+    h.clock.now += 20 * 60_000;
+    await check(h);
+    expect(h.session(1).state).toBe('CI_WAIT');
+    // 한 번 읽히면 실패 시간을 새로 잰다
+    h.github.failing.delete('pullStatus');
+    await check(h);
+    h.github.failing.set('pullStatus', new Error('GitHub 401 Bad credentials'));
+    await check(h);
+    h.clock.now += 20 * 60_000; // 처음 실패부터는 40분, 다시 실패한 뒤로는 20분
+    await check(h);
+    expect(h.session(1).state).toBe('CI_WAIT');
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: 'GitHub 에서 PR 상태를 읽지 못했습니다: GitHub 401 Bad credentials', mergeManual: true });
+    expect(lastSent(h)).toStartWith('[이슈] 병합 대기 acme/shop#1: GitHub 에서 PR 상태를 읽지 못했습니다: GitHub 401 Bad credentials');
+    // 병합 대기에서 계속 실패해도 같은 일을 다시 알리지 않는다
+    const sent = h.sent.length;
+    h.clock.now += 40 * 60_000;
+    await check(h);
+    expect(h.sent.length).toBe(sent);
+    expect(h.session(1).state).toBe('MERGE_WAIT');
+  });
+
+  test('병합 대기에서 PR 상태 읽기가 CI 상한 넘게 실패하면 상태는 두고 한 번 알린다(알림함)', async () => {
+    const h = setup();
+    h.automation.setCiTimeoutMin(30);
+    await toCiWait(h);
+    h.github.setPr(1, { checks: [ciRun('test', 'SUCCESS')] });
+    await check(h);
+    expect(h.session(1).state).toBe('MERGE_WAIT');
+    const sent = h.sent.length;
+    h.github.failing.set('pullStatus', new Error('GitHub 404 Not Found'));
+    h.clock.now += 11 * 60_000;
+    await check(h); // 첫 실패
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.sent.length).toBe(sent);
+    h.clock.now += 21 * 60_000;
+    await check(h);
+    expect(h.sent.length).toBe(sent + 1);
+    expect(lastSent(h)).toStartWith('[이슈] ⚠️ PR 상태를 읽지 못함 acme/shop#1 — 30분 넘게 GitHub 에서 읽지 못했습니다: GitHub 404 Not Found');
+    expect(h.notifications.recent()[0]).toMatchObject({ level: 'warn' });
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: REASON_NO_REVIEW });
+    h.clock.now += 40 * 60_000;
+    await check(h);
+    expect(h.sent.length).toBe(sent + 1); // 이어지는 동안 한 번만
+    // 읽히면 풀리고, 다시 오래 실패하면 다시 알린다
+    h.github.failing.delete('pullStatus');
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    h.github.failing.set('pullStatus', new Error('GitHub 404 Not Found'));
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    h.clock.now += 31 * 60_000;
+    await check(h);
+    expect(h.sent.length).toBe(sent + 2);
+  });
+
+  test('체크만 읽지 못한 응답으로는 판정하지 않는다 — 10분 넘게 이어지면 사람에게, 병합·닫힘은 그대로 본다', async () => {
+    const h = setup();
+    h.verifier.command = 'npm test'; // 「체크 없음」으로 읽으면 유예 뒤 로컬 검사가 돈다
+    await toCiWait(h);
+    const unreadable = 'Resource not accessible by personal access token';
+    h.github.setPr(1, { checks: [], checksError: unreadable });
+    await check(h);
+    h.clock.now += 3 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', ciState: 'pending' });
+    expect(h.verifier.commandRuns).toHaveLength(0);
+    // 읽힌 체크가 통과로 보여도 그 응답으로 「CI 통과」를 내지 않는다
+    h.github.setPr(1, { checks: [ciRun('build', 'SUCCESS')], checksError: unreadable });
+    await check(h);
+    expect(h.session(1).state).toBe('CI_WAIT');
+    expect(h.log(1).filter((l) => l.startsWith('ERROR CI 결과(체크)를 읽지 못함'))).toHaveLength(1);
+    h.clock.now += 8 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({
+      state: 'MERGE_WAIT',
+      waitReason: `CI 결과를 읽지 못했습니다(토큰 권한을 확인하세요): ${unreadable}`,
+    });
+    expect(h.agent.requests.filter((r) => r.stage === 'FIX')).toHaveLength(1); // 처음 수정 한 번뿐 — CI 수정은 돌지 않았다
+    // 병합 대기: 읽지 못한 응답으로 CI 기록을 지우지 않고, 병합은 알아챈다
+    const detail = h.session(1).ciDetail;
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1).ciDetail).toBe(detail);
+    h.github.setPr(1, { state: 'MERGED', merged: true, mergeCommitSha: 'e'.repeat(40) });
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'DONE', mergeKind: 'human_github' });
+  });
+
+  test('체크를 읽지 못하다가 읽히면 평소대로 판정한다', async () => {
+    const h = setup();
+    await toCiWait(h);
+    h.github.setPr(1, { checks: [], checksError: 'timeout' });
+    await check(h);
+    expect(h.session(1).state).toBe('CI_WAIT');
+    h.github.setPr(1, { checks: [ciRun('test', 'SUCCESS')], checksError: null });
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_NO_REVIEW });
+  });
+
   test('끝맺음은 칸을 기다리는 그 세션의 답변 뒤에 줄 서지 않는다(N4)', async () => {
     const h = setup({}, [issue(1), issue(2)]);
     await toCiWait(h, 1, [result(DESIGN)]); // #1 이 CI_WAIT 로 칸을 비우면 #2 가 바로 분석 → 설계 확인
