@@ -1,10 +1,18 @@
 /**
- * 이슈 에이전트를 처음부터 Draft PR 까지 실제로 돌려 본다(토큰을 쓴다 — CI 에서는 돌리지 않는다).
+ * 이슈 에이전트를 처음부터 Draft PR 까지(기본), 그리고 PR 뒤 자동화를 켠 두 번째 이슈를 CI 수정·병합까지 실제로 돌려 본다
+ * (토큰을 쓴다 — CI 에서는 돌리지 않는다).
  * 사용: bun run issue:smoke [--serve]   (--serve: 끝난 뒤 서버를 띄워 둔다 — 결과를 에이전트 화면으로 본다)
  *
- * 진짜인 것: 기동 조립(`createServices`)·HTTP API·상태 기계·git(clone·worktree·커밋·푸시)·Claude Code(haiku).
- * 가짜인 것: GitHub API(이 스크립트가 띄우는 작은 서버)와 원격 저장소(임시 폴더의 bare 저장소).
+ * 진짜인 것: 기동 조립(`createServices`)·HTTP API·상태 기계·git(clone·worktree·커밋·푸시)·Claude Code(haiku)·PR 확인 주기(1분).
+ * 가짜인 것: GitHub API(이 스크립트가 띄우는 작은 서버 — REST·GraphQL·CI 결과·작업 로그)와 원격 저장소(임시 폴더의 bare 저장소).
  * 실제 GitHub 저장소에서의 확인은 토큰과 시험 저장소가 있어야 하므로 사람이 한다.
+ *
+ * 가짜 CI: 워크플로 `ci.yml` 의 `policy` 작업(바깥 액션 `acme/source-policy` — 저장소에는 규칙이 적혀 있지 않다)을 PR head 의
+ * 실제 내용으로 판정한다 — PR 이 바꾼 `.js` 파일의 첫 줄이 이번 실행에서 만든 머리글(`HEADER`, 무작위 꼬리)이어야 한다.
+ * 머리글은 실패 로그에만 나오므로 처음 head 는 반드시 실패하고, 수정 세션이 로그를 보고 첫 줄에 넣으면 통과한다.
+ * (저장소에서 읽을 수 있는 규칙은 haiku 가 미리 지켜 처음 head 가 통과했다 — CHANGELOG 항목 검사도, 워크플로에 적힌
+ * eslint `prefer-template` 도. 그러면 CI 수정 경로를 볼 수 없다.)
+ * PR 확인 주기는 실제 값(첫 확인 20초 뒤, 그 뒤 60초마다)이라 4) 에 몇 분이 걸린다. 재시작은 같은 프로세스에서 조립을 다시 한다.
  *
  * 로그인된 Claude Code 가 설치돼 있어야 한다. 임시 폴더에서 돌리고, 끝나면 폴더를 지운다.
  */
@@ -22,6 +30,7 @@ import { cleanEnv } from '../src/platform/child-env.ts';
 const REPO = 'acme/demo';
 const MODEL = 'haiku';
 const STEP_TIMEOUT_MS = 8 * 60_000;
+const startedAt = Date.now();
 
 const root = mkdtempSync(join(tmpdir(), 'dev-agent-issue-smoke-'));
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
@@ -34,12 +43,23 @@ function git(cwd: string, ...args: string[]): string {
   return r.stdout.toString();
 }
 
-// ── 원격 저장소(bare): 오타가 든 파일 하나
+/** git 이 0 으로 끝나는가(출력은 보지 않는다). */
+function gitOk(cwd: string, ...args: string[]): boolean {
+  return Bun.spawnSync(['git', ...args], { cwd, env: cleanEnv() }).exitCode === 0;
+}
+
+// ── 원격 저장소(bare): 오타가 든 파일 하나 + 바깥 액션으로 검사하는 워크플로(자동화를 끈 1~3 은 CI 를 읽지 않는다)
 const seed = join(root, 'seed');
 const origin = join(root, 'origin.git');
 mkdirSync(seed);
 writeFileSync(join(seed, 'greet.js'), "function greet(name) {\n  return 'Helo, ' + name + '!';\n}\n\nmodule.exports = { greet };\n");
 writeFileSync(join(seed, 'README.md'), '# demo\n\n인사말을 만드는 작은 모듈.\n');
+mkdirSync(join(seed, '.github', 'workflows'), { recursive: true });
+writeFileSync(
+  join(seed, '.github', 'workflows', 'ci.yml'),
+  'name: ci\non: pull_request\njobs:\n  policy:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n' +
+    '      - uses: acme/source-policy@v3\n',
+);
 git(seed, 'init', '-q', '-b', 'main');
 git(seed, 'add', '.');
 git(seed, 'commit', '-q', '-m', 'init');
@@ -57,26 +77,230 @@ const ISSUE = {
   created_at: '2026-11-16T00:00:00Z',
   state: 'open',
 };
-const posted: { path: string; body: Record<string, unknown> }[] = [];
+const ISSUE2 = {
+  ...ISSUE,
+  number: 2,
+  title: '작별 인사 함수',
+  body: "`greet.js` 에 `farewell(name)` 을 더해 'Bye, <이름>!' 을 돌려주고 `module.exports` 에 넣어 주세요.",
+  html_url: `https://github.example/${REPO}/issues/2`,
+};
+/** 열린 이슈 목록(스캔이 읽는다). 4) 에서 두 번째 이슈를 넣고, 봇이 닫으면 뺀다. */
+const issues: (typeof ISSUE)[] = [ISSUE];
+const CHECK = 'policy';
+/** PR 이 바꾼 `.js` 파일의 첫 줄이어야 하는 머리글. 실행마다 꼬리가 달라 모델이 미리 맞출 수 없다(실패 로그에만 나온다). */
+const HEADER = `// SPDX-License-Identifier: LicenseRef-Acme-${crypto.randomUUID().slice(0, 6)}`;
+const LOG_JOB = 7;
+
+interface FakePull {
+  number: number;
+  head: string;
+  base: string;
+  draft: boolean;
+  /** 처음 올린 head(봇의 첫 푸시) */
+  firstHead: string;
+  lastHead: string;
+  merged: boolean;
+  mergeSha: string | null;
+}
+const pulls: FakePull[] = [];
+const merges: { number: number; sha: string; method: string }[] = [];
+/** GET 이 아닌 요청(본문은 JSON, 없으면 null) */
+const requests: { method: string; path: string; body: Record<string, unknown> | null }[] = [];
+/** GraphQL 요청마다 토큰을 실었는가 */
+const graphqlAuth: boolean[] = [];
+/** 넘겨받은 로그 주소를 받을 때 실린 Authorization(없어야 한다) */
+const logFetches: (string | null)[] = [];
+/** 가짜가 모르는 GET 경로(404) — 진단용 */
+const unknownPaths = new Set<string>();
+
+/** 원격(bare)의 브랜치 head. 지워졌으면 마지막으로 본 값. */
+function headOf(pr: FakePull): string {
+  try {
+    pr.lastHead = git(origin, 'rev-parse', `refs/heads/${pr.head}`).trim();
+  } catch {
+    // 병합 뒤 지운 브랜치
+  }
+  return pr.lastHead;
+}
+
+/** PR(기준 main)이 바꾼 `.js` 파일 중 첫 줄이 정해진 머리글이 아닌 것 — 워크플로의 `acme/source-policy` 흉내. */
+function policyErrors(oid: string): string[] {
+  const out: string[] = [];
+  for (const file of git(origin, 'diff', '--name-only', '--no-color', `main...${oid}`, '--', '*.js').split('\n')) {
+    if (file === '') {
+      continue;
+    }
+    let text: string;
+    try {
+      text = git(origin, 'show', `${oid}:${file}`);
+    } catch {
+      continue; // PR 이 지운 파일
+    }
+    if ((text.split('\n')[0] ?? '').trimEnd() !== HEADER) {
+      out.push(file);
+    }
+  }
+  return out;
+}
+
+/** Actions 작업 로그(끝부분)의 모양. 머리글은 여기에만 적혀 있다. */
+function policyLog(errors: readonly string[]): string {
+  const at = (s: string) => `2026-12-05T01:00:03.0000000Z ${s}`;
+  return [
+    '2026-12-05T01:00:00.0000000Z ##[group]Run acme/source-policy@v3',
+    at('source-policy: checking changed *.js files against origin/main'),
+    ...errors.flatMap((f) => [at(`##[error]${f}:1 missing license header`), at(`  expected first line: ${HEADER}`)]),
+    at(''),
+    at(`✖ ${errors.length} file${errors.length === 1 ? '' : 's'} failed the source policy`),
+    at('##[error]Process completed with exit code 1.'),
+  ].join('\n');
+}
+
+/** GraphQL `pullRequest`(`issue/ci.ts` 의 질의가 읽는 모양). CI 판정은 그 head 의 내용(바꾼 파일의 첫 줄)으로 한다. */
+function pullNode(pr: FakePull): unknown {
+  const oid = headOf(pr);
+  const passing = policyErrors(oid).length === 0;
+  const check = {
+    __typename: 'CheckRun',
+    name: CHECK,
+    status: 'COMPLETED',
+    conclusion: passing ? 'SUCCESS' : 'FAILURE',
+    isRequired: false,
+    detailsUrl: `https://github.example/${REPO}/actions/runs/1/job/${LOG_JOB}`,
+    databaseId: LOG_JOB,
+  };
+  return {
+    state: pr.merged ? 'MERGED' : 'OPEN',
+    merged: pr.merged,
+    headRefOid: oid,
+    mergeStateStatus: pr.merged ? 'UNKNOWN' : passing ? 'CLEAN' : 'UNSTABLE',
+    mergeCommit: pr.mergeSha === null ? null : { oid: pr.mergeSha },
+    commits: {
+      nodes: [
+        {
+          commit: {
+            oid,
+            statusCheckRollup: { state: passing ? 'SUCCESS' : 'FAILURE', contexts: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [check] } },
+          },
+        },
+      ],
+    },
+  };
+}
+
 // 가짜 서버도 `listen` 으로 띄운다(Bun 의 기본 유휴 제한 10초가 단계 사이에 조용한 연결을 끊지 않게)
 const github = listen(0);
 github.serve(async (req) => {
   const path = new URL(req.url).pathname;
   const reply = (body: unknown, status = 200) => Response.json(body, { status });
+  const body = req.method === 'GET' || req.method === 'DELETE' ? null : ((await req.json().catch(() => ({}))) as Record<string, unknown>);
+  if (req.method !== 'GET') {
+    requests.push({ method: req.method, path, body });
+  }
+  if (req.method === 'POST' && path === `/repos/${REPO}/pulls`) {
+    const pr: FakePull = {
+      number: pulls.length + 1,
+      head: String(body?.head ?? ''),
+      base: String(body?.base ?? ''),
+      draft: body?.draft === true,
+      firstHead: '',
+      lastHead: '',
+      merged: false,
+      mergeSha: null,
+    };
+    pr.firstHead = headOf(pr);
+    pulls.push(pr);
+    return reply({ html_url: `https://github.example/${REPO}/pull/${pr.number}`, number: pr.number }, 201);
+  }
+  if (req.method === 'POST' && path === '/graphql') {
+    graphqlAuth.push(req.headers.get('authorization') === 'Bearer smoke-token');
+    const number = Number((body?.variables as { number?: unknown } | undefined)?.number);
+    const pr = pulls.find((p) => p.number === number);
+    return pr === undefined ? reply({ errors: [{ message: 'Could not resolve to a PullRequest' }] }) : reply({ data: { repository: { pullRequest: pullNode(pr) } } });
+  }
+  const merge = new RegExp(`^/repos/${REPO}/pulls/(\\d+)/merge$`).exec(path);
+  if (req.method === 'PUT' && merge !== null) {
+    const pr = pulls.find((p) => p.number === Number(merge[1]));
+    if (pr === undefined) {
+      return reply({ message: 'Not Found' }, 404);
+    }
+    if (body?.sha !== headOf(pr)) {
+      return reply({ message: 'Head branch was modified. Review and try the merge again.' }, 409);
+    }
+    pr.merged = true;
+    pr.mergeSha = 'e'.repeat(40);
+    merges.push({ number: pr.number, sha: String(body?.sha), method: String(body?.merge_method) });
+    return reply({ sha: pr.mergeSha, merged: true, message: 'Pull Request successfully merged' });
+  }
+  if (req.method === 'DELETE' && path.startsWith(`/repos/${REPO}/git/refs/heads/`)) {
+    const branch = path.slice(`/repos/${REPO}/git/refs/heads/`.length);
+    if (!gitOk(origin, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`)) {
+      return reply({ message: 'Reference does not exist' }, 422);
+    }
+    git(origin, 'update-ref', '-d', `refs/heads/${branch}`);
+    return new Response(null, { status: 204 });
+  }
+  const issuePatch = new RegExp(`^/repos/${REPO}/issues/(\\d+)$`).exec(path);
+  if (req.method === 'PATCH' && issuePatch !== null) {
+    const is = [ISSUE, ISSUE2].find((i) => i.number === Number(issuePatch[1]));
+    if (is !== undefined && body?.state === 'closed') {
+      is.state = 'closed';
+      issues.splice(0, issues.length, ...issues.filter((i) => i.number !== is.number));
+    }
+    return reply(is ?? {});
+  }
   if (req.method === 'POST') {
-    posted.push({ path, body: (await req.json()) as Record<string, unknown> });
-    return path.endsWith('/pulls') ? reply({ html_url: `https://github.example/${REPO}/pull/1` }, 201) : reply({}, 201);
+    return reply({}, 201); // 이슈 코멘트
+  }
+  if (req.method !== 'GET') {
+    return reply({ message: 'Not Found' }, 404);
+  }
+  if (path === `/repos/${REPO}/actions/jobs/${LOG_JOB}/logs`) {
+    // 실제 GitHub 처럼 서명된 임시 주소로 넘긴다(받는 쪽은 토큰 없이 받아야 한다)
+    return new Response(null, { status: 302, headers: { Location: `http://127.0.0.1:${github.port}/blob/${LOG_JOB}.txt` } });
+  }
+  if (path === `/blob/${LOG_JOB}.txt`) {
+    logFetches.push(req.headers.get('authorization'));
+    const pr = pulls[pulls.length - 1];
+    return new Response(policyLog(pr === undefined ? [] : policyErrors(headOf(pr))));
+  }
+  if (path.startsWith(`/repos/${REPO}/rules/branches/`)) {
+    return reply([]); // 규칙 집합 없음
+  }
+  if (path.startsWith(`/repos/${REPO}/branches/`)) {
+    const branch = path.slice(`/repos/${REPO}/branches/`.length);
+    if (!gitOk(origin, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`)) {
+      return reply({ message: 'Branch not found' }, 404);
+    }
+    return reply({ name: branch, protected: false, commit: { sha: git(origin, 'rev-parse', `refs/heads/${branch}`).trim() } });
   }
   switch (path) {
     case `/repos/${REPO}`:
-      return reply({ id: 1, full_name: REPO, default_branch: 'main', clone_url: origin, html_url: `https://github.example/${REPO}`, owner: { type: 'User' } });
+      return reply({
+        id: 1,
+        full_name: REPO,
+        default_branch: 'main',
+        clone_url: origin,
+        html_url: `https://github.example/${REPO}`,
+        owner: { type: 'User' },
+        allow_merge_commit: true,
+        allow_squash_merge: true,
+        allow_rebase_merge: true,
+        delete_branch_on_merge: false,
+      });
+    case `/repos/${REPO}/actions/workflows`:
+      return reply({ total_count: 1, workflows: [{ id: 1, name: 'ci', path: '.github/workflows/ci.yml', state: 'active' }] });
     case `/repos/${REPO}/issues`:
-      return reply([ISSUE]);
+      return reply(issues);
     case `/repos/${REPO}/issues/1`:
       return reply(ISSUE);
+    case `/repos/${REPO}/issues/2`:
+      return reply(ISSUE2);
     case `/repos/${REPO}/issues/1/comments`:
+    case `/repos/${REPO}/issues/2/comments`:
       return reply([]);
     default:
+      unknownPaths.add(path);
       return reply({ message: 'Not Found' }, 404);
   }
 });
@@ -100,10 +324,21 @@ const env = {
 const database = openDatabase(home);
 const listener = listen(0);
 const config = { ...loadConfig(env, new Map(), home), port: listener.port };
-const services = createServices(config, database);
+let services = createServices(config, database);
 await services.start();
 listener.serve(createHandler(config, { status: services.status, routes: services.routes }));
 const BASE = `http://127.0.0.1:${config.port}`;
+
+/**
+ * 봇 재기동: 주기 작업을 멈추고 같은 DB 로 조립을 다시 한 뒤 기동 정리(`start`)를 돈다 — 실행 파일을 다시 띄운 것과 같은 길.
+ * 화면 주소(포트)는 그대로 두고 요청 처리기만 바꾼다.
+ */
+async function restart(): Promise<void> {
+  await services.stop();
+  services = createServices(config, database);
+  await services.start();
+  listener.serve(createHandler(config, { status: services.status, routes: services.routes }));
+}
 
 const failures: string[] = [];
 function check(name: string, ok: boolean, detail = ''): void {
@@ -113,8 +348,8 @@ function check(name: string, ok: boolean, detail = ''): void {
   }
 }
 
-async function api(method: string, path: string, form?: Record<string, string>): Promise<any> {
-  const res = await fetch(BASE + path, { method, body: form === undefined ? undefined : new URLSearchParams(form) });
+async function api(method: string, path: string, form?: Record<string, string>, headers: Record<string, string> = {}): Promise<any> {
+  const res = await fetch(BASE + path, { method, headers, body: form === undefined ? undefined : new URLSearchParams(form) });
   if (!res.ok) {
     throw new Error(`${method} ${path} → ${res.status}`);
   }
@@ -123,7 +358,9 @@ async function api(method: string, path: string, form?: Record<string, string>):
 
 interface SessionJson {
   id: number;
+  issueNumber: number;
   state: string;
+  claudeSessionId: string | null;
   designText: string | null;
   changeSummary: string | null;
   verifyResult: string | null;
@@ -132,23 +369,47 @@ interface SessionJson {
   prUrl: string | null;
   lastError: string | null;
   workType: string | null;
+  prNumber: number | null;
+  headSha: string | null;
+  pushedShas: string;
+  prAutomation: boolean;
+  ciState: string | null;
+  ciDetail: string | null;
+  ciFixRounds: number;
+  waitReason: string | null;
+  mergeKind: string | null;
+  mergeSha: string | null;
 }
 
-async function session(): Promise<SessionJson | null> {
-  return (await api('GET', '/api/agent/sessions/1?limit=1')).session;
+interface EventJson {
+  id: number;
+  kind: string;
+  message: string | null;
+}
+
+/** 지금 보고 있는 세션(실패 때 상태를 찍는다). */
+let watching = 1;
+
+async function session(id = 1): Promise<SessionJson | null> {
+  return (await api('GET', `/api/agent/sessions/${id}?limit=1`)).session;
+}
+
+async function events(id: number): Promise<EventJson[]> {
+  return (await api('GET', `/api/agent/sessions/${id}?limit=2000`)).events;
 }
 
 /** 세션이 `states` 중 하나가 될 때까지 기다린다. 실패·중단으로 끝나면 바로 돌려준다. */
-async function waitFor(states: string[]): Promise<SessionJson> {
-  const until = Date.now() + STEP_TIMEOUT_MS;
+async function waitFor(states: string[], id = 1, timeoutMs = STEP_TIMEOUT_MS): Promise<SessionJson> {
+  watching = id;
+  const until = Date.now() + timeoutMs;
   let last = '';
   for (;;) {
-    const s = await session();
+    const s = await session(id);
     if (s !== null && s.state !== last) {
       last = s.state;
-      console.log(`    … ${s.state}`);
+      console.log(`    … ${s.state}${s.waitReason === null ? '' : ` (${s.waitReason})`}  [${Math.round((Date.now() - startedAt) / 1000)}s]`);
     }
-    if (s !== null && (states.includes(s.state) || s.state === 'FAILED' || s.state === 'ABORTED')) {
+    if (s !== null && (states.includes(s.state) || s.state === 'FAILED' || s.state === 'ABORTED' || s.state === 'DONE')) {
       return s;
     }
     if (Date.now() > until) {
@@ -158,7 +419,7 @@ async function waitFor(states: string[]): Promise<SessionJson> {
   }
 }
 
-// 실시간 이벤트가 오는지도 함께 본다
+// 실시간 이벤트가 오는지도 함께 본다(재시작 전의 이벤트 버스에 붙어 있다 — 1)~3) 의 것으로 충분하다)
 let streamed = 0;
 const stream = new AbortController();
 void (async () => {
@@ -196,7 +457,7 @@ try {
   }
 
   if (s.state === 'REVIEW_WAIT') {
-    console.log('3) 진행 → 푸시 → Draft PR');
+    console.log('3) 진행 → 푸시 → Draft PR (PR 뒤 자동화 꺼짐 — 기본값)');
     await api('POST', '/api/issues-reply', { text: '진행', sessionId: '1' });
     s = await waitFor(['DONE']);
     check('완료', s.state === 'DONE', s.lastError ?? '');
@@ -208,30 +469,148 @@ try {
       check('커밋 메시지: 컨벤션 제목 + Resolves', /^(feat|fix|docs|style|refactor|test|chore)(\(.+\))?: /.test(message) && message.includes('Resolves #1'), message.split('\n')[0]);
       check('기본 브랜치는 그대로다', git(origin, 'show', 'main:greet.js').includes("'Helo, '"));
     }
-    const pull = posted.find((p) => p.path === `/repos/${REPO}/pulls`);
-    check('Draft PR 을 만들었다', pull !== undefined && pull.body.draft === true && pull.body.base === 'main' && pull.body.head === branch);
-    check('PR 제목은 Draft: 로 시작한다', String(pull?.body.title ?? '').startsWith('Draft: '), String(pull?.body.title ?? ''));
-    check('이슈에 코멘트를 남겼다', posted.some((p) => p.path === `/repos/${REPO}/issues/1/comments`));
+    const pull = requests.find((p) => p.method === 'POST' && p.path === `/repos/${REPO}/pulls`);
+    check('Draft PR 을 만들었다', pull !== undefined && pull.body?.draft === true && pull.body.base === 'main' && pull.body.head === branch);
+    check('PR 제목은 Draft: 로 시작한다', String(pull?.body?.title ?? '').startsWith('Draft: '), String(pull?.body?.title ?? ''));
+    check('이슈에 코멘트를 남겼다', requests.some((p) => p.method === 'POST' && p.path === `/repos/${REPO}/issues/1/comments`));
     check('세션에 PR 주소가 남았다', s.prUrl === `https://github.example/${REPO}/pull/1`);
+    check('자동화를 끈 세션은 CI 를 지켜보지 않는다', s.prAutomation === false && s.headSha === null && s.ciState === null);
     check('작업트리를 치웠다', !existsSync(join(home, 'work', 'acme__demo__wt', 'issue-1')));
     const committed = await api('GET', '/api/agent/sessions/1/diff');
     check('푸시 뒤에는 커밋 diff 를 보여 준다', committed.available === true && String(committed.diff).includes('Hello'));
   }
 
+  console.log('4) PR 뒤 자동화: 일반 PR → CI 실패 → 같은 세션이 고침 → CI 통과 → 병합 대기 → 재시작 → 병합');
+  const on = await api('POST', '/api/issue-automation', { which: 'pr', on: 'true' });
+  check('PR 뒤 자동화를 켠다', on.ok === true && String(on.result).startsWith('PR 뒤 자동화 켬'), on.result);
+  issues.push(ISSUE2);
+  const scan2 = await api('POST', `/api/issues-command?cmd=${encodeURIComponent('스캔')}`);
+  // 주기 스캔(2분)이 먼저 집었을 수도 있다 — 그때는 0건이고 세션은 이미 있다
+  const ov2 = await api('GET', '/api/agent/overview');
+  const id2: number = (ov2.sessions as SessionJson[]).find((x) => x.issueNumber === 2)?.id ?? 2;
+  check('두 번째 이슈를 큐에 넣는다', scan2.result === '이슈 스캔 완료 — 1건 큐 추가.' || (ov2.sessions as SessionJson[]).some((x) => x.issueNumber === 2), scan2.result);
+  let t = await waitFor(['DESIGN_WAIT', 'REVIEW_WAIT', 'CI_WAIT', 'PR_FIXING', 'MERGE_WAIT'], id2);
+  if (t.state === 'DESIGN_WAIT') {
+    await api('POST', '/api/issues-reply', { text: '진행', sessionId: String(id2) });
+    t = await waitFor(['REVIEW_WAIT', 'CI_WAIT', 'PR_FIXING', 'MERGE_WAIT'], id2);
+  }
+  if (t.state === 'REVIEW_WAIT') {
+    await api('POST', '/api/issues-reply', { text: '진행', sessionId: String(id2) });
+    // PR 확인은 1분마다라, 푸시 직후 확인이 돌면 CI_WAIT 를 1초 안에 지나칠 수 있다
+    t = await waitFor(['CI_WAIT', 'PR_FIXING', 'MERGE_WAIT'], id2);
+  }
+  check('PR 을 올리고 CI 를 지켜본다(PR 단계)', ['CI_WAIT', 'PR_FIXING', 'MERGE_WAIT'].includes(t.state) && t.prAutomation, `${t.state} ${t.lastError ?? ''}`);
+  const pr2 = pulls.find((p) => p.number === t.prNumber);
+  const firstHead = pr2?.firstHead ?? '';
+  check('Draft 가 아닌 PR', pr2 !== undefined && !pr2.draft && pr2.base === 'main', pr2 === undefined ? '' : `#${pr2.number} ${pr2.head} → ${pr2.base}`);
+  check('PR 제목에 Draft: 가 없다', !String(requests.filter((r) => r.path === `/repos/${REPO}/pulls`).at(-1)?.body?.title ?? '').startsWith('Draft: '));
+  check('세션에 PR 번호·전체 SHA 를 남겼다', /^[0-9a-f]{40}$/.test(firstHead) && (t.state === 'MERGE_WAIT' || t.headSha === firstHead), `${t.prNumber ?? '-'} ${t.headSha ?? ''}`);
+  check('작업트리를 남겼다', existsSync(join(home, 'work', 'acme__demo__wt', 'issue-2')));
+  if (t.state === 'CI_WAIT') {
+    const ovCi = await api('GET', '/api/agent/overview');
+    check('CI 확인 중에는 칸을 쥐지 않는다', ovCi.prAutomation === true && ovCi.prIds.includes(id2) && !ovCi.slotIds.includes(id2));
+  }
+  const fixSession = t.claudeSessionId;
+  // 머리글은 실패 로그에만 나오므로 처음 head 에는 있을 수 없다(가짜 CI 가 반드시 실패한다)
+  check('처음 head 는 CI 검사에 걸린다', firstHead !== '' && policyErrors(firstHead).includes('greet.js'), firstHead === '' ? '' : policyErrors(firstHead).join(', '));
+
+  if (t.state === 'CI_WAIT') {
+    // 1분 확인이 검사 실패를 보고 같은 수정 세션이 고친다
+    t = await waitFor(['PR_FIXING', 'MERGE_WAIT'], id2, 4 * 60_000);
+  }
+  check('CI 실패를 보고 PR 수정을 시작한다(PR_FIXING)', t.state === 'PR_FIXING', `${t.state} ${t.waitReason ?? t.lastError ?? ''}`);
+  if (t.state === 'PR_FIXING') {
+    const detail = JSON.parse(t.ciDetail ?? 'null') as {
+      headSha: string;
+      presence: { kind: string; names: string[] } | null;
+      failure: { names: string[]; logs: { name: string; tail: string | null }[] } | null;
+    } | null;
+    check('CI 판정: 실패(1회차를 셌다)', t.ciState === 'failure' && t.ciFixRounds === 1, `${t.ciState} ${t.ciFixRounds}회`);
+    check('CI 유무: 워크플로로 판정', detail?.presence?.kind === 'workflow' && detail.presence.names.includes('.github/workflows/ci.yml'), JSON.stringify(detail?.presence ?? null));
+    check('실패 로그 끝을 받았다', (detail?.failure?.logs[0]?.tail ?? '').includes(HEADER), detail?.failure?.names.join(', ') ?? '');
+    check('넘겨받은 로그 주소에는 토큰을 보내지 않는다', logFetches.length >= 1 && logFetches.every((a) => a === null), `${logFetches.length}회`);
+    t = await waitFor(['CI_WAIT', 'MERGE_WAIT'], id2, 8 * 60_000);
+    if (t.state === 'CI_WAIT' && pr2 !== undefined) {
+      // 새 head 로 CI 를 다시 기다리는 동안 재시작해도 PR 확인을 이어 간다
+      check('수정 커밋의 head 로 CI 를 다시 기다린다', t.headSha !== firstHead && t.headSha === headOf(pr2), t.headSha ?? '');
+      await restart();
+      const r = await session(id2);
+      check('CI_WAIT 에서 재시작해도 세션이 남는다', r !== null && (r.state === 'CI_WAIT' || r.state === 'MERGE_WAIT') && r.headSha === t.headSha, r?.state ?? '없음');
+    } else {
+      console.log('    (CI_WAIT 를 1초 안에 지나쳐 이번에는 CI_WAIT 재시작을 건너뜀)');
+    }
+  }
+  t = await waitFor(['MERGE_WAIT'], id2, 4 * 60_000);
+  check('CI 통과 → 병합 대기', t.state === 'MERGE_WAIT' && t.waitReason === 'CI 통과 — 리뷰 미구현, 사람 확인', t.waitReason ?? t.lastError ?? '');
+
+  if (t.state === 'MERGE_WAIT' && pr2 !== undefined) {
+    check('CI 수정 1회', t.ciFixRounds === 1 && t.ciState === 'success', `${t.ciFixRounds}회 ${t.ciState}`);
+    check('세션의 head 가 원격 PR 브랜치 head 다', t.headSha === headOf(pr2), t.headSha ?? '');
+    const count = Number(git(origin, 'rev-list', '--count', `main..${pr2.head}`).trim());
+    check('같은 브랜치에 커밋을 더했다(강제 푸시 없이)', count >= 2 && gitOk(origin, 'merge-base', '--is-ancestor', firstHead, pr2.head), `커밋 ${count}개`);
+    const subject = git(origin, 'log', '-1', '--format=%s', pr2.head).trim();
+    check('CI 수정 커밋 메시지', subject === 'fix: CI 실패 수정 (#2, 1회차)', subject);
+    check('수정 세션이 로그에 적힌 머리글을 넣었다', policyErrors(headOf(pr2)).length === 0, git(origin, 'show', `${headOf(pr2)}:greet.js`).split('\n')[0] ?? '');
+    check('같은 수정 세션을 이어 썼다', fixSession !== null && t.claudeSessionId === fixSession);
+    const evs = await events(id2);
+    const run = evs.find((e) => (e.message ?? '').startsWith('▶ CI 수정 1회차 시작'));
+    check('활동 로그: CI 수정 1회차(세션 이어서)', run !== undefined && (run.message ?? '').includes('세션 이어서'), run?.message ?? '');
+    if (run !== undefined) {
+      const full = await api('GET', `/api/agent/events/${run.id}`);
+      check('CI 수정 프롬프트에 실패 로그가 실렸다', String(full?.detail ?? '').includes(HEADER));
+    }
+    check('PR 확인은 GraphQL 에 토큰을 싣는다', graphqlAuth.length >= 2 && graphqlAuth.every(Boolean), `${graphqlAuth.length}회`);
+    const ov = await api('GET', '/api/agent/overview');
+    check('병합 대기는 칸을 쥐지 않는다', ov.prIds.includes(id2) && !ov.slotIds.includes(id2));
+
+    // 병합 대기에서 재시작: 그대로 기다리고, 새 조립의 첫 PR 확인(20초 뒤)도 병합 대기를 건드리지 않는다
+    const before = graphqlAuth.length;
+    await restart();
+    await Bun.sleep(25_000);
+    const kept = await session(id2);
+    check('MERGE_WAIT 에서 재시작해도 병합 대기가 남는다', kept?.state === 'MERGE_WAIT' && kept.headSha === t.headSha && kept.waitReason === t.waitReason, kept?.state ?? '없음');
+    check('재시작 뒤 새 조립이 PR 을 다시 확인했다', graphqlAuth.length > before, `${graphqlAuth.length - before}회`);
+    check('활동 로그: 재기동 뒤 이어 감', (await events(id2)).some((e) => (e.message ?? '').startsWith('봇 재기동 — PR 확인·병합 대기를 이어 갑니다')));
+
+    const head = t.headSha ?? '';
+    const refused = await api('POST', '/api/issues-merge', { sessionId: String(id2), sha: head });
+    check('화면 밖(Origin 없음) 병합 요청은 받지 않는다', refused.ok === false && merges.length === 0, refused.result);
+    const wrong = head === firstHead ? 'f'.repeat(40) : firstHead;
+    const stale = await api('POST', '/api/issues-merge', { sessionId: String(id2), sha: wrong }, { Origin: BASE });
+    check('보여 준 것과 다른 SHA 의 병합 요청은 받지 않는다', stale.ok === false && String(stale.result).includes('PR head 가 바뀌었습니다') && merges.length === 0, stale.result);
+    const viaReply = await api('POST', '/api/issues-reply', { text: '병합', sessionId: String(id2) });
+    await Bun.sleep(1500);
+    check('입력칸의 「병합」은 병합하지 않는다', merges.length === 0 && (await session(id2))?.state === 'MERGE_WAIT', viaReply.result);
+    const accepted = await api('POST', '/api/issues-merge', { sessionId: String(id2), sha: head }, { Origin: BASE });
+    check('병합 버튼 요청을 받는다', accepted.ok === true, accepted.result);
+    t = await waitFor(['DONE'], id2, 2 * 60_000);
+    check('병합 뒤 완료(human_button)', t.state === 'DONE' && t.mergeKind === 'human_button', `${t.state} ${t.mergeKind ?? ''} ${t.lastError ?? ''}`);
+    check('보여 준 head 로 병합했다(저장소 허용 방식 merge)', merges.length === 1 && merges[0]!.sha === head && merges[0]!.method === 'merge', JSON.stringify(merges));
+    check('이슈에 병합 코멘트를 남겼다', requests.some((r) => r.method === 'POST' && r.path === `/repos/${REPO}/issues/2/comments` && String(r.body?.body ?? '').includes('`main` 에 병합됨')));
+    check('이슈를 닫았다', requests.some((r) => r.method === 'PATCH' && r.path === `/repos/${REPO}/issues/2` && r.body?.state === 'closed'));
+    check('브랜치를 지웠다', git(origin, 'branch', '--list', pr2.head).trim() === '');
+    check('작업트리를 치웠다', !existsSync(join(home, 'work', 'acme__demo__wt', 'issue-2')));
+  }
+
   check('실시간 이벤트를 받았다', streamed > 10, `${streamed}건`);
   const status = await api('GET', '/api/system/status');
-  check('끝난 뒤에는 바쁘지 않다', status.busy === 0);
+  check('끝난 뒤에는 바쁘지 않다', status.busy === 0, String(status.busy));
 } catch (e) {
   check('끝까지 돈다', false, (e as Error).message);
-  const s = await session().catch(() => null);
+  const s = await session(watching).catch(() => null);
   if (s !== null) {
-    console.log(`    세션 상태 ${s.state}, 오류: ${s.lastError ?? '(없음)'}`);
+    console.log(`    세션 ${watching} 상태 ${s.state}, 까닭: ${s.waitReason ?? '(없음)'}, 오류: ${s.lastError ?? '(없음)'}`);
   }
 }
 
+if (unknownPaths.size > 0) {
+  console.log(`\n(가짜 GitHub 가 404 로 답한 경로: ${[...unknownPaths].join(', ')})`);
+}
+console.log(`걸린 시간: ${Math.round((Date.now() - startedAt) / 1000)}초`);
+
 if (process.argv.includes('--serve')) {
-  // 돌린 결과를 화면으로 본다(스테퍼·활동 로그·검증·Diff). Ctrl+C 로 끝낸다
-  console.log(`\n화면: ${BASE}/agent#s=1  (Ctrl+C 로 끝낸다)`);
+  // 돌린 결과를 화면으로 본다(스테퍼·PR 탭·활동 로그·검증·Diff). Ctrl+C 로 끝낸다
+  console.log(`\n화면: ${BASE}/agent#s=2  (Ctrl+C 로 끝낸다)`);
   await new Promise<void>((done) => {
     process.on('SIGINT', done);
     process.on('SIGTERM', done);
