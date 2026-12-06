@@ -999,6 +999,19 @@ describe('CI 가 없을 때 로컬 검사(S10)', () => {
     expect(lastSent(h)).toContain('CI 없음 — 검사 명령 통과: npm test');
   });
 
+  test('검사 명령이 시작조차 못 하면(실행 불가 — 건너뜀) 수정 회차를 쓰지 않고 병합 대기', async () => {
+    const h = setup();
+    h.verifier.command = 'npm test';
+    h.verifier.local = { name: '검사 명령: npm test', ok: true, skipped: true, output: '실행 불가(spawn sh ENOENT) — 건너뜀', elapsedMs: 0 };
+    await toCiWait(h);
+    const runsBefore = h.agent.requests.length;
+    await noCiCheck(h);
+    const s = h.session(1);
+    expect(s).toMatchObject({ state: 'MERGE_WAIT', ciState: 'none', ciFixRounds: 0, waitReason: '검사 명령을 실행하지 못함 — 실행 불가(spawn sh ENOENT) — 건너뜀' });
+    expect(h.agent.requests).toHaveLength(runsBefore); // 돌지도 않은 명령을 고치라고 하지 않는다
+    expect(h.verifier.commandRuns).toHaveLength(1);
+  });
+
   test('검사 명령이 실패하면 수정 차례, 같은 head 로는 다시 돌리지 않는다', async () => {
     const h = setup();
     h.verifier.command = 'npm test';

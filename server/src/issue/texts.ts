@@ -480,6 +480,15 @@ export function isCiReason(reason: string | null | undefined): boolean {
   );
 }
 
+/**
+ * CI 가 없어 돌리려던 검사 명령이 시작조차 못 했다(셸을 띄우지 못함 — 검사의 「실행 불가 — 건너뜀」). 통과도 실패도 아니니
+ * 수정 회차를 쓰지 않고 사람에게(고칠 코드가 아니라 실행 환경의 문제다).
+ */
+export function reasonLocalNotRun(output: string): string {
+  const why = output.trim().split('\n')[0] ?? '';
+  return `검사 명령을 실행하지 못함${why === '' ? '' : ` — ${why.length > 160 ? `${why.slice(0, 160)}…` : why}`}`;
+}
+
 export function reasonFixMax(max: number): string {
   return `CI 실패 — 자동 수정 ${max}회를 다 씀`;
 }
