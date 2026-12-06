@@ -6,6 +6,7 @@ import {
   ciFailureText,
   graphqlUrl,
   jobIdOf,
+  matchList,
   mergePages,
   parseCiDetail,
   parsePullStatusPage,
@@ -222,6 +223,95 @@ describe('워크플로 파일(§2-1)', () => {
     expect(workflowApplies(w('    paths: ["server/**"]'), 'pull_request', 'main', changed)).toBe(false);
     expect(workflowApplies(w('    paths-ignore: ["docs/**"]'), 'pull_request', 'main', ['docs/a.md'])).toBe(false);
     expect(workflowApplies(w('    paths-ignore: ["docs/**"]'), 'pull_request', 'main', changed)).toBe(true);
+  });
+
+  test('거르기 패턴: GitHub 문서의 예 — glob 과 뜻이 같은 것은 판정하고, 갈리는 것은 모름(null)', () => {
+    const cases: [string, string, boolean | null][] = [
+      // 브랜치
+      ['feature/*', 'feature/my-branch', true],
+      ['feature/*', 'feature/a/b', false],
+      ['feature/**', 'feature/a/b', true],
+      ['main', 'main', true],
+      ['releases/mona-the-octocat', 'main', false],
+      ['*', 'main', true],
+      ['*', 'releases/1', false],
+      ['**', 'all/the/branches', true],
+      ['*feature', 'mona-feature', true],
+      ['v2*', 'v2.9', true],
+      ['v2*', 'v1.9', false],
+      ['v[12].[0-9]', 'v1.9', true],
+      // 경로
+      ['*', 'README.md', true],
+      ['*', '.gitignore', true],
+      ['*.jsx?', 'page.js', null], // ? = 앞 글자 0~1회
+      ['**', 'js/index.js', true],
+      ['*.js', 'app.js', true],
+      ['*.js', 'js/app.js', false],
+      ['**.js', 'src/js/app.js', null], // GitHub 은 맞다(glob 은 아니다)
+      ['docs/*', 'docs/README.md', true],
+      ['docs/*', 'docs/a/b.md', false],
+      ['docs/**', 'docs/mona/octocat.txt', true],
+      ['docs/**/*.md', 'docs/hello.md', true],
+      ['docs/**/*.md', 'docs/a/markdown/file.md', true],
+      ['**/docs/**', 'docs/hello.md', true],
+      ['**/docs/**', 'dir/docs/my-file.txt', true],
+      ['**/README.md', 'README.md', true],
+      ['**/README.md', 'js/README.md', true],
+      ['**/*src/**', 'my-src/code/js/app.js', true],
+      ['**/*-post.md', 'path/their-post.md', true],
+      ['**/migrate-*.sql', 'db/sept/migrate-v1.sql', true],
+      ['**/migrate-*.sql', 'db/schema.sql', false],
+      // 뜻이 갈리는 문법
+      ['v[12].[0-9]+.[0-9]+', 'v1.10.1', null], // + = 앞 글자 1회 이상
+      ['releases/**-alpha', 'releases/beta/3-alpha', null],
+      ['a**', 'a/b', null],
+      ['***', 'a/b', null],
+      ['{main,develop}', 'main', null], // GitHub 에는 묶음이 없다
+      ['[!a]bc', 'xbc', null],
+      ['[^a]bc', 'xbc', null],
+      ['[ab', 'a', null],
+      ['a\\*', 'a*', null],
+      ['', '', null],
+    ];
+    for (const [pattern, value, expected] of cases) {
+      expect([pattern, value, matchList([pattern], value)]).toEqual([pattern, value, expected]);
+    }
+  });
+
+  test('거르기 목록: ! 는 순서대로, 모르는 패턴이 결과를 바꿀 수 있을 때만 모름', () => {
+    expect(matchList(['*.md', '!README.md'], 'README.md')).toBe(false);
+    expect(matchList(['*.md', '!README.md'], 'a.md')).toBe(true);
+    expect(matchList(['*.md', '!README.md', 'README*'], 'README.md')).toBe(true);
+    expect(matchList([], 'main')).toBe(false);
+    // 모르는 패턴 뒤에 확실히 맞는 것이 오면 확정된다
+    expect(matchList(['**.js', 'src/**'], 'src/a.js')).toBe(true);
+    expect(matchList(['**.js', 'docs/**'], 'src/a.js')).toBeNull();
+    expect(matchList(['**', '!**.js'], 'src/a.js')).toBeNull(); // 빠졌을 수도 있다
+    expect(matchList(['docs/**', '!**.js'], 'src/a.js')).toBe(false); // 뺄 것이 없었다
+    expect(matchList(['**.js', '!src/**'], 'src/a.js')).toBe(false);
+    // 글이 아닌 항목(YAML 이 숫자로 읽은 `1.0`)은 원래 글자를 모른다
+    expect(matchList([1], '1.0')).toBeNull();
+    expect(matchList(['!!a'], 'a')).toBe(false); // 뺄 것이 없으면 그대로 안 맞음
+  });
+
+  test('모르는 패턴은 워크플로가 도는 쪽으로 읽는다 — branches·paths 와 -ignore 모두', () => {
+    const w = (f: string, event = 'pull_request') => `on:\n  ${event}:\n${f}\njobs: {}`;
+    // 그대로 glob 에 넘기면 「안 맞음」이던 것들(GitHub 에서는 돈다)
+    expect(workflowApplies(w('    paths: ["**.ts"]'), 'pull_request', 'main', ['src/a.ts'])).toBe(true);
+    expect(workflowApplies(w('    branches: ["v[12].[0-9]+.[0-9]+"]'), 'pull_request', 'v1.10.1', changed)).toBe(true);
+    expect(workflowApplies(w('    branches: ["release/**-rc"]', 'push'), 'push', 'release/2/1-rc', changed)).toBe(true);
+    // 모르는 ! 패턴이 뺐을 수도 있는 경우에도 돈다고 본다
+    expect(workflowApplies(w('    paths: ["**", "!**.md"]'), 'pull_request', 'main', ['docs/a.md'])).toBe(true);
+    expect(workflowApplies(w('    branches: ["**", "!rel+"]'), 'pull_request', 'main', changed)).toBe(true);
+    // -ignore: 확실히 빠질 때만 돌지 않는다
+    expect(workflowApplies(w('    branches-ignore: ["{main,develop}"]'), 'pull_request', 'main', changed)).toBe(true);
+    expect(workflowApplies(w('    branches-ignore: [main]'), 'pull_request', 'main', changed)).toBe(false);
+    expect(workflowApplies(w('    paths-ignore: ["**.md"]'), 'pull_request', 'main', ['docs/a.md'])).toBe(true);
+    expect(workflowApplies(w('    paths-ignore: ["**/*.md", "**.txt"]'), 'pull_request', 'main', ['docs/a.md', 'b/c.txt'])).toBe(true);
+    expect(workflowApplies(w('    paths-ignore: ["**/*.md"]'), 'pull_request', 'main', ['docs/a.md'])).toBe(false);
+    // 확실히 안 맞는 것은 그대로 돌지 않는다
+    expect(workflowApplies(w('    paths: ["server/**", "!**/*.md"]'), 'pull_request', 'main', ['docs/a.md'])).toBe(false);
+    expect(workflowApplies(w('    paths: ["**.ts"]'), 'pull_request', 'main', [])).toBe(false); // 바꾼 파일이 없다
   });
 
   test('types 에 opened·synchronize·reopened 가 없으면 돌지 않는다, 못 읽는 YAML 은 돈다고 본다', () => {
