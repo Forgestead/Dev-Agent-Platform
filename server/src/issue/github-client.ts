@@ -155,7 +155,7 @@ export type MergeOutcome =
 export const TIMEOUT_MS = 20_000;
 /** 작업 로그에서 읽는 상한(끝부분만 남긴다). */
 export const MAX_LOG_BYTES = 2 * 1024 * 1024;
-/** 작업 로그를 받으며 버리는 것까지 합친 상한 — 넘으면 거기까지의 끝부분을 쓴다. */
+/** 작업 로그를 받으며 버리는 것까지 합친 상한 — 넘으면 로그 없음으로 본다(거기까지의 끝은 로그의 끝이 아니다). */
 const MAX_LOG_STREAM_BYTES = 64 * 1024 * 1024;
 /** GraphQL `mergeStateStatus` 가 미리보기 머리글을 요구하는 GHES 를 위해 붙인다(§14 Q5 실측 전의 안전한 쪽). */
 const GRAPHQL_ACCEPT = 'application/vnd.github.merge-info-preview+json, application/vnd.github+json';
@@ -523,7 +523,8 @@ export class GitHubClient {
 
   /**
    * Actions 작업 로그의 끝 `lines` 줄(정한 것 (p)). GitHub 가 넘겨주는 주소(서명된 임시 주소)를 **토큰 없이** 받는다 —
-   * https 일 때만(시험의 로컬 http 주소는 예외). 끝 `MAX_LOG_BYTES` 만 남긴다. 어떤 실패든 null(로그 없이도 체크 이름으로 고친다).
+   * https 일 때만(시험의 로컬 http 주소는 예외). 끝 `MAX_LOG_BYTES` 만 남긴다. 어떤 실패든, 로그가 받는 상한(64MB)을 넘어 끝까지
+   * 읽지 못해도 null(로그 없이도 체크 이름으로 고친다).
    */
   async jobLogTail(repo: string, jobId: number, lines: number): Promise<string | null> {
     try {
@@ -547,7 +548,7 @@ export class GitHubClient {
           return null;
         }
         const bytes = await readTail(response, MAX_LOG_BYTES, MAX_LOG_STREAM_BYTES);
-        return tailLines(new TextDecoder().decode(bytes), lines);
+        return bytes === null ? null : tailLines(new TextDecoder().decode(bytes), lines);
       } finally {
         limit.clear();
       }
@@ -797,10 +798,11 @@ async function readCapped(response: Response, max: number): Promise<Uint8Array> 
 }
 
 /**
- * 본문의 끝부분만 읽는다: 조각을 이어 붙이다 `keep` 바이트를 넘으면 앞을 버리고, 받은 합계가 `maxStream` 을 넘으면
- * 읽기를 멈추고 지금까지의 끝을 쓴다(큰 로그로 메모리·시간을 쓰지 않게).
+ * 본문의 끝부분만 읽는다: 조각을 이어 붙이다 `keep` 바이트를 넘으면 앞을 버린다. 받은 합계가 `maxStream` 을 넘으면
+ * 읽기를 멈추고 null 을 돌려준다(큰 로그로 메모리·시간을 쓰지 않게) — 거기까지의 끝은 로그의 끝이 아니라 가운데라,
+ * 실패 원인이 든 끝인 것처럼 내주지 않는다.
  */
-async function readTail(response: Response, keep: number, maxStream: number): Promise<Uint8Array> {
+export async function readTail(response: Response, keep: number, maxStream: number): Promise<Uint8Array | null> {
   if (response.body === null) {
     return new Uint8Array(0);
   }
@@ -822,7 +824,7 @@ async function readTail(response: Response, keep: number, maxStream: number): Pr
     }
     if (total > maxStream) {
       await reader.cancel().catch(() => undefined);
-      break;
+      return null;
     }
   }
   const out = new Uint8Array(held);

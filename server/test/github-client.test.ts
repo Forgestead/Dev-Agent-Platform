@@ -12,6 +12,7 @@ import {
   isTrustedAssociation,
   ownerRepo,
   pickMethod,
+  readTail,
 } from '../src/issue/github-client.ts';
 import { FakeGitHubServer, json } from './support/fake-github.ts';
 
@@ -535,6 +536,24 @@ describe('PR 뒤 자동화 호출', () => {
       .on('GET /repos/own/repo/actions/jobs/58/logs', json(302, '', { Location: `${server.url}/blob/58.txt` }))
       .on('GET /blob/58.txt', { status: 200, body: big });
     expect(await client().jobLogTail('own/repo', 58, 1)).toBe('last line');
+  });
+
+  test('작업 로그: 받는 상한을 넘으면 거기까지의 끝을 로그의 끝인 것처럼 주지 않는다(null)', async () => {
+    const body = (chunks: string[]) => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const c of chunks) {
+          controller.enqueue(new TextEncoder().encode(c));
+        }
+        controller.close();
+      },
+    }));
+    const text = (bytes: Uint8Array | null) => (bytes === null ? null : new TextDecoder().decode(bytes));
+    // 상한 안: 끝 keep 바이트
+    expect(text(await readTail(body(['aaaa', 'bbbb', 'cc']), 4, 10))).toBe('bbcc');
+    expect(text(await readTail(body(['aaaa', 'bbbb', 'cc']), 100, 10))).toBe('aaaabbbbcc');
+    // 상한을 넘음: 앞 12바이트의 끝('cccc')은 로그의 끝('END')이 아니다
+    expect(await readTail(body(['aaaa', 'bbbb', 'cccc', 'END']), 4, 10)).toBeNull();
+    expect(text(await readTail(new Response(null), 4, 10))).toBe('');
   });
 
   test('병합: sha·방식을 보내고 응답 코드를 나눈다', async () => {
