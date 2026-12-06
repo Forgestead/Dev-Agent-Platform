@@ -11,6 +11,7 @@ import {
   addLiveEvent,
   branchUrl,
   byId,
+  diffHeadView,
   filterChoices,
   fontIndex,
   hashSession,
@@ -761,6 +762,38 @@ describe('PR 뒤 자동화(3.5.0)', () => {
     expect(prView(pr({ ciState: null, ciDetail: null }), T0)).toMatchObject({ ci: 'CI 확인 전', ciCls: 'gray', stale: null });
     // head 를 모르는 옛 행은 그대로 믿는다
     expect(prView(pr({ headSha: null }), T0)?.checks).toHaveLength(2);
+  });
+
+  test('Diff 탭 머리: PR 단계의 diff 는 어느 커밋의 것인지, 이 PC 에 없으면 GitHub 에서 보라고, 세션의 head 와 다르면 묵은 응답', () => {
+    const NEXT = 'ddddddd' + '1'.repeat(33);
+    // 작업트리·커밋 diff(PR 단계가 아님)는 머리 없음
+    expect(diffHeadView({ head: null, missing: false }, pr())).toBeNull();
+    expect(diffHeadView({}, pr())).toBeNull(); // 두 칸이 없는 응답
+    // 범위 diff: 「병합 abc1234」 버튼과 맞춰 볼 커밋
+    expect(diffHeadView({ head: SHA, missing: false }, pr())).toEqual({
+      kind: 'head',
+      sha7: 'abc1234',
+      full: SHA,
+      now: null,
+      text: 'PR 의 전체 변경(develop 와의 차이)',
+      prUrl: 'https://github.com/acme/shop/pull/34',
+    });
+    expect(mergeCardView(pr()).sha7).toBe('abc1234');
+    // 다른 사람의 커밋이 들어왔는데 이 PC 에 그 커밋이 없다: 다른 커밋의 diff 로 대신하지 않는다
+    const other = pr({ headSha: NEXT, ciState: null, waitReason: '다른 커밋이 들어옴(ddddddd) — 받아들일지 정해 주세요' });
+    const missing = diffHeadView({ head: NEXT, missing: true }, other)!;
+    expect(missing).toMatchObject({ kind: 'missing', sha7: 'ddddddd', full: NEXT, prUrl: 'https://github.com/acme/shop/pull/34' });
+    expect(missing.text).toContain('head ddddddd 의 변경이 없어');
+    expect(missing.text).toContain('GitHub 에서 변경 내용을 확인하세요');
+    expect(diffHeadView({ head: NEXT, missing: true }, { ...other, prUrl: 'javascript:alert(1)' })?.prUrl).toBeNull(); // 링크는 http(s) 만
+    expect(diffHeadView({ head: null, missing: true }, other)).toMatchObject({ kind: 'missing', sha7: 'ddddddd' }); // SHA 가 빠진 응답은 세션의 head 로
+    // 받은 diff 가 세션의 지금 head 와 다른 커밋의 것(그 사이 head 가 바뀜) — 못 받은 것보다 먼저 알린다
+    const stale = diffHeadView({ head: SHA, missing: false }, other)!;
+    expect(stale).toMatchObject({ kind: 'mismatch', sha7: 'abc1234', now: 'ddddddd' });
+    expect(stale.text).toContain('head abc1234 의 것인데 세션의 지금 head 는 ddddddd');
+    expect(diffHeadView({ head: SHA, missing: true }, other)?.kind).toBe('mismatch');
+    // head 를 모르는 세션(옛 행)은 받은 것을 그대로 보인다
+    expect(diffHeadView({ head: SHA, missing: false }, pr({ headSha: null }))?.kind).toBe('head');
   });
 
   test('병합 카드: 보호 규칙에 막혔거나 충돌이면 알리고, 확인 글에 SHA·기준 브랜치, CI 줄은 지금 head 의 것만', () => {

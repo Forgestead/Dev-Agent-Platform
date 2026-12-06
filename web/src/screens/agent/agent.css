@@ -193,6 +193,10 @@
 .scr-agent .term .none { color: #5b667d; padding: 10px 6px; }
 
 /* ---------- Diff: 파일마다 접히는 묶음. 본문(줄)은 펼칠 때 그린다 — 큰 diff 에서도 처음엔 파일 목록만 DOM 에 있다 ---------- */
+/* Diff 탭 머리: 어느 커밋의 diff 인가(PR 단계) · 못 받았거나 다른 커밋의 것일 때의 안내 */
+.scr-agent .dhead { font-size: 12.5px; color: var(--text2); margin-bottom: 10px; overflow-wrap: anywhere; }
+.scr-agent .dnote { margin-bottom: 10px; overflow-wrap: anywhere; }
+.scr-agent .dnote a { color: inherit; text-decoration: underline; white-space: nowrap; }
 .scr-agent .dbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 12.5px; color: var(--text2); margin-bottom: 10px; }
 .scr-agent .dbar .ttl { flex-basis: 100%; font-family: var(--mono); font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scr-agent .dbar .in { width: 200px; padding: 5px 10px; font-size: 12.5px; }

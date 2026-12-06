@@ -176,7 +176,7 @@ export function Detail({
         {s.prAutomation ? <PrPane s={s} /> : null}
       </div>
       <div className={`pane ${shown === 'diff' ? 'sel' : ''}`} data-pane="diff">
-        <DiffPane sessionId={s.id} version={s.updatedAt} shown={shown === 'diff'} />
+        <DiffPane sessionId={s.id} version={s.updatedAt} shown={shown === 'diff'} session={s} />
       </div>
       <div className={`pane ${shown === 'sub' ? 'sel' : ''}`} data-pane="sub">
         <Subagents events={events} alive={alive} />

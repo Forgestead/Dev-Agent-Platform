@@ -1,4 +1,4 @@
-import type { AgentOverview, CiCheckView, CiDetail, IssueSessionView, OpenIssueItem, OpenIssueList, RunningInfo } from '@api/agent.ts';
+import type { AgentDiff, AgentOverview, CiCheckView, CiDetail, IssueSessionView, OpenIssueItem, OpenIssueList, RunningInfo } from '@api/agent.ts';
 import type { IssueEventView } from '@api/common.ts';
 import { RESEARCH_EVENT_BASE } from '@api/research.ts';
 import type { RepoListItem } from '@api/settings.ts';
@@ -646,6 +646,54 @@ export function mergeConfirm(s: Pick<IssueSessionView, 'projectPath' | 'issueNum
     `${s.projectPath}#${s.issueNumber} 의 PR #${s.prNumber ?? '?'} 를 ${s.baseBranch ?? s.defaultBranch ?? '기준 브랜치'} 에 병합할까요?\n` +
     `head ${sha7(s.headSha)} — PR head 가 이 SHA 그대로일 때만 병합합니다. 병합하면 이슈를 닫고, 설정에 따라 브랜치를 지웁니다.`
   );
+}
+
+/** Diff 탭 머리의 「어느 커밋의 diff 인가」. */
+export interface DiffHeadView {
+  /**
+   * head — PR 단계의 범위 diff, 그 커밋을 보여 준다 · missing — 이 PC 에 그 커밋의 변경이 없다(diff 없음) ·
+   * mismatch — 받은 diff 의 커밋이 세션의 지금 head 와 다르다(다시 읽어야 한다)
+   */
+  readonly kind: 'head' | 'missing' | 'mismatch';
+  /** diff 의 커밋(7자)과 전체 값(`title`) */
+  readonly sha7: string;
+  readonly full: string;
+  /** mismatch 일 때 세션의 지금 head(7자) */
+  readonly now: string | null;
+  readonly text: string;
+  /** GitHub 에서 확인할 PR 주소(http·https 만) */
+  readonly prUrl: string | null;
+}
+
+/**
+ * Diff 탭 머리: PR 단계의 diff(`origin/<기준>...<head>`)면 어느 커밋 기준인지 보여 준다 — 「병합 (SHA 7자)」 버튼과 눈으로 맞춰 보게.
+ * 이 PC 에 그 커밋의 변경이 없으면(`missing` — 다른 사람의 커밋이 들어온 직후) 다른 커밋의 diff 로 대신하지 않고 GitHub 에서 보라고 알린다.
+ * 받은 diff 의 커밋이 세션의 지금 head 와 다르면 `mismatch`(화면이 다시 읽는다). PR 단계가 아니면(작업트리·커밋 diff) null.
+ */
+export function diffHeadView(d: Partial<Pick<AgentDiff, 'head' | 'missing'>>, s: Pick<IssueSessionView, 'headSha' | 'prUrl' | 'baseBranch' | 'defaultBranch'>): DiffHeadView | null {
+  const missing = d.missing === true;
+  const full = d.head || (missing ? s.headSha : null) || null;
+  if (full === null) {
+    return missing ? { kind: 'missing', sha7: '—', full: '', now: null, text: '이 PC 에 PR head 의 변경이 없어 diff 를 보여 주지 못합니다. 병합하기 전에 GitHub 에서 변경 내용을 확인하세요.', prUrl: httpUrl(s.prUrl) } : null;
+  }
+  const base = { sha7: sha7(full), full, prUrl: httpUrl(s.prUrl) };
+  if (s.headSha && s.headSha !== full) {
+    return {
+      ...base,
+      kind: 'mismatch',
+      now: sha7(s.headSha),
+      text: `이 diff 는 head ${sha7(full)} 의 것인데 세션의 지금 head 는 ${sha7(s.headSha)} 입니다 — 「병합」 버튼의 커밋과 다릅니다. 탭을 다시 열어 새로 읽거나 GitHub 에서 확인하세요.`,
+    };
+  }
+  if (missing) {
+    return {
+      ...base,
+      kind: 'missing',
+      now: null,
+      text: `이 PC 에 head ${sha7(full)} 의 변경이 없어 diff 를 보여 주지 못합니다(다른 커밋의 diff 로 대신하지 않습니다). 병합하기 전에 GitHub 에서 변경 내용을 확인하세요.`,
+    };
+  }
+  return { ...base, kind: 'head', now: null, text: `PR 의 전체 변경(${s.baseBranch ?? s.defaultBranch ?? '기준 브랜치'} 와의 차이)` };
 }
 
 // ---------------------------------------------------------------- 서브 에이전트
