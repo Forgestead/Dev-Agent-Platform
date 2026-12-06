@@ -65,7 +65,7 @@ export const PULL_STATUS_QUERY =
   'query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){' +
   'state merged headRefOid mergeStateStatus mergeCommit{oid} commits(last:1){nodes{commit{oid statusCheckRollup{state ' +
   'contexts(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{__typename ' +
-  '... on CheckRun{name status conclusion isRequired(pullRequestNumber:$number) detailsUrl databaseId} ' +
+  '... on CheckRun{name status conclusion isRequired(pullRequestNumber:$number) detailsUrl databaseId checkSuite{status workflowRun{id}}} ' +
   '... on StatusContext{context state isRequired(pullRequestNumber:$number) targetUrl}}}}}}}}}}';
 
 /** contexts 를 읽는 쪽 수 상한(100개씩 — 정한 것 (q)). */
@@ -141,14 +141,18 @@ function readNode(n: unknown): RollupCheck | null {
     return null;
   }
   if (n.__typename === 'CheckRun') {
+    const url = str(n.detailsUrl);
+    // 워크플로 실행이 딸린 suite 만 본다 — 실행이 없는 앱의 suite 는 QUEUED 로 영영 남기도 한다. suite 를 못 읽었으면 「끝남」으로 본다
+    const suite = isRecord(n.checkSuite) ? n.checkSuite : null;
     return {
       kind: 'run',
       name: str(n.name) ?? '',
       status: str(n.status),
       conclusion: str(n.conclusion),
       required: n.isRequired === true,
-      url: str(n.detailsUrl),
+      url,
       runId: typeof n.databaseId === 'number' ? n.databaseId : null,
+      suiteRunning: suite !== null && isRecord(suite.workflowRun) && suite.status !== 'COMPLETED',
     };
   }
   if (n.__typename === 'StatusContext') {
@@ -192,6 +196,8 @@ export function checkOutcome(c: RollupCheck): 'pass' | 'pending' | 'fail' {
 /**
  * rollup 판정(§2-2): 필수 체크(보호 규칙의 이름 + GraphQL isRequired)가 있으면 그것만, 없으면 생긴 체크 전부를 본다.
  * 하나라도 실패면 실패, 아직 안 생긴 필수·진행 중이 있으면 진행 중, 다 읽지 못했으면(500개 넘음) 통과로 치지 않는다.
+ * 통과한 체크라도 그 워크플로 실행이 끝나지 않았으면(`suiteRunning`) 진행 중이다 — Actions 는 작업이 시작될 때 체크를 만들어서,
+ * `needs:` 로 이어진 뒤 작업의 체크가 아직 없는 틈에는 「있는 체크가 모두 통과」로 보인다.
  */
 export function rollupVerdict(checks: readonly RollupCheck[], requiredNames: readonly string[], truncated: boolean): CiVerdict {
   const required = [...new Set([...requiredNames, ...checks.filter((c) => c.required).map((c) => c.name)])];
@@ -213,6 +219,8 @@ export function rollupVerdict(checks: readonly RollupCheck[], requiredNames: rea
       waiting.push(name);
     } else if (outcomes.includes('fail')) {
       failed.push(same.find((c) => checkOutcome(c) === 'fail')!);
+    } else if (same.some((c) => c.suiteRunning === true)) {
+      waiting.push(`${name} (워크플로 진행 중)`);
     }
   }
   // 하나라도 실패면 나머지를 기다리지 않는다 — 다음 푸시가 체크를 처음부터 다시 돌린다

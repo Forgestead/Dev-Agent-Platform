@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
+  PULL_STATUS_QUERY,
   checkOutcome,
   ciFailureText,
   graphqlUrl,
@@ -47,7 +48,7 @@ describe('GraphQL 상태 읽기', () => {
     expect(p.next).toBe('CUR1');
     expect(p.status).toMatchObject({ state: 'OPEN', merged: false, headRefOid: HEAD, mergeStateStatus: 'CLEAN', mergeCommitSha: null, truncated: false });
     expect(p.status.checks).toEqual([
-      { kind: 'run', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', required: true, url: 'https://github.com/o/r/actions/runs/9/job/77', runId: 77 },
+      { kind: 'run', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', required: true, url: 'https://github.com/o/r/actions/runs/9/job/77', runId: 77, suiteRunning: false },
       { kind: 'status', name: 'ci/jenkins', status: null, conclusion: 'PENDING', required: false, url: 'https://jenkins/x', runId: null },
     ]);
   });
@@ -67,6 +68,20 @@ describe('GraphQL 상태 읽기', () => {
     expect(() => parsePullStatusPage({ errors: [{ message: 'Field mergeStateStatus requires preview' }] })).toThrow('GraphQL 오류: Field mergeStateStatus requires preview');
     expect(() => parsePullStatusPage({ data: { repository: { pullRequest: null } } })).toThrow('PR 을 찾지 못했습니다');
     expect(() => parsePullStatusPage('x')).toThrow();
+  });
+
+  test('워크플로 실행이 끝나지 않은 체크를 표시한다 — 실행이 없는 suite·suite 가 없는 응답은 끝난 것으로', () => {
+    expect(PULL_STATUS_QUERY).toContain('checkSuite{status workflowRun{id}}');
+    const node = (checkSuite: unknown) => ({ __typename: 'CheckRun', name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS', isRequired: false, detailsUrl: null, databaseId: 1, checkSuite });
+    const running = (checkSuite: unknown) => parsePullStatusPage(page([node(checkSuite)])).status.checks[0]!.suiteRunning;
+    expect(running({ status: 'IN_PROGRESS', workflowRun: { id: 'WFR_1' } })).toBe(true);
+    expect(running({ status: 'QUEUED', workflowRun: { id: 'WFR_1' } })).toBe(true);
+    expect(running({ status: 'COMPLETED', workflowRun: { id: 'WFR_1' } })).toBe(false);
+    // 워크플로 실행이 없는 앱의 suite 는 QUEUED 로 남아도 기다리지 않는다
+    expect(running({ status: 'QUEUED', workflowRun: null })).toBe(false);
+    // suite 를 주지 않는 응답(가짜 GitHub·옛 GHES)
+    expect(running(undefined)).toBe(false);
+    expect(running(null)).toBe(false);
   });
 
   test('쪽 합치기: 체크를 잇고 다 읽지 못했는지 단다', () => {
@@ -103,6 +118,21 @@ describe('rollup 판정', () => {
     expect(rollupVerdict([run('lint', 'COMPLETED', 'FAILURE', { required: true }), run('test', 'COMPLETED', 'SUCCESS')], [], false).kind).toBe('failure');
     // 필수만 있고 체크가 하나도 없으면 none 이 아니라 진행 중(기다린다)
     expect(rollupVerdict([], ['test'], false)).toEqual({ kind: 'pending', waiting: ['test'] });
+  });
+
+  test('통과한 체크라도 워크플로 실행이 끝나지 않았으면 진행 중 — 뒤 작업(needs)의 체크가 아직 없는 틈', () => {
+    const building = run('build', 'COMPLETED', 'SUCCESS', { suiteRunning: true });
+    expect(rollupVerdict([building], [], false)).toEqual({ kind: 'pending', waiting: ['build (워크플로 진행 중)'] });
+    // 실행이 끝나면 통과
+    expect(rollupVerdict([run('build', 'COMPLETED', 'SUCCESS', { suiteRunning: false }), run('test', 'COMPLETED', 'SUCCESS')], [], false)).toEqual({ kind: 'success' });
+    // 실패는 실행이 끝나기를 기다리지 않는다
+    expect(rollupVerdict([building, run('lint', 'COMPLETED', 'FAILURE', { suiteRunning: true })], [], false).kind).toBe('failure');
+    // 다른 워크플로의 체크는 끝났어도, 하나가 돌고 있으면 기다린다
+    expect(rollupVerdict([building, ctx('ci/jenkins', 'SUCCESS'), run('docs', 'COMPLETED', 'SKIPPED')], [], false).kind).toBe('pending');
+    // 필수 체크가 있으면 그것만 본다: 필수가 아닌 체크의 워크플로는 기다리지 않고, 필수 체크의 워크플로는 기다린다
+    expect(rollupVerdict([building, run('test', 'COMPLETED', 'SUCCESS')], ['test'], false)).toEqual({ kind: 'success' });
+    expect(rollupVerdict([building, run('test', 'COMPLETED', 'SUCCESS')], ['build'], false)).toEqual({ kind: 'pending', waiting: ['build (워크플로 진행 중)'] });
+    expect(rollupVerdict([run('build', 'COMPLETED', 'SUCCESS', { suiteRunning: true, required: true })], [], false).kind).toBe('pending');
   });
 
   test('다 읽지 못했으면(500개 넘음) 통과로 치지 않는다(정한 것 (q))', () => {
