@@ -9,7 +9,7 @@ import { ago, dur, fmt, kfmt, STATE_NAMES } from '../../lib/format.ts';
  * 에이전트 화면의 계산(순수 함수 — 시험한다). 옛 `agent.html` 의 같은 이름 함수와 같은 규칙.
  */
 
-/** 스테퍼의 단계(CSS `.steps` 의 칸 수와 맞출 것) */
+/** 스테퍼의 단계(칸 수는 화면이 `.steps` 의 `--n` 으로 넘긴다 — CSS 에 박아 둔 수가 없다) */
 export const STEPS: readonly { readonly k: string; readonly n: string; readonly wait?: true }[] = [
   { k: 'ANALYZING', n: '분석' },
   { k: 'DESIGN_WAIT', n: '설계 확인', wait: true },
@@ -286,7 +286,7 @@ export interface StepView {
   readonly du: string;
   /** 단계에서 쓴 모델(노드 툴팁) */
   readonly title: string | null;
-  /** CI 칸 위의 「n회차」(없으면 '') */
+  /** CI 칸의 「n회차」 — 걸린 시간 아래에 그린다(노드 위는 아바타가 서는 자리). 없으면 '' */
   readonly round: string;
 }
 
