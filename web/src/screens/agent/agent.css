@@ -304,8 +304,9 @@
 .scr-agent .ev .det2.open { display: block; }
 
 /* ---------- 「PR」 탭(PR 뒤 자동화 세션, 3.5.0) · 병합 대기 카드의 CI 줄 ---------- */
-.scr-agent .act .q .aci { display: block; margin-top: 6px; font-size: 12.5px; color: var(--muted); }
-.scr-agent .prpane { display: grid; gap: 12px; }
+/* 체크 이름은 끊을 곳 없이 길 수 있다(작업 id 를 그대로 쓴 snake_case 40자 넘는 이름) — 좁은 화면에서 문서가 가로로 넘치지 않게 어디서든 끊는다 */
+.scr-agent .act .q .aci { display: block; margin-top: 6px; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.scr-agent .prpane { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; overflow-wrap: anywhere; }
 .scr-agent .prpane .prhead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-weight: 600; }
 .scr-agent .prpane .prmeta { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; font-size: 13px; }
 .scr-agent .prpane .prmeta:empty { display: none; }
@@ -313,6 +314,8 @@
 .scr-agent .prpane .prmeta dd { margin: 0; overflow-wrap: anywhere; }
 .scr-agent .prpane .prchecks { width: 100%; border-collapse: collapse; font-size: 13px; }
 .scr-agent .prpane .prchecks th, .scr-agent .prpane .prchecks td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: left; }
+/* 이름 칸만 끊는다 — 결과·필수 칸은 한 줄로 두어야 표가 읽힌다 */
+.scr-agent .prpane .prchecks th:nth-child(n+2), .scr-agent .prpane .prchecks td:nth-child(n+2) { white-space: nowrap; width: 1%; }
 .scr-agent .prpane summary { cursor: pointer; font-size: 13px; }
 /* pane 은 글자 크기(--pz)로 zoom 된다 — vh 로 잡은 높이는 나눠야 크게 볼 때 화면을 넘지 않는다 */
 .scr-agent .prpane pre { max-height: calc(40vh / var(--pz, 1)); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
