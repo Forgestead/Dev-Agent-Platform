@@ -562,6 +562,7 @@ export function mergeWaitText(i: MergeWaitInfo): string {
   } else if (i.mergeState === 'DIRTY') {
     lines.push('「피드백」으로 수정을 시킬 수는 있지만 봇이 기준 브랜치를 합쳐 주지 않습니다 — 충돌은 GitHub 에서 풀어 주세요.');
   }
-  lines.push(`답변: 「병합 ${i.ref}」 / 「피드백: …」 / 「중단」  (화면 http://localhost:${i.port}/agent#s=${i.sessionId})`);
+  // 세 답 모두 대상을 붙여 안내한다: 다른 대기가 함께 있으면 대상 없는 답은 받지 않는다(엉뚱한 세션이 중단·수정되지 않게)
+  lines.push(`답변: 「병합 ${i.ref}」 / 「${i.ref} 피드백: …」 / 「${i.ref} 중단」  (화면 http://localhost:${i.port}/agent#s=${i.sessionId})`);
   return lines.join('\n');
 }

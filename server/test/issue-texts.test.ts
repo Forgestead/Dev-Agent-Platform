@@ -384,7 +384,7 @@ describe('PR 뒤 답변·까닭', () => {
     expect(t.split('\n')[0]).toBe('병합 대기 acme/shop#1: CI 통과 — 리뷰 미구현, 사람 확인');
     expect(t).toContain('제목: 이슈 1');
     expect(t).toContain('PR: https://github.com/acme/shop/pull/3 (head ccccccc → develop)');
-    expect(t).toContain('답변: 「병합 acme/shop#1」 / 「피드백: …」 / 「중단」');
+    expect(t).toContain('답변: 「병합 acme/shop#1」 / 「acme/shop#1 피드백: …」 / 「acme/shop#1 중단」');
     expect(t).toContain('http://localhost:8777/agent#s=1');
     expect(t).not.toContain('GitHub 규칙');
     const blocked = mergeWaitText({ ...base, mergeState: 'BLOCKED' });

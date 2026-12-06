@@ -50,7 +50,6 @@ import {
   NEW,
   PR_FIXING,
   PR_POLL_STATES,
-  PRE_PR_WAITING,
   PREPARING,
   PUSHING,
   READY,
@@ -494,8 +493,8 @@ export class IssueAgentService {
   /**
    * 메신저 명령 라우터가 넘긴 글을 확인 답변으로 전달한다(화면 입력과 같은 `#handleReply` 로 간다).
    * 글 앞에 세션 참조(#1, shop#1, owner/repo#1 — 「병합 shop#1」 꼴도)가 있으면 그 세션으로(대기가 하나여도 참조를 뗀다).
-   * 참조가 없으면 대기가 하나일 때 그 세션, 여럿이면 PR 전 대기(설계·리뷰 확인)가 하나뿐일 때 그 세션 — 병합 대기는 대상을 붙여야 한다
-   * (되돌릴 수 없는 병합·PR 수정이 엉뚱한 곳에 가지 않게, 정한 것 (l)).
+   * 참조가 없으면 대기가 하나일 때만 그 세션으로 보낸다. 여럿이면 어느 것이든(「진행」·「중단」·피드백 모두) 받지 않고 대상을 요청한다 —
+   * 병합 대기 알림에 답한 「중단」·「피드백: …」 이 함께 기다리던 PR 전 세션을 닫거나 다시 고치게 하지 않게(정한 것 (l)).
    * 답변으로 인정하는 것은 명령(진행·승인·중단·diff·상태·검증·병합)과 「피드백: …」 뿐이다 — 스티커·잡담이 설계 피드백으로
    * 쓰여 재설계가 돌았던 일이 있었다. 무시·참조 누락 안내는 대기 단계당 한 번 여기서 보낸다.
    */
@@ -519,11 +518,7 @@ export class IssueAgentService {
     } else if (waiting.length === 1) {
       target = waiting[0]!;
     } else {
-      const prePr = waiting.filter((w) => PRE_PR_WAITING.includes(w.state));
-      if (prePr.length !== 1) {
-        return this.#rejectWithoutTarget(waiting, body);
-      }
-      target = prePr[0]!;
+      return this.#rejectWithoutTarget(waiting, body);
     }
     const accepted = parseSelfReply(rest);
     if (accepted === null || target === null) {

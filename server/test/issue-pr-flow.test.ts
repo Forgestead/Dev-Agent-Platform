@@ -1169,17 +1169,51 @@ describe('병합 대기의 답과 사람 병합(S12)', () => {
     expect(h.session(1).state).toBe('DONE');
   });
 
-  test('대상 없는 답은 PR 전 대기로 — 그곳의 「병합」은 안내만, 병합은 대상을 붙여야 한다', async () => {
+  test('병합 대기와 PR 전 대기가 함께면 대상 없는 답은 어느 세션에도 가지 않는다(중단·피드백·진행·병합)', async () => {
     const h = setup({}, [issue(1), issue(2)]);
     await toMergeWait(h, [result(DESIGN)]); // #1 병합 대기, #2 설계 확인 대기
     expect(h.session(2).state).toBe('DESIGN_WAIT');
-    expect(h.service.deliverReply('병합')).toBe('DELIVERED');
+    const runs = h.agent.requests.length;
+    const before = [states(h, 1).length, states(h, 2).length];
+    for (const text of ['중단', '피드백: 변수 이름을 바꿔 주세요', '진행', '병합']) {
+      expect(h.service.deliverReply(text)).toBe('NEEDS_REF');
+      await h.settle();
+    }
+    expect([h.session(1).state, h.session(2).state]).toEqual(['MERGE_WAIT', 'DESIGN_WAIT']);
+    expect([states(h, 1).length, states(h, 2).length]).toEqual(before);
+    expect(h.agent.requests.length).toBe(runs); // 재설계·수정 세션이 돌지 않았다
+    expect(h.github.merges).toEqual([]);
+    expect(h.sent.some((m) => m.text.includes('답변 앞에 대상을 붙여 주세요'))).toBe(true);
+  });
+
+  test('대상을 붙이면 그 세션으로 간다 — 병합 대기 알림이 안내한 꼴 그대로', async () => {
+    const h = setup({}, [issue(1), issue(2)]);
+    await toMergeWait(h, [result(DESIGN)]);
+    // PR 전 대기의 「병합」은 안내만
+    expect(h.service.deliverReply('shop#2 병합')).toBe('DELIVERED');
     await h.settle();
     expect(h.session(2).state).toBe('DESIGN_WAIT');
     expect(lastSent(h)).toContain('아직 PR 전(DESIGN_WAIT)이라 병합할 수 없습니다');
-    expect(h.github.merges).toEqual([]);
-    await mergeByMessenger(h, '병합 shop#1');
-    expect(h.session(1).state).toBe('DONE');
+    // 「<ref> 피드백: …」 → 병합 대기 세션만 고친다
+    h.agent.script.push(FIXED);
+    expect(h.service.deliverReply('acme/shop#1 피드백: 로그 메시지를 한국어로')).toBe('DELIVERED');
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', feedbackRounds: 1 });
+    expect(h.session(2).state).toBe('DESIGN_WAIT');
+    // 「<ref> 중단」 → PR 전 세션만 닫는다
+    expect(h.service.deliverReply('acme/shop#2 중단')).toBe('DELIVERED');
+    await h.settle();
+    expect(h.session(2).state).toBe('ABORTED');
+    expect(h.session(1).state).toBe('CI_WAIT');
+  });
+
+  test('병합 대기 하나뿐이면 대상 없는 답도 받는다', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    expect(lastSent(h)).toContain('답변: 「병합 acme/shop#1」 / 「acme/shop#1 피드백: …」 / 「acme/shop#1 중단」');
+    expect(h.service.deliverReply('중단')).toBe('DELIVERED');
+    await h.settle();
+    expect(h.session(1).state).toBe('ABORTED');
   });
 
   test('병합 대기가 둘이면 대상 없는 답은 받지 않는다', async () => {
