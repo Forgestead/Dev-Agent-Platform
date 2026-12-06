@@ -11,6 +11,8 @@ describe('PR 수정 프롬프트', () => {
     expect(p).toStartWith('PR #34(fix/12 → develop)의 CI 가 실패했습니다. 자동 수정 1/2회차입니다.');
     expect(p).toContain('## 실패한 CI 체크\n- test (FAILURE)');
     expect(p).toContain('`## 반박` 절에 근거를 적으세요');
+    // 바꾼 파일에만 거는 검사(린트·머리글)는 「원래 어기던 것」이라며 반박하지 않게(issue:smoke 의 haiku 가 그렇게 반박했다)
+    expect(p).toContain('이 PR 이 바꾼 파일에 걸린 검사');
     expect(p).toContain('테스트를 지우거나 건너뛰게 해서 통과시키지 마세요');
     expect(p).toContain('git 으로 커밋/브랜치/푸시를 하지 마세요');
     expect(p).toContain('## 변경 요약\n');
