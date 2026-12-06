@@ -81,6 +81,7 @@ import {
   isCancelledReason,
   isCiReason,
   isVerifyOnly,
+  leftoverNote,
   lastLine,
   looksLikeSentence,
   MERGE,
@@ -114,6 +115,7 @@ import {
   reasonPushFailed,
   reasonReadFailed,
   reasonRebuttal,
+  reasonRebuttalLeft,
   reasonRestart,
   reasonSyncFailed,
   reasonTimeout,
@@ -330,6 +332,9 @@ interface CiFlip {
   readonly reason: string;
   readonly notify: boolean;
 }
+
+/** PR 수정 회차 앞뒤의 작업트리 diff 를 견줄 때의 상한(글자) — 잘리면 뒤쪽 변경을 놓치니 넉넉히. */
+const ROUND_DIFF_MAX = 50_000_000;
 
 /** 병합 대기에서 지금 체크로 다시 정하는 CI 표시(`ci_state`). 로컬 검사 판정(local_*)·「확인할 수 없음」(none)·비어 있음(다른 커밋)은 그대로 둔다. */
 const REDERIVED_CI_STATES: readonly string[] = ['success', 'failure', 'pending', 'timeout', 'no_run'];
@@ -3638,7 +3643,18 @@ export class IssueAgentService {
     if (s === null) {
       return;
     }
-    const prompt = human ? prompts.prFeedbackPrompt(s, job.feedback) + note : prompts.ciFixPrompt(s, detail === null ? '' : ciFailureText(detail), round, max);
+    // 앞 회차가 끊겨 남은 안 올린 변경(시간 초과·한도·푸시 실패 …)이 있으면 지금 모습을 떠 둔다 — 세션이 이번 회차에 바꿨는지 가린다.
+    // 못 뜨면(null) 가리지 않는다(지금처럼 남은 변경까지 올린다)
+    const leftover = await git.changedFiles(dir).catch(() => [] as string[]);
+    const before = leftover.length > 0 ? await git.diff(dir, ROUND_DIFF_MAX).catch(() => null) : null;
+    s = this.#stillFixing(id);
+    if (s === null) {
+      return;
+    }
+    const tail = note + (leftover.length > 0 ? leftoverNote(leftover) : '');
+    const prompt = human
+      ? prompts.prFeedbackPrompt(s, job.feedback) + tail
+      : prompts.ciFixPrompt(s, detail === null ? '' : ciFailureText(detail), round, max) + tail;
     // 실행 이름은 「CI 수정」·「PR 피드백」·「PR 검사」로 시작한다 — 화면 스테퍼가 CI 단계로 묶는다(화면 계약)
     const r = await this.#prAgentStep(id, human ? 'PR 피드백 반영' : `CI 수정 ${round}회차`, prompt);
     if (r === null) {
@@ -3651,6 +3667,17 @@ export class IssueAgentService {
       const why = rebuttalOf(r.text);
       events.emit(id, INFO, why === null ? '수정 세션이 바꾼 것이 없음' : `수정 세션의 반박: ${abbreviate(why, 200)}`, r.text);
       this.#prFixToWait(id, why === null ? REASON_NOTHING : reasonRebuttal(why));
+      return;
+    }
+    const declined = before === null ? null : rebuttalOf(r.text);
+    if (declined !== null && (await git.diff(dir, ROUND_DIFF_MAX).catch(() => null)) === before) {
+      // 변경은 있지만 앞 회차가 남긴 것 그대로이고, 세션은 고치지 않은 까닭(질문의 답 등)을 적었다 — 그 변경을 「반영」으로 올리면
+      // 반쯤 된 변경이 올라가고 답은 어디에도 나가지 않는다. 올리지 않고 답을 까닭으로 사람에게(반박이 없으면 「이어서·다시 올려」로 보고 올린다)
+      if (this.#stillFixing(id) === null) {
+        return;
+      }
+      events.emit(id, INFO, `수정 세션의 반박(이번 회차에 바꾼 것 없음 — 앞 회차의 안 올린 변경은 올리지 않음): ${abbreviate(declined, 200)}`, r.text);
+      this.#prFixToWait(id, reasonRebuttalLeft(declined, leftover));
       return;
     }
 

@@ -6,7 +6,7 @@ import { AgentError, AgentTimeoutError, UsageLimitError } from '../src/agent/cod
 import type { WaitTarget } from '../src/issue/notifier.ts';
 import { writeProjectSettings } from '../src/issue/project-settings.ts';
 import { REASON_MERGE_UNKNOWN, REASON_NO_REVIEW, reasonCheckError, reasonHeadBehind } from '../src/issue/texts.ts';
-import { type AgentStep, ciRun, DESIGN, fakeSha, type Harness, harness, type HarnessOptions, issue, result, SHA1, SUMMARY } from './support/issue-harness.ts';
+import { type AgentStep, ciRun, DESIGN, editing, fakeSha, type Harness, harness, type HarnessOptions, issue, result, SHA1, SUMMARY } from './support/issue-harness.ts';
 
 /**
  * PR 뒤 자동화(3.5.0) 상태 기계 시험: PR 올리기 → CI_WAIT → CI 판정 → PR_FIXING / MERGE_WAIT → 병합 → DONE.
@@ -1223,7 +1223,7 @@ describe('PR 수정: CI 실패(S11)', () => {
   test('고칠 것이 없다는 반박은 사람에게 그대로, 반박도 없으면 「고칠 것을 찾지 못함」', async () => {
     const h = setup();
     await toCiWait(h);
-    h.git.stat = ''; // 수정 세션이 아무것도 바꾸지 않았다
+    h.git.setWork([]); // 푸시한 뒤의 깨끗한 작업트리 — 수정 세션이 아무것도 바꾸지 않는다
     h.agent.script.push(result('## 변경 요약\n없음\n## 반박\n이 테스트는 시간대에 따라 흔들립니다(코드와 무관)'));
     await failCi(h);
     expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: '수정 세션이 고치지 않음(반박): 이 테스트는 시간대에 따라 흔들립니다(코드와 무관)' });
@@ -1231,10 +1231,31 @@ describe('PR 수정: CI 실패(S11)', () => {
 
     const h2 = setup();
     await toCiWait(h2);
-    h2.git.stat = '';
+    h2.git.setWork([]);
     h2.agent.script.push(FIXED); // 반박 「없음」
     await failCi(h2);
     expect(h2.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: '고칠 것을 찾지 못함' });
+
+    // 세션이 고치면(작업트리가 바뀐다) 올린다
+    const h3 = setup();
+    await toCiWait(h3);
+    h3.git.setWork([]);
+    h3.agent.script.push(editing(h3.git, ['A.java'], FIXED));
+    await failCi(h3);
+    expect(h3.session(1)).toMatchObject({ state: 'CI_WAIT', ciFixRounds: 1, headSha: fakeSha(2) });
+  });
+
+  test('CI 수정: 앞 회차가 남긴 변경만 있고 세션이 바꾸지 않은 채 반박하면 그 변경을 올리지 않는다', async () => {
+    const h = setup();
+    await toCiWait(h);
+    h.git.setWork(['B.java']); // 앞에서 끊긴 수정이 남긴 안 올린 변경
+    h.agent.script.push(result('## 변경 요약\n없음\n## 반박\n러너의 디스크가 가득 차 실패했습니다(코드와 무관)'));
+    await failCi(h);
+    expect(h.session(1)).toMatchObject({
+      state: 'MERGE_WAIT',
+      waitReason: '수정 세션이 고치지 않음(반박): 러너의 디스크가 가득 차 실패했습니다(코드와 무관) — 앞 회차의 안 올린 변경은 올리지 않고 작업트리에 남김: B.java',
+    });
+    expect(h.git.pushed).toHaveLength(1);
   });
 
   test('봇 검사가 실패하면 같은 세션에 한 번 더 — 통과하면 푸시, 또 실패하면 사람에게', async () => {
@@ -1587,6 +1608,72 @@ describe('병합 대기의 답과 사람 병합(S12)', () => {
     expect(h.git.pushed.at(-1)!.message).toBe('fix: 피드백 반영 (#1)');
     expect(h.git.calls.some((c) => c.startsWith('syncToRemote'))).toBe(false);
     expect(lastSent(h)).toStartWith('[이슈] 피드백 반영 푸시 acme/shop#1 — head abc1235');
+  });
+
+  test('피드백이 질문이면(세션이 바꾸지 않고 반박) 올리지 않고 답을 까닭으로 알린다, 반박도 없으면 「고칠 것을 찾지 못함」', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    h.git.setWork([]); // PR 을 올린 뒤의 깨끗한 작업트리
+    h.agent.script.push(result('## 변경 요약\n없음\n## 반박\n재시도 횟수는 설정 파일의 기본값(3)을 따릅니다'));
+    expect(h.service.deliverReply('피드백: 재시도는 몇 번 하나요?')).toBe('DELIVERED');
+    await h.settle();
+    expect(h.session(1)).toMatchObject({
+      state: 'MERGE_WAIT',
+      feedbackRounds: 1,
+      headSha: SHA1,
+      waitReason: '수정 세션이 고치지 않음(반박): 재시도 횟수는 설정 파일의 기본값(3)을 따릅니다',
+    });
+    expect(h.git.pushed).toHaveLength(1);
+    expect(states(h).slice(-2)).toEqual(['MERGE_WAIT → PR_FIXING', 'PR_FIXING → MERGE_WAIT']);
+    expect(lastSent(h)).toStartWith('[이슈] 병합 대기 acme/shop#1: 수정 세션이 고치지 않음(반박): 재시도 횟수는 설정 파일의 기본값(3)을 따릅니다');
+    expect(h.agent.requests.at(-1)!.prompt).not.toContain('앞 회차에서 올리지 못한 변경');
+
+    h.agent.script.push(FIXED); // 바꾼 것도 반박도 없다
+    h.service.deliverReply('피드백: 한 번 더 봐 주세요');
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', feedbackRounds: 2, waitReason: '고칠 것을 찾지 못함' });
+    expect(h.git.pushed).toHaveLength(1);
+
+    // 세션이 고치면 올린다
+    h.agent.script.push(editing(h.git, ['A.java'], FIXED));
+    h.service.deliverReply('피드백: 로그 메시지를 한국어로');
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', feedbackRounds: 3, headSha: fakeSha(2) });
+    expect(h.git.pushed.at(-1)!.message).toBe('fix: 피드백 반영 (#1)');
+  });
+
+  test('앞 회차의 안 올린 변경이 남은 병합 대기: 질문에 답만 한 회차는 그 변경을 「피드백 반영」으로 올리지 않는다', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    h.git.setWork(['B.java']); // 끊긴 CI 수정이 남긴 반쯤 된 변경
+    h.agent.script.push(result('## 변경 요약\n없음\n## 반박\n테스트가 기대하는 시간대가 러너와 달라 실패했습니다'));
+    h.service.deliverReply('피드백: 왜 실패했는지 설명만 해 주세요');
+    await h.settle();
+    expect(h.session(1)).toMatchObject({
+      state: 'MERGE_WAIT',
+      headSha: SHA1,
+      waitReason: '수정 세션이 고치지 않음(반박): 테스트가 기대하는 시간대가 러너와 달라 실패했습니다 — 앞 회차의 안 올린 변경은 올리지 않고 작업트리에 남김: B.java',
+    });
+    expect(h.git.pushed).toHaveLength(1); // 「피드백 반영」으로 올리지 않았다
+    expect(h.agent.requests.at(-1)!.prompt).toContain('참고: 작업트리에 앞 회차에서 올리지 못한 변경(B.java)이 남아 있습니다');
+    expect(h.log(1).some((l) => l.startsWith('INFO 수정 세션의 반박(이번 회차에 바꾼 것 없음 — 앞 회차의 안 올린 변경은 올리지 않음)'))).toBe(true);
+
+    // 「이어서 진행」: 세션이 더 바꾸지 않아도 반박이 없으면 남은 변경을 올린다(푸시 실패·한도로 끊긴 회차를 잇는 길)
+    h.agent.script.push(FIXED);
+    h.service.deliverReply('피드백: 이어서 진행');
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', headSha: fakeSha(2) });
+    expect(h.git.pushed.at(-1)!.message).toBe('fix: 피드백 반영 (#1)');
+  });
+
+  test('남은 변경 위에 세션이 더 고쳤으면 반박이 있어도 올린다', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    h.git.setWork(['B.java']);
+    h.agent.script.push(editing(h.git, ['B.java', 'C.java'], result('## 변경 요약\n- C.java: 로그 추가\n## 반박\n두 번째 요청은 범위 밖이라 하지 않았습니다')));
+    h.service.deliverReply('피드백: 로그를 더하고 전체 구조도 바꿔 주세요');
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', headSha: fakeSha(2) });
   });
 
   test('화면 입력칸의 피드백도 같다 — 결과 글에 「전달했습니다」(화면 계약)', async () => {

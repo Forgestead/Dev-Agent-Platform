@@ -382,7 +382,24 @@ export class FakeGit {
 
   async diff(_dir: string, maxChars: number): Promise<string> {
     await this.#enter('diff', String(maxChars));
-    return this.diffText;
+    return this.work ?? this.diffText;
+  }
+
+  /**
+   * 작업트리의 안 올린 변경(`diff` 가 돌려줄 글). null 이면 옛 고정값(`diffText`) — 작업트리를 흉내 내지 않는 시험.
+   * `setWork` 가 채운다.
+   */
+  work: string | null = null;
+  #edits = 0;
+
+  /**
+   * 작업트리의 안 올린 변경을 정한다: 바뀐 파일 목록·통계·diff 를 한꺼번에. 빈 목록이면 깨끗한 작업트리(푸시 직후).
+   * 부를 때마다 diff 글이 달라진다 — 「세션이 이번 회차에 무엇인가 바꿨다」를 가릴 수 있다(PR 수정 시험, `editing`).
+   */
+  setWork(files: readonly string[]): void {
+    this.changed = [...files];
+    this.stat = files.map((f) => ` ${f} | 1 +`).join('\n');
+    this.work = files.length === 0 ? '' : `edit ${++this.#edits}\n${files.map((f) => `diff --git a/${f} b/${f}`).join('\n')}`;
   }
 
   async show(_dir: string, sha: string, _maxChars: number): Promise<string> {
@@ -501,6 +518,17 @@ export class FakeGit {
 }
 
 export type AgentStep = RunResult | Error | ((request: RunRequest) => RunResult | Promise<RunResult>);
+
+/**
+ * 에이전트 단계: 작업트리의 파일을 고친 뒤 답한다 — 가짜 git 이 「이번 회차에 세션이 바꿨다」를 보게 한다(PR 수정 시험).
+ * 그냥 답(`result(…)`)만 넣은 단계는 작업트리를 건드리지 않는다.
+ */
+export function editing(git: FakeGit, files: readonly string[], r: RunResult): AgentStep {
+  return () => {
+    git.setWork(files);
+    return r;
+  };
+}
 
 /** 가짜 코딩 에이전트. `script` 에 넣은 순서대로 답한다(함수면 불러서, Error 면 던진다). */
 export class FakeAgent implements CodingAgent {

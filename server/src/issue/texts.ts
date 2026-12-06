@@ -492,6 +492,26 @@ export function reasonRebuttal(text: string): string {
   return `수정 세션이 고치지 않음(반박): ${abbreviate(text, 300)}`;
 }
 
+/**
+ * 반박인데 작업트리에 앞 회차의 안 올린 변경이 남아 있다: 세션이 이번 회차에 아무것도 바꾸지 않고 고치지 않은 까닭을 적었으므로
+ * 그 변경을 「반영」으로 올리지 않았다 — 남아 있다는 것을 까닭에 덧붙인다.
+ */
+export function reasonRebuttalLeft(text: string, local: readonly string[]): string {
+  return `${reasonRebuttal(text)} — 앞 회차의 안 올린 변경은 올리지 않고 작업트리에 남김: ${listUpTo5(local)}`;
+}
+
+/**
+ * PR 수정 프롬프트에 덧붙이는 안내: 작업트리에 앞 회차가 올리지 못한 변경이 남아 있다. 봇은 세션이 이번 회차에 아무것도 바꾸지 않고
+ * `## 반박` 을 적었을 때만 그 변경을 올리지 않는다 — 「이어서 진행」·「다시 올려 줘」는 반박 없이 끝내야 올라간다.
+ */
+export function leftoverNote(local: readonly string[]): string {
+  return (
+    `\n\n참고: 작업트리에 앞 회차에서 올리지 못한 변경(${listUpTo5(local)})이 남아 있습니다. ` +
+    '이번 요청이 그 변경을 이어서 마무리하거나 그대로 올리라는 것이면 `## 반박` 을 「없음」으로 두세요 — 봇이 남은 변경까지 커밋·푸시합니다. ' +
+    '질문에 답하기만 하거나 그 변경을 올리면 안 될 때만 `## 반박` 에 답·까닭을 적으세요 — 그러면 봇은 아무것도 올리지 않습니다.'
+  );
+}
+
 export function reasonRestart(local: readonly string[]): string {
   return local.length === 0 ? '재시작으로 수정이 끊김' : `재시작으로 수정이 끊김 — 안 올린 변경: ${listUpTo5(local)}`;
 }
