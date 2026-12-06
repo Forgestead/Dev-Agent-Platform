@@ -138,7 +138,10 @@ export interface AgentSessionDetail {
   readonly running: RunningInfo | null;
 }
 
-/** `GET /api/agent/sessions/:id/diff` — 수정 중·리뷰 대기면 작업트리 diff, 푸시 뒤면 커밋 diff(`git show`). 없으면 `available` false. */
+/**
+ * `GET /api/agent/sessions/:id/diff` — 수정 중·리뷰 대기면 작업트리 diff, PR 단계면 지금 head 의 범위 diff(`origin/<base>...<head>`, `head` 에 그 SHA),
+ * 자동화를 끈 푸시 뒤면 커밋 diff(`git show`). 없으면 `available` false.
+ */
 export interface AgentDiff {
   readonly available: boolean;
   readonly diff: string;

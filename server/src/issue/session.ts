@@ -46,8 +46,6 @@ export const FINISHED: readonly string[] = [DONE, ABORTED, FAILED];
 export const NOT_ACTIVE: readonly string[] = [NEW, PREPARING, READY, ...FINISHED];
 /** 사람의 확인을 기다리는 상태(병합 대기 포함). */
 export const WAITING: readonly string[] = [DESIGN_WAIT, REVIEW_WAIT, MERGE_WAIT];
-/** PR 을 올리기 전의 확인 대기(대상 없는 답을 셀 때 — §1-4). */
-export const PRE_PR_WAITING: readonly string[] = [DESIGN_WAIT, REVIEW_WAIT];
 /** PR 을 올린 뒤의 단계. */
 export const PR_STATES: readonly string[] = [CI_WAIT, PR_FIXING, MERGE_WAIT, MERGING];
 /** 1분 확인이 GitHub 를 읽는 상태(MERGE_WAIT 는 10분마다). */
