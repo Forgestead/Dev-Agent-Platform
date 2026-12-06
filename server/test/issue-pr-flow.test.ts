@@ -909,6 +909,30 @@ async function failCi(h: Harness): Promise<void> {
 }
 
 describe('PR 수정: CI 실패(S11)', () => {
+  test('실패가 취소·낡음뿐이면 고칠 것이 없다 — 수정 회차를 쓰지 않고 사람에게, 진짜 실패가 섞이면 고친다', async () => {
+    const h = setup();
+    await toCiWait(h);
+    const fixes = h.agent.requests.filter((r) => r.stage === 'FIX').length;
+    h.github.setPr(1, { checks: [ciRun('test', 'CANCELLED'), ciRun('lint', 'STALE'), ciRun('build', 'SUCCESS')] });
+    await check(h);
+    expect(h.session(1)).toMatchObject({
+      state: 'MERGE_WAIT',
+      ciState: 'failure',
+      ciFixRounds: 0,
+      waitReason: '체크가 취소되었습니다 — 다시 돌려 주세요: test, lint',
+    });
+    expect(h.agent.requests.filter((r) => r.stage === 'FIX')).toHaveLength(fixes);
+    expect(lastSent(h)).toStartWith('[이슈] 병합 대기 acme/shop#1: 체크가 취소되었습니다 — 다시 돌려 주세요: test, lint');
+
+    const h2 = setup();
+    await toCiWait(h2);
+    h2.agent.script.push(FIXED);
+    h2.github.logs.set(4, 'Error: expected 1 got 2');
+    h2.github.setPr(1, { checks: [ciRun('test', 'FAILURE'), ciRun('lint', 'CANCELLED')] });
+    await check(h2);
+    expect(h2.session(1)).toMatchObject({ state: 'CI_WAIT', ciFixRounds: 1 });
+  });
+
   test('같은 수정 세션이 고쳐 같은 브랜치에 커밋을 더하고, 새 head 로 CI_WAIT', async () => {
     const h = setup();
     await toCiWait(h);

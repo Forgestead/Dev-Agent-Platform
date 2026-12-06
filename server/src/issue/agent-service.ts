@@ -10,6 +10,7 @@ import { type Alerts, errorText } from '../ops/alerts.ts';
 import type { AgentModels } from '../setting/agent-settings.ts';
 import type { IssueAutomation } from './automation.ts';
 import {
+  cancelledOnly,
   ciFailureText,
   LOG_TAIL_LINES,
   MAX_FAILURE_LOGS,
@@ -95,6 +96,7 @@ import {
   REASON_NO_REVIEW,
   REASON_NO_RUN,
   REASON_NOTHING,
+  reasonCancelled,
   reasonCheckError,
   reasonFixFailed,
   reasonFixMax,
@@ -2534,8 +2536,12 @@ export class IssueAgentService {
     const elapsed = this.#now() - (s.ciSince?.getTime() ?? this.#now());
     switch (verdict.kind) {
       case 'failure': {
-        // 칸을 기다리는 동안(1분마다) 같은 head·같은 실패 체크면 앞에서 받은 로그를 그대로 쓴다 — 로그를 다시 받지 않는다
         const names = verdict.failed.map((c) => c.name);
+        if (cancelledOnly(verdict.failed)) {
+          // 취소·낡음뿐이면 고칠 코드가 없다(동시 실행 취소·사람이 멈춤) — 수정 회차를 쓰지 않고 사람에게
+          return { kind: 'wait', reason: reasonCancelled(names), ciState: 'failure', detail };
+        }
+        // 칸을 기다리는 동안(1분마다) 같은 head·같은 실패 체크면 앞에서 받은 로그를 그대로 쓴다 — 로그를 다시 받지 않는다
         const kept = base.failure !== null && base.failure.names.join('\n') === names.join('\n') ? base.failure : null;
         return this.#onFailure(s, { ...detail, failure: kept ?? (await this.#failureInfo(s, verdict.failed)) }, 'failure');
       }

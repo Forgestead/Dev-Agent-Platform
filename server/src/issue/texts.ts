@@ -434,6 +434,11 @@ export function reasonTimeout(min: number): string {
   return `CI 시간 초과(${min}분)`;
 }
 
+/** 실패한 체크가 모두 취소(CANCELLED)·낡음(STALE)이다 — 고칠 코드가 없으니 수정 회차를 쓰지 않고 사람이 다시 돌리게 한다. */
+export function reasonCancelled(names: readonly string[]): string {
+  return `체크가 취소되었습니다 — 다시 돌려 주세요: ${listUpTo5(names)}`;
+}
+
 export function reasonFixMax(max: number): string {
   return `CI 실패 — 자동 수정 ${max}회를 다 씀`;
 }
