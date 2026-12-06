@@ -41,6 +41,7 @@ export const botSetting = sqliteTable('bot_setting', {
 /**
  * 이슈 에이전트 세션(이슈 1건 = 1행).
  * 상태: NEW → ANALYZING → DESIGN_WAIT → FIXING → VERIFYING → REVIEW_WAIT → PUSHING → DONE (ABORTED/FAILED)
+ *   PR 뒤 자동화(3.5.0~): PUSHING → CI_WAIT ⇄ PR_FIXING → MERGE_WAIT → MERGING → DONE
  */
 export const issueSession = sqliteTable(
   'issue_session',
@@ -72,6 +73,40 @@ export const issueSession = sqliteTable(
     workType: text('work_type'),
     /** 세션 기준 브랜치: 시작할 때 정한 개발 브랜치(hotfix 는 수정 전에 배포 브랜치로 바꾼다). 작업트리와 PR 대상이 이것이다 */
     baseBranch: text('base_branch'),
+    // ---- PR 뒤 자동화(3.5.0). 모두 NULL 이거나 기본값이 있다 — 옛 판 데이터 이전이 멈추지 않게
+    /** PR 번호(PR 을 만들었을 때) */
+    prNumber: integer('pr_number'),
+    /** 봇이 마지막으로 보여 주거나 푸시한 PR head(전체 40자). 병합 API 의 `sha` 로 보낸다 */
+    headSha: text('head_sha'),
+    /** 봇이 푸시한 SHA 들(JSON 배열). 여기 없는 head 는 「다른 사람의 커밋」이다 */
+    pushedShas: text('pushed_shas').notNull().default('[]'),
+    /** PUSHING 에 들어갈 때 떠 둔 「PR 뒤 자동화」 설정 */
+    prAutomation: bool('pr_automation').notNull().default(false),
+    /** none · pending · success · failure · local_success · local_failure · timeout · no_run */
+    ciState: text('ci_state'),
+    /** 지금 head 로 CI_WAIT 에 들어온 시각(CI 대기 상한·체크 안 생김의 기준) */
+    ciSince: time('ci_since'),
+    /** CI 판정 자료(JSON — `api/agent.ts` 의 `CiDetail`). 바뀌었을 때만 쓴다 */
+    ciDetail: text('ci_detail'),
+    /** 자동 CI 수정 회차(사람 피드백 회차는 세지 않는다) */
+    ciFixRounds: integer('ci_fix_rounds').notNull().default(0),
+    /** 사람이 한 번 불려 왔다(MERGE_WAIT 를 거침) — 4단계 자동 병합 관문 1 이 읽는다 */
+    mergeManual: bool('merge_manual').notNull().default(false),
+    /** MERGE_WAIT 의 까닭(화면·재촉) */
+    waitReason: text('wait_reason'),
+    mergedAt: time('merged_at'),
+    /** 병합 커밋 SHA(rebase 면 마지막 커밋) */
+    mergeSha: text('merge_sha'),
+    /** auto · human_button · human_github · unexpected */
+    mergeKind: text('merge_kind'),
+    /**
+     * 사람 병합(버튼)이 병합을 요청한 head(전체 40자)와 그 시각. 응답을 모른 채 끝났을 때(시간 초과·재시작) 다음 확인이 GitHub 의
+     * 병합 head 와 맞춰 `human_button` 으로 적는다 — `unexpected` 경고를 내지 않게. 실패가 확실하면 지운다
+     */
+    mergeAttemptSha: text('merge_attempt_sha'),
+    mergeAttemptAt: time('merge_attempt_at'),
+    /** 병합 대기에 들어간 시각(묶음 재촉의 「기다린 시간」 — updated_at 은 10분 확인이 바꾼다) */
+    mergeWaitSince: time('merge_wait_since'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

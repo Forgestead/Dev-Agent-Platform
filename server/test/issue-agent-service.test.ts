@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { AgentTimeoutError, UsageLimitError, type RunRequest, type RunResult } from '../src/agent/coding-agent.ts';
 import { parseIssueSpec } from '../src/issue/agent-service.ts';
-import { DESIGN, SUMMARY, harness, issue, result, type Harness, type HarnessOptions } from './support/issue-harness.ts';
+import { DESIGN, SHA1, SUMMARY, harness, issue, result, type Harness, type HarnessOptions } from './support/issue-harness.ts';
 
 const PASS = result('## 판정\nPASS\n## 근거\n- 요구 사항을 충족한다');
 const FAIL = result('## 판정\nFAIL\n## 근거\n- 널 처리가 빠졌다\n## 수정 요청\n- A.java 의 널 확인');
@@ -134,12 +134,12 @@ describe('이슈 에이전트: 처음부터 Draft PR 까지', () => {
     const done = h.session(1);
     expect(done.state).toBe('DONE');
     expect(done.branchName).toBe('fix/1');
-    expect(done.commitSha).toBe('abc1234');
+    expect(done.commitSha).toBe(SHA1);
     expect(done.prUrl).toBe('https://github.com/acme/shop/pull/1');
     expect(h.git.pushed).toEqual([{ branch: 'fix/1', message: 'fix: 로그인 오류 수정\n\n널 확인을 추가했다.\n\nResolves #1' }]);
     expect(h.github.pulls).toHaveLength(1);
     const pr = h.github.pulls[0]!;
-    expect(pr).toMatchObject({ repo: 'acme/shop', head: 'fix/1', base: 'develop', title: 'Draft: fix: 로그인 오류 수정' });
+    expect(pr).toMatchObject({ repo: 'acme/shop', head: 'fix/1', base: 'develop', title: 'Draft: fix: 로그인 오류 수정', draft: true });
     expect(pr.description).toStartWith('이슈: #1\n브랜치 `fix/1` (develop 기준) → `develop`\n\n## 변경 요약\n- A.java: 널 확인 추가\n\n## 검증 결과\n- gradlew test 통과');
     expect(pr.description).not.toContain('Resolves'); // 닫기는 커밋 메시지가 한다
     expect(h.github.comments).toHaveLength(1);
@@ -208,7 +208,7 @@ describe('이슈 에이전트: 처음부터 Draft PR 까지', () => {
   test('PR·코멘트 실패는 완료를 막지 않고 알림에 적는다', async () => {
     const h = setup();
     await toReviewWait(h);
-    h.github.failing.set('createPullRequest', new Error('GitHub API 422: 이미 있는 PR'));
+    h.github.failing.set('openPullRequest', new Error('GitHub API 422: 이미 있는 PR'));
     h.github.failing.set('comment', new Error('GitHub API 403'));
     h.service.deliverReply('진행');
     await h.settle();
@@ -966,18 +966,18 @@ describe('이슈 에이전트: 명령과 화면', () => {
   test('변경 내용 조회: 수정 중·리뷰 확인은 작업트리 diff, 푸시 뒤는 커밋', async () => {
     const h = setup();
     await toDesignWait(h);
-    expect(await h.service.diffFor(1, 1000)).toBeNull(); // 아직 수정 전
-    expect(await h.service.diffFor(99, 1000)).toBeNull();
+    expect((await h.service.diffFor(1, 1000)).diff).toBeNull(); // 아직 수정 전
+    expect(await h.service.diffFor(99, 1000)).toEqual({ diff: null, head: null, missing: false });
     h.agent.script.push(result(SUMMARY), PASS);
     h.service.deliverReply('진행');
     await h.settle();
-    expect(await h.service.diffFor(1, 1000)).toBe(h.git.diffText);
+    expect(await h.service.diffFor(1, 1000)).toEqual({ diff: h.git.diffText, head: null, missing: false });
     h.service.deliverReply('diff');
     await h.settle();
     expect(lastSent(h)).toBe(`[이슈] acme/shop#1 diff\n${h.git.diffText}`);
     h.service.deliverReply('진행');
     await h.settle();
-    expect(await h.service.diffFor(1, 1000)).toBe(`commit abc1234\n${h.git.diffText}`);
+    expect(await h.service.diffFor(1, 1000)).toEqual({ diff: `commit ${SHA1}\n${h.git.diffText}`, head: null, missing: false });
     expect(existsSync(join(h.git.repoDir('acme/shop'), '.git'))).toBe(true);
   });
 

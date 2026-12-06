@@ -77,6 +77,10 @@ export const STATE_NAMES: Readonly<Record<string, string>> = {
   VERIFYING: '검증 중',
   REVIEW_WAIT: '리뷰 확인 대기',
   PUSHING: '푸시 중',
+  CI_WAIT: 'CI 확인 중',
+  PR_FIXING: 'PR 수정 중',
+  MERGE_WAIT: '병합 대기',
+  MERGING: '병합 중',
   DONE: '완료',
   ABORTED: '중단됨',
   FAILED: '실패',
@@ -90,7 +94,7 @@ export function stateClass(st: string | null | undefined): string {
   if (st === 'FAILED' || st === 'ABORTED') {
     return 'err';
   }
-  if (st === 'DESIGN_WAIT' || st === 'REVIEW_WAIT') {
+  if (st === 'DESIGN_WAIT' || st === 'REVIEW_WAIT' || st === 'MERGE_WAIT') {
     return 'wait';
   }
   if (st === 'NEW') {

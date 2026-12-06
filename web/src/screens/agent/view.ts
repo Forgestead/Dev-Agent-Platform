@@ -1,15 +1,15 @@
-import type { AgentOverview, IssueSessionView, OpenIssueItem, OpenIssueList, RunningInfo } from '@api/agent.ts';
+import type { AgentDiff, AgentOverview, CiCheckView, CiDetail, IssueSessionView, OpenIssueItem, OpenIssueList, RunningInfo } from '@api/agent.ts';
 import type { IssueEventView } from '@api/common.ts';
 import { RESEARCH_EVENT_BASE } from '@api/research.ts';
 import type { RepoListItem } from '@api/settings.ts';
 
-import { dur, kfmt, STATE_NAMES } from '../../lib/format.ts';
+import { ago, dur, fmt, kfmt, STATE_NAMES } from '../../lib/format.ts';
 
 /**
  * 에이전트 화면의 계산(순수 함수 — 시험한다). 옛 `agent.html` 의 같은 이름 함수와 같은 규칙.
  */
 
-/** 스테퍼의 단계(CSS `.steps` 의 칸 수와 맞출 것) */
+/** 스테퍼의 단계(칸 수는 화면이 `.steps` 의 `--n` 으로 넘긴다 — CSS 에 박아 둔 수가 없다) */
 export const STEPS: readonly { readonly k: string; readonly n: string; readonly wait?: true }[] = [
   { k: 'ANALYZING', n: '분석' },
   { k: 'DESIGN_WAIT', n: '설계 확인', wait: true },
@@ -20,6 +20,24 @@ export const STEPS: readonly { readonly k: string; readonly n: string; readonly 
   { k: 'DONE', n: '완료' },
 ];
 export const ORDER: Readonly<Record<string, number>> = { NEW: 0, PREPARING: 1, ANALYZING: 1, READY: 2, DESIGN_WAIT: 2, FIXING: 3, VERIFYING: 4, REVIEW_WAIT: 5, PUSHING: 6, DONE: 7 };
+/** PR 뒤 자동화를 켠 세션의 스테퍼(§7): … 푸시 · PR → CI(↔ PR 수정, 「n회차」) → 병합 확인 → 완료. 리뷰 칸은 3단계에서. */
+export const PR_STEPS: readonly { readonly k: string; readonly n: string; readonly wait?: true }[] = [
+  ...STEPS.slice(0, -1),
+  { k: 'CI_WAIT', n: 'CI' },
+  { k: 'MERGE_WAIT', n: '병합 확인', wait: true },
+  { k: 'DONE', n: '완료' },
+];
+export const PR_ORDER: Readonly<Record<string, number>> = { ...ORDER, CI_WAIT: 7, PR_FIXING: 7, MERGE_WAIT: 8, MERGING: 8, DONE: 9 };
+/** 스테퍼에서 다른 칸에 함께 드는 상태: PR 수정은 CI 칸, 병합 중은 병합 확인 칸. */
+const STEP_OF_STATE: Readonly<Record<string, string>> = { PR_FIXING: 'CI_WAIT', MERGING: 'MERGE_WAIT' };
+const PR_STATES: ReadonlySet<string> = new Set(['CI_WAIT', 'PR_FIXING', 'MERGE_WAIT', 'MERGING']);
+
+type StepSession = Pick<IssueSessionView, 'state'> & Partial<Pick<IssueSessionView, 'prAutomation' | 'ciFixRounds'>>;
+
+/** 세션의 스테퍼 칸과 순서. PR 뒤 자동화를 켜고 PR 을 올린 세션(PUSHING 에서 떠 둔 `prAutomation`)만 긴 스테퍼다. */
+export function stepsFor(s: StepSession): { readonly steps: typeof STEPS; readonly order: Readonly<Record<string, number>> } {
+  return s.prAutomation === true || PR_STATES.has(s.state) ? { steps: PR_STEPS, order: PR_ORDER } : { steps: STEPS, order: ORDER };
+}
 /** 활동 로그 줄 머리의 기호 */
 export const ICON: Readonly<Record<string, string>> = { STATE: '⇢', INFO: 'ℹ', REPLY: '💬', CLAUDE: '✦', TOOL: '›', TOOL_RESULT: '↳', TEXT: '…', GIT: '⎇', REMOTE: '⬡', ERROR: '✖' };
 /** 타임라인에서 빼는 종류(활동 로그에만) */
@@ -28,7 +46,7 @@ export const HIDDEN_TL: ReadonlySet<string> = new Set(['TOOL', 'TOOL_RESULT', 'T
 export const ISSUE_EVENT_MAX = RESEARCH_EVENT_BASE;
 
 export const isActive = (st: string | null | undefined): boolean => !(st === 'DONE' || st === 'FAILED' || st === 'ABORTED');
-export const isWaiting = (st: string | null | undefined): boolean => st === 'DESIGN_WAIT' || st === 'REVIEW_WAIT';
+export const isWaiting = (st: string | null | undefined): boolean => st === 'DESIGN_WAIT' || st === 'REVIEW_WAIT' || st === 'MERGE_WAIT';
 export const repoName = (path: string): string => path.split('/').pop() ?? path;
 export const stateName = (st: string): string => STATE_NAMES[st] ?? st;
 
@@ -211,8 +229,14 @@ export interface StepModel {
   readonly runs: number;
 }
 
-/** 「▶ <작업> 시작 (model/effort, …)」 의 작업 이름으로 단계를 정한다(분석·선분석·재설계 → 분석, 수정 → 코드 수정, 리뷰 → 검증). */
+/**
+ * 「▶ <작업> 시작 (model/effort, …)」 의 작업 이름으로 단계를 정한다(분석·선분석·재설계 → 분석, 수정 → 코드 수정, 리뷰 → 검증,
+ * PR 수정(CI 수정·PR 피드백·PR 검사) → CI).
+ */
 export function stepOfLabel(label: string): string | null {
+  if (/^(CI 수정|PR 피드백|PR 검사)/.test(label)) {
+    return 'CI_WAIT'; // PR 수정(S11 의 이름) — 「수정」 글자에 끌려 코드 수정 칸으로 가지 않게 맨 앞에서
+  }
   if (/리뷰/.test(label)) {
     return 'VERIFYING';
   }
@@ -262,14 +286,18 @@ export interface StepView {
   readonly du: string;
   /** 단계에서 쓴 모델(노드 툴팁) */
   readonly title: string | null;
+  /** CI 칸의 「n회차」 — 걸린 시간 아래에 그린다(노드 위는 아바타가 서는 자리). 없으면 '' */
+  readonly round: string;
 }
 
 /**
  * 스테퍼: 단계마다 상태·머문 시간·쓴 모델, 진행선 비율(0~1). 머문 시간은 상태 이벤트(STATE — `detail` 이 상태, 없으면 글의 → 뒤)
  * 사이의 간격이고, 진행 중인 마지막 단계는 지금까지. 실패·중단이면 실패한 단계에 ! 를 단다.
+ * 칸은 세션마다 다르다(`stepsFor` — PR 뒤 자동화 세션은 CI·병합 확인 칸이 더 있다). PR 수정에 머문 시간은 CI 칸에 든다.
  */
-export function stepsView(s: Pick<IssueSessionView, 'state'>, events: readonly Pick<IssueEventView, 'kind' | 'message' | 'detail' | 'createdAt'>[], now: number): { readonly steps: StepView[]; readonly progress: number } {
-  const cur = ORDER[s.state] ?? 0;
+export function stepsView(s: StepSession, events: readonly Pick<IssueEventView, 'kind' | 'message' | 'detail' | 'createdAt'>[], now: number): { readonly steps: StepView[]; readonly progress: number } {
+  const { steps: list, order } = stepsFor(s);
+  const cur = order[s.state] ?? 0;
   const terminal = s.state === 'FAILED' || s.state === 'ABORTED';
   const stateEv = events
     .filter((e) => e.kind === 'STATE')
@@ -278,23 +306,24 @@ export function stepsView(s: Pick<IssueSessionView, 'state'>, events: readonly P
   stateEv.forEach((x, i) => {
     const next = stateEv[i + 1];
     const end = next !== undefined ? next.t : !terminal && s.state !== 'DONE' ? now : x.t;
+    const k = STEP_OF_STATE[x.st] ?? x.st; // PR 수정에 머문 시간은 CI 칸에
     // 지금 시각이 막 온 상태 이벤트보다 앞설 수 있다(몇 초마다 고치는 시계·서버와 브라우저의 시계 차) — 빼지 않게 0 아래로 내리지 않는다
-    spent.set(x.st, (spent.get(x.st) ?? 0) + Math.max(0, end - x.t));
+    spent.set(k, (spent.get(k) ?? 0) + Math.max(0, end - x.t));
   });
   let failAt: string | null = null;
   if (terminal) {
     for (let i = stateEv.length - 1; i >= 0; i--) {
       const st = stateEv[i]?.st ?? '';
-      if (ORDER[st] !== undefined && st !== 'NEW') {
-        failAt = st;
+      if (order[st] !== undefined && st !== 'NEW') {
+        failAt = STEP_OF_STATE[st] ?? st;
         break;
       }
     }
   }
-  const failOrder = failAt === null ? null : (ORDER[failAt] ?? null);
+  const failOrder = failAt === null ? null : (order[failAt] ?? null);
   const models = stepModels(events);
-  const steps = STEPS.map((x, i): StepView => {
-    const o = ORDER[x.k] ?? 0;
+  const steps = list.map((x, i): StepView => {
+    const o = order[x.k] ?? 0;
     let cls = '';
     let mark = String(i + 1);
     if (terminal) {
@@ -309,13 +338,14 @@ export function stepsView(s: Pick<IssueSessionView, 'state'>, events: readonly P
       cls = 'done';
       mark = '✓';
     } else if (o === cur) {
-      cls = x.wait && s.state !== 'READY' ? 'cur wait' : 'cur';
+      cls = x.wait && s.state === x.k ? 'cur wait' : 'cur'; // READY(설계 준비됨)·MERGING 은 그 칸이지만 기다리는 것이 아니다
     }
     const m = models.get(x.k);
     const ms = spent.get(x.k);
-    return { k: x.k, n: x.n, cls, mark, du: ms ? dur(ms) : '', title: m === undefined ? null : `${m.model} / ${m.effort} · ${m.runs}회 실행` };
+    const round = x.k === 'CI_WAIT' && (s.ciFixRounds ?? 0) > 0 ? `${s.ciFixRounds}회차` : '';
+    return { k: x.k, n: x.n, cls, mark, du: ms ? dur(ms) : '', title: m === undefined ? null : `${m.model} / ${m.effort} · ${m.runs}회 실행`, round };
   });
-  const segs = STEPS.length - 1;
+  const segs = list.length - 1;
   const prog = s.state === 'DONE' ? segs : Math.max(0, Math.min(segs, terminal ? (failOrder !== null ? failOrder - 1 : 0) : cur - 1));
   return { steps, progress: prog / segs };
 }
@@ -342,13 +372,15 @@ export interface RiderView {
  * 스테퍼 위의 아바타: 실행 중이면 그 단계 위에서 다음 노드 쪽으로 천천히(1-e^(-경과/τ), 최대 85% — 도착은 상태 전이 때만),
  * 확인 대기면 그 단계 위에 서 있다. 끝난 세션은 null. 모델은 실행 중 모델 > 마지막으로 돌린 단계의 모델 > opus.
  */
-export function riderView(s: Pick<IssueSessionView, 'state'>, ri: RunningInfo | null, events: readonly Pick<IssueEventView, 'kind' | 'message'>[], now: number): RiderView | null {
+export function riderView(s: StepSession, ri: RunningInfo | null, events: readonly Pick<IssueEventView, 'kind' | 'message'>[], now: number): RiderView | null {
   if (!isActive(s.state)) {
     return null;
   }
-  const stepKey = ri === null ? undefined : STAGE_STEP[ri.stage];
-  let idx = stepKey !== undefined ? STEPS.findIndex((x) => x.k === stepKey) : (ORDER[s.state] || 1) - 1;
-  idx = Math.max(0, Math.min(STEPS.length - 1, idx));
+  const { steps: list, order } = stepsFor(s);
+  // PR 수정의 실행 단계는 FIX 지만 아바타는 CI 칸에 선다
+  const stepKey = s.state === 'PR_FIXING' ? 'CI_WAIT' : ri === null ? undefined : STAGE_STEP[ri.stage];
+  let idx = stepKey !== undefined ? list.findIndex((x) => x.k === stepKey) : (order[s.state] || 1) - 1;
+  idx = Math.max(0, Math.min(list.length - 1, idx));
   const used = [...stepModels(events).values()];
   const model = ri !== null ? ri.model : (used[used.length - 1]?.model ?? 'opus');
   const elapsed = ri !== null ? now - ri.startedAt : 0;
@@ -359,7 +391,7 @@ export function riderView(s: Pick<IssueSessionView, 'state'>, ri: RunningInfo | 
     model,
     info: ri !== null ? `${model} · ${ri.effort} · ${stage}` : `${model} · ${stateName(s.state)}`,
     title: ri !== null ? `${model} / ${ri.effort} — ${stage} 실행 중` : `${model} — ${stateName(s.state)}`,
-    left: `calc(10px + (100% - 20px) * ${(idx + 0.5 + frac) / STEPS.length})`,
+    left: `calc(10px + (100% - 20px) * ${(idx + 0.5 + frac) / list.length})`,
     elapsed: ri !== null ? `${dur(elapsed)} · ${Math.round((frac / 0.85) * 100)}%` : '',
   };
 }
@@ -405,7 +437,7 @@ export interface ActionView {
   readonly note: string;
 }
 
-export function actionView(s: Pick<IssueSessionView, 'id' | 'state'>, ov: Pick<AgentOverview, 'activeIds' | 'busyIds'> | null): ActionView {
+export function actionView(s: Pick<IssueSessionView, 'id' | 'state' | 'projectPath' | 'issueNumber'>, ov: Pick<AgentOverview, 'activeIds' | 'busyIds'> | null): ActionView {
   const waiting = isWaiting(s.state);
   const mine = ov !== null && ov.activeIds.includes(s.id);
   const busyMine = ov !== null && ov.busyIds.includes(s.id);
@@ -417,12 +449,42 @@ export function actionView(s: Pick<IssueSessionView, 'id' | 'state'>, ov: Pick<A
     note:
       waiting && busyMine
         ? '이전 답변을 처리하는 중입니다…'
-        : waiting
+        : s.state === 'MERGE_WAIT'
           ? multi
-            ? '동시 진행 중: 자기방에서는 「repo#1 진행」처럼 대상을 앞에 붙여 답합니다'
-            : '메신저 자기방에서는 「진행」「중단」「diff」「피드백: …」 만 인정됩니다'
-          : '',
+            ? `동시 진행 중: 자기방에서는 「병합 ${repoName(s.projectPath)}#${s.issueNumber}」처럼 대상을 붙여 답합니다(병합 대기는 대상이 있어야 합니다)`
+            : '메신저 자기방에서는 「병합」「중단」「diff」「피드백: …」 만 인정됩니다(「진행」은 병합이 아닙니다)'
+          : waiting
+            ? multi
+              ? '동시 진행 중: 자기방에서는 「repo#1 진행」처럼 대상을 앞에 붙여 답합니다'
+              : '메신저 자기방에서는 「진행」「중단」「diff」「피드백: …」 만 인정됩니다'
+            : '',
   };
+}
+
+/**
+ * 답변(`POST /api/issues-reply`)이 세션에 전달됐는가 — 서버의 답 「… 에 답변을 전달했습니다」로 가린다(화면 계약).
+ * 받지 않은 답(지금은 답을 받지 않는 단계, 병합 대기 입력칸의 「병합」·「진행」·「검증」 안내 …)에는 그 말이 없다 —
+ * 화면은 그 글을 오류 토스트로 보이고 입력칸을 남긴다.
+ */
+export const replyDelivered = (result: string | null | undefined): boolean => /전달했습니다/.test(result ?? '');
+
+/**
+ * 「중단」 확인 창의 글(에이전트 화면의 확인 카드·홈의 이슈 카드). PR 을 올린 뒤(CI 확인·PR 수정·병합 대기·병합 중)의 중단은
+ * PR·브랜치를 남기고 세션만 닫는다 — 지우는 것은 이 PC 의 작업트리뿐이다. 어느 세션인지 모르면(null) PR 전의 글.
+ */
+export function abortConfirm(s: Pick<IssueSessionView, 'projectPath' | 'issueNumber' | 'state'> | null): string {
+  if (s === null) {
+    return '진행 중인 이슈를 중단할까요?\n작업트리의 변경은 버려집니다. 실행 중인 작업은 즉시 종료됩니다.';
+  }
+  const ref = `${s.projectPath}#${s.issueNumber}`;
+  if (!PR_STATES.has(s.state)) {
+    return `${ref} 를 중단할까요?\n작업트리의 변경은 버려집니다. 실행 중인 작업은 즉시 종료됩니다.`;
+  }
+  return (
+    `${ref} 의 자동 처리를 중단할까요?\n` +
+    'PR 과 브랜치는 그대로 남고 이 세션만 닫습니다(이슈도 닫지 않고, PR 에 중단했다는 코멘트를 남깁니다). 이 PC 의 작업트리는 지워져 아직 올리지 않은 변경은 버려집니다. 실행 중인 작업은 즉시 종료됩니다.' +
+    (s.state === 'MERGING' ? '\n병합 요청이 이미 나갔으면, 병합되지 않았을 때만 중단됩니다.' : '')
+  );
 }
 
 /** 브랜치 주소: 이슈 주소(`…/issues/12`)의 저장소 + `/tree/<브랜치>`. http(s) 가 아니면 null. */
@@ -435,6 +497,230 @@ export function branchUrl(issueUrl: string | null, branch: string | null): strin
 
 /** 밖으로 여는 링크로 쓸 수 있는 주소(http·https 만) */
 export const httpUrl = (u: string | null | undefined): string | null => (u && /^https?:\/\//.test(u) ? u : null);
+
+// ---------------------------------------------------------------- PR 탭 · 병합 카드(3.5.0)
+
+/** `ci_state` → [글, 색]. */
+const CI_STATE: Readonly<Record<string, readonly [string, string]>> = {
+  pending: ['CI 도는 중', 'run'],
+  success: ['CI 통과', 'ok'],
+  failure: ['CI 실패', 'err'],
+  local_success: ['CI 없음 · 검사 명령 통과', 'ok'],
+  local_failure: ['CI 없음 · 검사 명령 실패', 'err'],
+  timeout: ['CI 시간 초과', 'err'],
+  no_run: ['CI 가 돌지 않음', 'wait'],
+  none: ['CI 없음 · 기계로 확인할 수 없음', 'gray'],
+};
+const PRESENCE: Readonly<Record<string, string>> = { required: '필수 체크', workflow: '워크플로', other: '다른 CI 설정', none: 'CI 없음 → 검사 명령' };
+const MERGE_STATE: Readonly<Record<string, string>> = {
+  CLEAN: '병합 가능',
+  BLOCKED: '보호 규칙에 막힘',
+  DIRTY: '충돌',
+  BEHIND: '기준 브랜치보다 뒤처짐',
+  UNSTABLE: '필수가 아닌 체크 실패',
+  HAS_HOOKS: '병합 훅 있음',
+  UNKNOWN: 'GitHub 이 계산 중',
+};
+const MERGE_KIND: Readonly<Record<string, string>> = {
+  human_button: '사람이 병합(병합 버튼·메신저)',
+  human_github: '사람이 GitHub 에서 병합',
+  unexpected: '예상하지 못한 병합',
+  auto: '자동 병합',
+};
+const OUTCOME_CLS: Readonly<Record<string, string>> = { pass: 'ok', fail: 'err', pending: 'run' };
+/** 지금 head 의 CI 결과가 없을 때(고침 I2) */
+const NO_CI_FOR_HEAD = '이 커밋의 CI 결과 없음';
+
+export const sha7 = (sha: string | null | undefined): string => (sha ? sha.slice(0, 7) : '—');
+
+/** `ci_detail` 글(JSON — `CiDetail`). 못 읽거나 모양이 다르면 null(깨진 값에 화면이 내려가지 않게). */
+export function parseCiDetail(raw: string | null | undefined): CiDetail | null {
+  if (!raw) {
+    return null;
+  }
+  try {
+    const v: unknown = JSON.parse(raw);
+    return v !== null && typeof v === 'object' && Array.isArray((v as { checks?: unknown }).checks) ? (v as CiDetail) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 저장된 CI 결과를 지금 head 기준으로 가른다(고침 I2): `fresh` 는 지금 head 의 것(head 를 모르는 옛 행은 그대로 믿는다),
+ * `stale` 은 앞 커밋의 것 — 체크·로그·검사 명령 결과·병합 상태를 보여 주지 않는다(다른 커밋이 들어온 뒤 앞 커밋의 통과가 새 head 에 붙어 보이지 않게).
+ */
+function ciOfHead(s: Pick<IssueSessionView, 'headSha' | 'ciDetail'>): { readonly fresh: CiDetail | null; readonly stale: CiDetail | null } {
+  const d = parseCiDetail(s.ciDetail);
+  if (d === null) {
+    return { fresh: null, stale: null };
+  }
+  return s.headSha === null || d.headSha === s.headSha ? { fresh: d, stale: null } : { fresh: null, stale: d };
+}
+
+/** 체크 목록만으로 본 판정(CI 상태 칸이 빈 때 — 낯선 커밋으로 다시 들어온 병합 대기). 체크가 없으면 null. */
+function checksVerdict(checks: readonly CiCheckView[]): readonly [string, string] | null {
+  if (checks.length === 0) {
+    return null;
+  }
+  if (checks.some((c) => c.outcome === 'fail')) {
+    return CI_STATE.failure ?? null;
+  }
+  return checks.some((c) => c.outcome === 'pending') ? (CI_STATE.pending ?? null) : (CI_STATE.success ?? null);
+}
+
+/** CI 한 줄의 [글, 색]: CI 상태 칸 → (비었으면) 지금 head 의 체크 → 「CI 확인 전」. 앞 커밋의 결과만 있으면 「이 커밋의 CI 결과 없음」. */
+function ciLabel(s: Pick<IssueSessionView, 'ciState' | 'headSha' | 'ciDetail'>): readonly [string, string] {
+  const { fresh, stale } = ciOfHead(s);
+  if (stale !== null) {
+    return [NO_CI_FOR_HEAD, 'gray'];
+  }
+  const byState = s.ciState ? CI_STATE[s.ciState] : undefined;
+  return byState ?? (fresh !== null ? checksVerdict(fresh.checks) : null) ?? ['CI 확인 전', 'gray'];
+}
+
+export interface PrView {
+  readonly url: string | null;
+  /** `PR #34 · fix/12 → develop` */
+  readonly title: string;
+  readonly head: string;
+  readonly ci: string;
+  readonly ciCls: string;
+  readonly since: string | null;
+  readonly presence: string | null;
+  readonly mergeState: string | null;
+  readonly checks: readonly (CiCheckView & { readonly cls: string; readonly link: string | null })[];
+  readonly local: { readonly command: string; readonly ok: boolean; readonly output: string; readonly elapsed: string } | null;
+  readonly logs: readonly { readonly name: string; readonly tail: string | null; readonly url: string | null }[];
+  /** 저장된 CI 결과가 앞 커밋의 것일 때의 안내(고침 I2 — 그때는 체크·로그를 비운다) */
+  readonly stale: string | null;
+  /** 병합 대기의 까닭(MERGE_WAIT 일 때만) */
+  readonly reason: string | null;
+  /** 병합 기록(병합됐을 때만) */
+  readonly merged: string | null;
+}
+
+/**
+ * 「PR」 탭(§7): PR 링크·head·CI 체크(또는 CI 없을 때의 검사 명령)·실패 로그 끝·병합 대기 까닭·병합 기록. PR 이 없으면 null.
+ * 체크·로그·검사 명령 결과·병합 상태(`mergeState` — GitHub 이 읽은 때의 head 로 계산한 값)는 지금 head 의 것만 보인다(고침 I2).
+ * 주소는 http(s) 만 링크로(`httpUrl`). 글은 React 가 이스케이프한다(이 함수는 HTML 을 만들지 않는다).
+ */
+export function prView(s: IssueSessionView, now: number): PrView | null {
+  if (s.prNumber === null && s.prUrl === null) {
+    return null;
+  }
+  const { fresh: d, stale } = ciOfHead(s);
+  const [ci, ciCls] = s.prAutomation ? ciLabel(s) : ['PR 뒤 자동화 꺼짐 — CI 를 보지 않습니다', 'gray'];
+  return {
+    url: httpUrl(s.prUrl),
+    title: `PR #${s.prNumber ?? '?'} · ${s.branchName ?? '?'} → ${s.baseBranch ?? s.defaultBranch ?? '?'}`,
+    head: sha7(s.headSha),
+    ci: s.prAutomation && s.ciFixRounds > 0 ? `${ci} · 자동 수정 ${s.ciFixRounds}회` : ci,
+    ciCls,
+    since: s.prAutomation && s.ciSince ? `${fmt(s.ciSince)} (${ago(s.ciSince, now)})` : null,
+    presence: d?.presence ? `${PRESENCE[d.presence.kind] ?? d.presence.kind}${d.presence.names.length ? `: ${d.presence.names.join(', ')}` : ''}` : null,
+    mergeState: d?.mergeState ? `${MERGE_STATE[d.mergeState] ?? d.mergeState} (${d.mergeState})` : null,
+    checks: (d?.checks ?? []).map((c) => ({ ...c, cls: OUTCOME_CLS[c.outcome] ?? 'gray', link: httpUrl(c.url) })),
+    local: d?.local ? { command: d.local.command, ok: d.local.ok, output: d.local.output, elapsed: dur(d.local.elapsedMs) } : null,
+    logs: (d?.failure?.logs ?? []).map((l) => ({ name: l.name, tail: l.tail, url: httpUrl(l.url) })),
+    stale: stale !== null ? `head ${sha7(s.headSha)} 의 CI 결과가 아직 없습니다 — 저장된 체크는 앞 커밋(${sha7(stale.headSha)})의 것이라 보여 주지 않습니다.` : null,
+    reason: s.state === 'MERGE_WAIT' ? s.waitReason : null,
+    merged: s.mergeKind !== null ? `${MERGE_KIND[s.mergeKind] ?? s.mergeKind} · ${sha7(s.mergeSha)}${s.mergedAt ? ` · ${fmt(s.mergedAt)}` : ''}` : null,
+  };
+}
+
+export interface MergeCardView {
+  readonly sha7: string;
+  readonly base: string;
+  /** 보호 규칙에 막힘 — 「병합」 대신 「GitHub 에서 병합」 링크(§7). 지금 head 의 CI 결과에서만 읽는다 */
+  readonly blocked: boolean;
+  /** 충돌 — GitHub 에서 풀어야 한다(봇의 충돌 해결은 4단계) */
+  readonly dirty: boolean;
+  readonly prUrl: string | null;
+  /** CI 한 줄 — 지금 head 의 결과만(고침 I2: 앞 커밋의 것이면 「이 커밋(…)의 CI 결과 없음」) */
+  readonly ci: string;
+}
+
+export function mergeCardView(s: Pick<IssueSessionView, 'headSha' | 'baseBranch' | 'defaultBranch' | 'prUrl' | 'ciDetail' | 'ciState'>): MergeCardView {
+  const { fresh, stale } = ciOfHead(s);
+  let ci: string;
+  if (stale !== null) {
+    ci = `이 커밋(${sha7(s.headSha)})의 CI 결과 없음`;
+  } else {
+    const checks = fresh?.checks ?? [];
+    // 필수 체크의 실패는 「필수」를 단다 — 필수가 아닌 체크만 실패했으면 판정(필수만 본다)은 통과다
+    const failed = checks.filter((c) => c.outcome === 'fail').map((c) => (c.required ? `${c.name}(필수)` : c.name));
+    ci =
+      ciLabel(s)[0] +
+      (checks.length ? ` · 체크 ${checks.filter((c) => c.outcome === 'pass').length}/${checks.length} 통과` : '') +
+      (failed.length ? ` · 실패: ${failed.join(', ')}` : '');
+  }
+  return {
+    sha7: sha7(s.headSha),
+    base: s.baseBranch ?? s.defaultBranch ?? '기준 브랜치',
+    // 병합 상태도 지금 head 의 것만 — 앞 커밋의 BLOCKED 로 「병합」 버튼을 감추지 않는다(모르면 버튼을 두고, 못 합치면 서버가 까닭과 함께 거부한다)
+    blocked: fresh?.mergeState === 'BLOCKED',
+    dirty: fresh?.mergeState === 'DIRTY',
+    prUrl: httpUrl(s.prUrl),
+    ci,
+  };
+}
+
+/** 「병합」 확인 창의 글. */
+export function mergeConfirm(s: Pick<IssueSessionView, 'projectPath' | 'issueNumber' | 'prNumber' | 'headSha' | 'baseBranch' | 'defaultBranch'>): string {
+  return (
+    `${s.projectPath}#${s.issueNumber} 의 PR #${s.prNumber ?? '?'} 를 ${s.baseBranch ?? s.defaultBranch ?? '기준 브랜치'} 에 병합할까요?\n` +
+    `head ${sha7(s.headSha)} — PR head 가 이 SHA 그대로일 때만 병합합니다. 병합하면 이슈를 닫고, 설정에 따라 브랜치를 지웁니다.`
+  );
+}
+
+/** Diff 탭 머리의 「어느 커밋의 diff 인가」. */
+export interface DiffHeadView {
+  /**
+   * head — PR 단계의 범위 diff, 그 커밋을 보여 준다 · missing — 이 PC 에 그 커밋의 변경이 없다(diff 없음) ·
+   * mismatch — 받은 diff 의 커밋이 세션의 지금 head 와 다르다(다시 읽어야 한다)
+   */
+  readonly kind: 'head' | 'missing' | 'mismatch';
+  /** diff 의 커밋(7자)과 전체 값(`title`) */
+  readonly sha7: string;
+  readonly full: string;
+  /** mismatch 일 때 세션의 지금 head(7자) */
+  readonly now: string | null;
+  readonly text: string;
+  /** GitHub 에서 확인할 PR 주소(http·https 만) */
+  readonly prUrl: string | null;
+}
+
+/**
+ * Diff 탭 머리: PR 단계의 diff(`origin/<기준>...<head>`)면 어느 커밋 기준인지 보여 준다 — 「병합 (SHA 7자)」 버튼과 눈으로 맞춰 보게.
+ * 이 PC 에 그 커밋의 변경이 없으면(`missing` — 다른 사람의 커밋이 들어온 직후) 다른 커밋의 diff 로 대신하지 않고 GitHub 에서 보라고 알린다.
+ * 받은 diff 의 커밋이 세션의 지금 head 와 다르면 `mismatch`(화면이 다시 읽는다). PR 단계가 아니면(작업트리·커밋 diff) null.
+ */
+export function diffHeadView(d: Partial<Pick<AgentDiff, 'head' | 'missing'>>, s: Pick<IssueSessionView, 'headSha' | 'prUrl' | 'baseBranch' | 'defaultBranch'>): DiffHeadView | null {
+  const missing = d.missing === true;
+  const full = d.head || (missing ? s.headSha : null) || null;
+  if (full === null) {
+    return missing ? { kind: 'missing', sha7: '—', full: '', now: null, text: '이 PC 에 PR head 의 변경이 없어 diff 를 보여 주지 못합니다. 병합하기 전에 GitHub 에서 변경 내용을 확인하세요.', prUrl: httpUrl(s.prUrl) } : null;
+  }
+  const base = { sha7: sha7(full), full, prUrl: httpUrl(s.prUrl) };
+  if (s.headSha && s.headSha !== full) {
+    return {
+      ...base,
+      kind: 'mismatch',
+      now: sha7(s.headSha),
+      text: `이 diff 는 head ${sha7(full)} 의 것인데 세션의 지금 head 는 ${sha7(s.headSha)} 입니다 — 「병합」 버튼의 커밋과 다릅니다. 탭을 다시 열어 새로 읽거나 GitHub 에서 확인하세요.`,
+    };
+  }
+  if (missing) {
+    return {
+      ...base,
+      kind: 'missing',
+      now: null,
+      text: `이 PC 에 head ${sha7(full)} 의 변경이 없어 diff 를 보여 주지 못합니다(다른 커밋의 diff 로 대신하지 않습니다). 병합하기 전에 GitHub 에서 변경 내용을 확인하세요.`,
+    };
+  }
+  return { ...base, kind: 'head', now: null, text: `PR 의 전체 변경(${s.baseBranch ?? s.defaultBranch ?? '기준 브랜치'} 와의 차이)` };
+}
 
 // ---------------------------------------------------------------- 서브 에이전트
 

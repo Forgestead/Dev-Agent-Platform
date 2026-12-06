@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { DESIGN_WAIT, FIXING, NEW, REVIEW_WAIT, isActive, isPending, isWaiting, sessionRef } from '../src/issue/session.ts';
 import {
   abbreviate,
+  ciLine,
   abortChooseText,
   abortStateLabel,
   closesIssue,
@@ -17,11 +18,41 @@ import {
   isVerifyOnly,
   lastLine,
   looksLikeSentence,
+  MERGE,
+  mergeWaitText,
   norm,
+  normalizeMergeReply,
   parseReferenceRepos,
   parseSelfReply,
   parseWorkType,
+  isApproveOrVerify,
+  isCancelledReason,
+  isCiReason,
+  REASON_CI_RUNNING,
+  REASON_DIRTY,
+  REASON_MERGE_UNKNOWN,
+  REASON_NO_REVIEW,
+  REASON_NO_RUN,
+  reasonCancelled,
+  reasonChecksUnreadable,
+  reasonCiChanged,
+  reasonFixFailed,
+  reasonFixMax,
+  reasonCheckError,
+  reasonReadFailed,
+  reasonForeign,
+  reasonHeadBehind,
+  reasonMergeError,
+  reasonMergeFailed,
+  reasonPushFailed,
+  reasonRebuttal,
+  reasonRestart,
+  reasonSyncFailed,
+  reasonTimeout,
+  reasonWorktree,
+  rebuttalOf,
   section,
+  shortSha,
   splitSessionRef,
   uniqueBranch,
 } from '../src/issue/texts.ts';
@@ -281,5 +312,134 @@ describe('글 도우미', () => {
     // 다음 절 앞에서 끝난다
     expect(designNeedsNoConfirm('## 확인 필요\n없음\n## 답변\n네')).toBe(true);
     expect(designNeedsNoConfirm(null)).toBe(false);
+  });
+});
+
+describe('PR 뒤 답변·까닭', () => {
+  test('병합 낱말은 셋, 진행·네는 병합이 아니다', () => {
+    expect(['병합', '머지', 'merge', 'Merge', ' 병합 '].every((w) => MERGE.has(norm(w)))).toBe(true);
+    expect(['진행', '네', 'ok', '확인', '푸시'].some((w) => MERGE.has(norm(w)))).toBe(false);
+    expect(parseSelfReply('병합')).toBe('병합');
+    expect(parseSelfReply('머지')).toBe('머지');
+    expect(parseSelfReply('Merge')).toBe('Merge');
+    expect(parseSelfReply('병합해 주세요')).toBeNull(); // 낱말 하나만 받는다
+  });
+
+  test('「병합 shop#1」 을 대상 앞 꼴로 바꾼다', () => {
+    expect(normalizeMergeReply('병합 shop#1')).toBe('shop#1 병합');
+    expect(normalizeMergeReply('merge acme/shop#12')).toBe('acme/shop#12 merge');
+    expect(normalizeMergeReply('  머지   #3 ')).toBe('#3 머지');
+    expect(normalizeMergeReply('shop#1 병합')).toBe('shop#1 병합');
+    expect(normalizeMergeReply('병합')).toBe('병합');
+    expect(normalizeMergeReply('진행 shop#1')).toBe('진행 shop#1'); // 병합 낱말만
+    expect(normalizeMergeReply('병합해 주세요 shop#1 은')).toBe('병합해 주세요 shop#1 은'); // 낱말 하나 + 참조 하나일 때만
+  });
+
+  test('반박 절', () => {
+    expect(rebuttalOf('## 변경 요약\n없음\n## 반박\n테스트가 시간에 따라 흔들립니다(코드와 무관)')).toBe('테스트가 시간에 따라 흔들립니다(코드와 무관)');
+    expect(rebuttalOf('## 반박\n첫 줄\n둘째 줄\n## 다음\nx')).toBe('첫 줄\n둘째 줄');
+    expect(rebuttalOf('## 반박\n없음')).toBeNull();
+    expect(rebuttalOf('## 반박\n- 없음.')).toBeNull();
+    expect(rebuttalOf('## 반박\n')).toBeNull();
+    expect(rebuttalOf('반박 절이 없는 글')).toBeNull(); // section() 은 제목이 없으면 글 전체 — 그것으로 판정하지 않는다
+    expect(rebuttalOf(null)).toBeNull();
+  });
+
+  test('짧은 SHA·까닭 글', () => {
+    expect(shortSha('abcdef1234567890')).toBe('abcdef1');
+    expect(shortSha(null)).toBe('');
+    expect(shortSha(undefined)).toBe('');
+    expect(reasonTimeout(60)).toBe('CI 시간 초과(60분)');
+    expect(reasonFixMax(2)).toBe('CI 실패 — 자동 수정 2회를 다 씀');
+    expect(reasonForeign('b'.repeat(40))).toBe('다른 커밋이 들어옴(bbbbbbb) — 받아들일지 정해 주세요');
+    expect(reasonRebuttal('흔들리는 테스트')).toBe('수정 세션이 고치지 않음(반박): 흔들리는 테스트');
+    expect(reasonRebuttal('x'.repeat(400))).toBe(`수정 세션이 고치지 않음(반박): ${'x'.repeat(300)}…`);
+    expect(reasonRestart([])).toBe('재시작으로 수정이 끊김');
+    expect(reasonRestart(['a.ts', 'b.ts'])).toBe('재시작으로 수정이 끊김 — 안 올린 변경: a.ts, b.ts');
+    expect(reasonRestart(['1', '2', '3', '4', '5', '6', '7'])).toBe('재시작으로 수정이 끊김 — 안 올린 변경: 1, 2, 3, 4, 5 외 2개');
+    expect(reasonFixFailed('boom')).toBe('수정 세션 실패: boom — 변경은 작업트리에 남김');
+    expect(reasonPushFailed('rejected')).toBe('푸시 실패: rejected — 커밋을 풀어 변경을 작업트리에 남김');
+    expect(reasonWorktree('no branch')).toBe('작업트리를 다시 만들지 못함: no branch');
+    expect(reasonCancelled(['test', 'lint'])).toBe('체크가 취소되었습니다 — 다시 돌려 주세요: test, lint');
+    expect(reasonCiChanged(['test'])).toBe('CI 결과가 바뀌었습니다 — 실패: test');
+    expect(reasonReadFailed('GitHub 401')).toBe('GitHub 에서 PR 상태를 읽지 못했습니다: GitHub 401');
+    expect(reasonChecksUnreadable('FORBIDDEN')).toBe('CI 결과를 읽지 못했습니다(토큰 권한을 확인하세요): FORBIDDEN');
+    // 405 는 병합 방식만이 아니라 브랜치 보호·승인 조건으로도 난다 — GitHub 의 문구와 함께(N3)
+    expect(reasonMergeFailed(405, 'GitHub 405 오류: Pull Request is not mergeable')).toBe(
+      '병합 실패(405): GitHub 405 오류: Pull Request is not mergeable — 병합 방식(설정 → 대상 프로젝트)·브랜치 보호·승인 조건을 확인하세요',
+    );
+    expect(reasonMergeFailed(405, '')).toBe('병합 실패(405) — 병합 방식(설정 → 대상 프로젝트)·브랜치 보호·승인 조건을 확인하세요');
+    expect(reasonMergeFailed(422, 'Required status check is expected')).toBe('병합 실패(422): Required status check is expected');
+    expect(reasonMergeError('boom')).toBe('병합 처리 중 오류: boom — 병합됐는지 다음 확인이 봅니다');
+    expect(reasonSyncFailed(['a.ts', '(올리지 않은 커밋)'])).toBe('원격과 맞추지 못함(안 올린 변경: a.ts, (올리지 않은 커밋)) — 「피드백」으로 다시 시키거나 중단하세요');
+    expect(reasonSyncFailed([])).toBe('원격과 맞추지 못함 — 「피드백」으로 다시 시키거나 중단하세요');
+    expect(REASON_MERGE_UNKNOWN).toBe('재시작으로 병합 결과를 모름 — 다음 확인이 병합 여부를 봅니다');
+    // 앞 head 에 머묾(I1)·확인 중 오류(I4)
+    expect(reasonHeadBehind('a'.repeat(40))).toBe('PR head 가 봇의 앞 커밋(aaaaaaa)에 머묾 — 새 푸시가 반영되지 않았거나 되돌려졌는지 GitHub 에서 확인하세요');
+    expect(reasonHeadBehind('')).toBe('PR head 를 읽지 못함 — GitHub 에서 PR 을 확인하세요');
+    expect(reasonCheckError('disk full')).toBe('확인 중 오류: disk full — 사람이 확인해 주세요');
+    expect(reasonCheckError('x'.repeat(300))).toBe(`확인 중 오류: ${'x'.repeat(200)}… — 사람이 확인해 주세요`);
+  });
+
+  test('CI 에서 나온 까닭만 병합 대기 중에 고쳐 쓴다(isCiReason), 병합 대기의 「진행」·「검증」(isApproveOrVerify)', () => {
+    for (const r of [
+      REASON_NO_REVIEW,
+      REASON_NO_RUN,
+      REASON_CI_RUNNING,
+      reasonTimeout(60),
+      reasonCancelled(['test']),
+      reasonCiChanged(['test']),
+      reasonReadFailed('GitHub 401'),
+      reasonChecksUnreadable('FORBIDDEN'),
+    ]) {
+      expect(isCiReason(r)).toBe(true);
+    }
+    for (const r of [REASON_DIRTY, REASON_MERGE_UNKNOWN, reasonFixMax(2), reasonForeign('b'.repeat(40)), reasonRebuttal('x'), reasonMergeFailed(405, ''), '', null]) {
+      expect(isCiReason(r)).toBe(false);
+    }
+    expect(isCancelledReason(reasonCancelled(['test']))).toBe(true);
+    expect(isCancelledReason(reasonCiChanged(['test']))).toBe(false);
+    expect(['진행', '승인', 'ok', '검증', '검증만 다시'].map((t) => isApproveOrVerify(t))).toEqual([true, true, true, true, true]);
+    expect(['병합', '중단', '피드백: 검증만 다시', '검증 로직이 틀렸어요', '로그를 한국어로'].map((t) => isApproveOrVerify(t))).toEqual([false, false, false, false, false]);
+  });
+
+  test('병합 대기 알림: 첫 줄은 까닭, BLOCKED 면 GitHub 에서 직접', () => {
+    const base = {
+      ref: 'acme/shop#1',
+      title: '이슈 1',
+      reason: REASON_NO_REVIEW,
+      prUrl: 'https://github.com/acme/shop/pull/3',
+      headSha: 'c'.repeat(40),
+      base: 'develop',
+      mergeState: 'CLEAN',
+      port: 8777,
+      sessionId: 1,
+    };
+    const t = mergeWaitText(base);
+    expect(t.split('\n')[0]).toBe('병합 대기 acme/shop#1: CI 통과 — 리뷰 미구현, 사람 확인');
+    expect(t).toContain('제목: 이슈 1');
+    expect(t).toContain('PR: https://github.com/acme/shop/pull/3 (head ccccccc → develop)');
+    expect(t).toContain('답변: 「병합 acme/shop#1」 / 「acme/shop#1 피드백: …」 / 「acme/shop#1 중단」');
+    expect(t).toContain('http://localhost:8777/agent#s=1');
+    expect(t).not.toContain('GitHub 규칙');
+    const blocked = mergeWaitText({ ...base, mergeState: 'BLOCKED' });
+    expect(blocked).toContain('GitHub 규칙이 병합을 막고 있습니다(승인 필요 등) — GitHub 에서 직접 병합하세요');
+    expect(mergeWaitText({ ...base, mergeState: 'DIRTY', reason: REASON_DIRTY })).toContain('봇이 기준 브랜치를 합쳐 주지 않습니다');
+    const bare = mergeWaitText({ ...base, title: null, prUrl: null, headSha: null, base: null, mergeState: null });
+    expect(bare.split('\n')).toHaveLength(2); // 첫 줄 + 답변
+    // CI 줄(I2): 보여 주는 head 의 체크만 센다
+    const withCi = mergeWaitText({ ...base, ci: 'CI: 통과 2 · 실패 1' });
+    expect(withCi.split('\n')[3]).toBe('CI: 통과 2 · 실패 1');
+  });
+
+  test('병합 대기 알림의 CI 줄: 그 head 의 체크만 세고, 다른 head 의 결과면 「아직 없음」(I2)', () => {
+    const head = 'c'.repeat(40);
+    const view = (name: string, outcome: 'pass' | 'pending' | 'fail') => ({ name, outcome, status: '', required: false, url: null });
+    const detail = { headSha: head, checks: [view('a', 'pass'), view('b', 'pass'), view('c', 'pending'), view('d', 'fail')], local: null };
+    expect(ciLine(detail, head)).toBe('CI: 통과 2 · 진행 중 1 · 실패 1');
+    expect(ciLine(detail, 'e'.repeat(40))).toBe('CI: 이 커밋(eeeeeee)의 결과 아직 없음');
+    expect(ciLine(null, head)).toBe('CI: 이 커밋(ccccccc)의 결과 아직 없음');
+    expect(ciLine({ headSha: head, checks: [], local: null }, head)).toBe('CI: 체크 없음');
+    expect(ciLine({ headSha: head, checks: [], local: { command: 'npm test', ok: false, output: '', elapsedMs: 1 } }, head)).toBe('CI 없음 — 검사 명령 실패: npm test');
   });
 });

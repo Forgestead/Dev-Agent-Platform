@@ -6,7 +6,7 @@ import type { SkillService } from '../skill/skill-service.ts';
 
 /**
  * 구성 묶음(번들) 내보내기·가져오기: 스킬 · 사용자 정의 MCP 서버 · 루틴 · 에이전트 설정(모델·서브/팀 에이전트) · 대상 프로젝트 ·
- * 프로젝트별 개발·배포 브랜치를 JSON 한 파일로(Java `BundleController` 와 같은 모양·글). 다른 PC 에 같은 구성을 옮기거나 팀에 공유할 때 쓴다.
+ * 프로젝트별 개발·배포 브랜치·병합 방식을 JSON 한 파일로(Java `BundleController` 와 같은 모양·글). 다른 PC 에 같은 구성을 옮기거나 팀에 공유할 때 쓴다.
  *
  * **비밀값은 들어가지 않는다** — MCP 서버의 인증 헤더는 저장 단계에서 이미 `${ENV}` 자리표시자만 허용되고(가져올 때도 같은 검증을
  * 탄다), 계정·토큰(`.env`)은 묶음 대상이 아니다. 가져오기는 같은 이름을 덮어쓰고 없는 것은 그대로 둔다(삭제 없음).
@@ -33,13 +33,13 @@ export interface BundleMcp {
 }
 
 /**
- * 대상 프로젝트: 지금 목록과 합치기(이 PC 에만 있는 것을 지우지 않는다) + 프로젝트마다 개발·배포 브랜치(검사 명령은 싣지 않는다 —
+ * 대상 프로젝트: 지금 목록과 합치기(이 PC 에만 있는 것을 지우지 않는다) + 프로젝트마다 개발·배포 브랜치·병합 방식(검사 명령은 싣지 않는다 —
  * 가져오기가 곧 셸 명령 실행이 된다). 합친 결과 한 줄을 돌려준다.
  */
 export interface BundleProjects {
   projects(): readonly string[];
   mergeProjects(incoming: readonly string[]): Promise<string>;
-  /** 프로젝트마다 개발·배포 브랜치(검사 명령은 싣지 않는다). */
+  /** 프로젝트마다 개발·배포 브랜치·병합 방식(검사 명령은 싣지 않는다). */
   branchSettings(): Readonly<Record<string, ProjectBranchSettings>>;
   /** 받은 프로젝트 설정을 합친다. 받을 것이 없으면 null. */
   mergeBranchSettings(incoming: unknown): Promise<string | null>;
@@ -268,7 +268,7 @@ async function applySettings(d: BundleDeps, st: Json): Promise<string | null> {
   if (Array.isArray(st.projects)) {
     notes.push(await d.projects.mergeProjects(st.projects.map((p) => (typeof p === 'string' ? p.trim() : ''))));
   }
-  // 프로젝트 설정은 대상 프로젝트를 합친 뒤에 — 새로 들어온 대상의 브랜치도 받게. 개발·배포 브랜치만(검사 명령은 무시)
+  // 프로젝트 설정은 대상 프로젝트를 합친 뒤에 — 새로 들어온 대상의 브랜치도 받게. 개발·배포 브랜치·병합 방식만(검사 명령은 무시)
   if (isObject(st.projectSettings) && Object.keys(st.projectSettings).length > 0) {
     const note = await d.projects.mergeBranchSettings(st.projectSettings);
     if (note !== null) {

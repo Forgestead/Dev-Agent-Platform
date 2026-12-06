@@ -37,7 +37,9 @@ export interface Alert {
   readonly action: string;
 }
 
-const isWait = (s: IssueSessionView) => s.state === 'DESIGN_WAIT' || s.state === 'REVIEW_WAIT';
+const isWait = (s: IssueSessionView) => s.state === 'DESIGN_WAIT' || s.state === 'REVIEW_WAIT' || s.state === 'MERGE_WAIT';
+/** 확인 대기 알림의 버튼 글 */
+const WAIT_ACTION: Readonly<Record<string, string>> = { DESIGN_WAIT: '설계안 검토', REVIEW_WAIT: '변경 내용 검토', MERGE_WAIT: '병합 검토' };
 const repoName = (path: string) => path.split('/').pop() ?? path;
 const wsLink = (w: WorkspaceRow) => `/workspace#w=${w.id}&t=${w.runningThread}`;
 
@@ -45,10 +47,19 @@ export function workspacesOf(d: HomeData): readonly WorkspaceRow[] {
   return d.workspaces?.enabled === true ? d.workspaces.workspaces : [];
 }
 
+/**
+ * 진행 중인 세션이 둘 이상일 때 이슈 카드 아래의 한 줄. 「동시 N/M건」은 동시 처리 칸을 쥔 세션만 센다(`slotIds` — 옆의 「진행 중 이슈」 칸과
+ * 같은 수). 칸을 쥐지 않는 PR 단계(CI 확인·병합 대기)는 따로 적는다.
+ */
+export function concurrencyHint(ov: Pick<AgentOverview, 'slotIds' | 'prIds' | 'concurrency'>): string {
+  const slots = ov.slotIds.length;
+  const prs = ov.prIds.length;
+  return `동시 ${slots}/${ov.concurrency || slots || 1}건 진행 중${prs ? ` · PR 진행 ${prs}건` : ''}. 자기방에서 답할 땐 「repo#1 진행」처럼 대상을 앞에 붙입니다.`;
+}
+
 export function kpis(d: HomeData): Kpi[] {
   const ov = d.overview;
   const sessions = ov?.sessions ?? [];
-  const activeIds = ov?.activeIds ?? [];
   const waiting = sessions.filter(isWait);
   const wsList = workspacesOf(d);
   const wsAsk = wsList.filter((w) => w.waiting > 0);
@@ -59,12 +70,16 @@ export function kpis(d: HomeData): Kpi[] {
   const badPorts = ports.filter((p) => p.status !== 'ok');
   const plan = d.usage?.plan ?? null;
   const w24 = d.usage?.windows['24h'] ?? null;
+  const slots = ov?.slotIds ?? [];
+  const prs = ov?.prIds ?? [];
+  const now = ov?.nextRef ? `다음 대기 ${ov.nextRef}` : slots.length ? '작업 중' : '유휴';
   const out: Kpi[] = [
     {
       label: '진행 중 이슈',
-      value: String(activeIds.length),
+      value: String(slots.length),
       small: ` / ${ov?.concurrency || 1}`,
-      sub: ov !== null && !ov.enabled ? '이슈 에이전트 비활성' : ov?.nextRef ? `다음 대기 ${ov.nextRef}` : activeIds.length ? '작업 중' : '유휴',
+      // CI_WAIT·MERGE_WAIT 는 칸을 쥐지 않는다 — 따로 센다
+      sub: ov !== null && !ov.enabled ? '이슈 에이전트 비활성' : prs.length ? `${now} · PR 진행 ${prs.length}` : now,
       href: '/agent',
       hot: false,
     },
@@ -145,7 +160,7 @@ export function alerts(d: HomeData): Alert[] {
       title: STATE_NAMES[s.state] ?? s.state,
       text: ` · ${repoName(s.projectPath)}#${s.issueNumber} ${s.issueTitle ?? ''}`,
       href: `/agent#s=${s.id}`,
-      action: s.state === 'DESIGN_WAIT' ? '설계안 검토' : '변경 내용 검토',
+      action: WAIT_ACTION[s.state] ?? '검토',
     });
   }
   for (const w of workspacesOf(d).filter((x) => x.waiting > 0)) {

@@ -1,8 +1,8 @@
-import type { ProjectSettingsValues } from '../api/settings.ts';
+import type { ProjectSettingsValues, ProjectSettingsView } from '../api/settings.ts';
 import type { Settings } from '../setting/settings.ts';
 
 /**
- * 프로젝트별 설정(`bot_setting.project_settings`): 프로젝트 경로(`owner/repo`) → `{devBranch?, deployBranch?, verifyCommand?}` JSON 하나.
+ * 프로젝트별 설정(`bot_setting.project_settings`): 프로젝트 경로(`owner/repo`) → `{devBranch?, deployBranch?, verifyCommand?, mergeMethod?}` JSON 하나.
  * 대상 프로젝트에서 빼도 남긴다(다시 넣으면 쓴다). 쓰기는 `IssueProjects` 가 검사를 거쳐 부른다 — 다른 곳에서 이 키를 직접 고치지 않는다.
  */
 export const KEY_PROJECT_SETTINGS = 'project_settings';
@@ -12,11 +12,23 @@ const BRANCH_MAX = 200;
 
 export type { ProjectSettingsValues } from '../api/settings.ts';
 
+/**
+ * PR 병합 방식(§6-4). 저장하지 않으면 auto — 저장소가 허용하는 것 중 merge → squash → rebase(정한 것 (j)).
+ * 글은 화면 계약(`api/settings.ts` 의 `ProjectSettingsView.mergeMethod`)과 같다 — 아래 `satisfies` 가 맞춘다.
+ */
+export type MergeMethod = 'merge' | 'squash' | 'rebase';
+export const MERGE_METHODS: readonly MergeMethod[] = ['merge', 'squash', 'rebase'] satisfies readonly NonNullable<ProjectSettingsView['mergeMethod']>[];
+
+export function validMergeMethod(v: unknown): v is MergeMethod {
+  return typeof v === 'string' && (MERGE_METHODS as readonly string[]).includes(v);
+}
+
 /** 쓰기에 받는 값(묶음·DB 에서 온 모르는 모양도 받는다 — 검사를 통과한 것만 남긴다). */
 export interface RawValues {
   readonly devBranch?: unknown;
   readonly deployBranch?: unknown;
   readonly verifyCommand?: unknown;
+  readonly mergeMethod?: unknown;
 }
 
 /** 저장된 프로젝트 설정 전체. 형식이 틀린 값(손으로 고친 DB 등)은 빼고 읽는다. 돌려주는 객체는 고쳐도 된다(매번 새로 만든다). */
@@ -91,7 +103,7 @@ export function validVerifyCommand(command: string): boolean {
 }
 
 function cleanValues(v: RawValues): ProjectSettingsValues {
-  const out: { devBranch?: string; deployBranch?: string; verifyCommand?: string } = {};
+  const out: { devBranch?: string; deployBranch?: string; verifyCommand?: string; mergeMethod?: MergeMethod } = {};
   for (const key of ['devBranch', 'deployBranch'] as const) {
     const b = v[key];
     if (typeof b === 'string' && validBranchName(b.trim())) {
@@ -101,6 +113,9 @@ function cleanValues(v: RawValues): ProjectSettingsValues {
   const c = v.verifyCommand;
   if (typeof c === 'string' && validVerifyCommand(c.trim())) {
     out.verifyCommand = c.trim();
+  }
+  if (validMergeMethod(v.mergeMethod)) {
+    out.mergeMethod = v.mergeMethod;
   }
   return out;
 }

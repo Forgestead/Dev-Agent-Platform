@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 
 import { type AppDatabase, openMemoryDatabase } from '../src/db/database.ts';
 import { IssueSessionStore, type NewSession, sessionView } from '../src/issue/session-store.ts';
-import { ABORTED, ANALYZING, DESIGN_WAIT, DONE, FAILED, FIXING, NEW, PREPARING, READY, REVIEW_WAIT } from '../src/issue/session.ts';
+import { ABORTED, ANALYZING, CI_WAIT, DESIGN_WAIT, DONE, FAILED, FIXING, holdsSlot, isPrStage, isWaiting, MERGE_WAIT, MERGING, NEW, PR_FIXING, PREPARING, READY, REVIEW_WAIT } from '../src/issue/session.ts';
 
 const databases: AppDatabase[] = [];
 afterEach(() => {
@@ -108,8 +108,26 @@ describe('이슈 세션 저장소', () => {
       verifyResult: '보고',
       workType: 'fix',
       baseBranch: 'develop',
+      prNumber: 7,
+      headSha: 'a'.repeat(40),
+      pushedShas: JSON.stringify(['a'.repeat(40)]),
+      prAutomation: true,
+      ciState: 'success',
+      ciSince: new Date(Date.UTC(2026, 10, 16)),
+      ciDetail: '{"headSha":"x"}',
+      ciFixRounds: 2,
+      mergeManual: true,
+      waitReason: '까닭',
+      mergedAt: new Date(Date.UTC(2026, 10, 17)),
+      mergeSha: 'b'.repeat(40),
+      mergeKind: 'human_button',
+      mergeAttemptSha: 'c'.repeat(40),
+      mergeAttemptAt: new Date(Date.UTC(2026, 10, 17, 1)),
+      mergeWaitSince: new Date(Date.UTC(2026, 10, 16, 2)),
     });
     s.update(a);
+    // 통째로 쓰기가 새 열도 쓴다
+    expect(s.find(a.id)).toEqual(a);
     expect(s.restartIfFinished(a.id, '새 제목')).toBe(true);
     const r = s.find(a.id)!;
     expect(r.state).toBe(NEW);
@@ -118,6 +136,11 @@ describe('이슈 세션 저장소', () => {
     expect(r.feedbackRounds).toBe(0);
     // 앞 실행의 검증 기록도 남지 않는다(회차가 남으면 새 실행의 자동 재수정이 돌지 않는다)
     expect([r.verifyRounds, r.verifyResult, r.workType, r.baseBranch]).toEqual([0, null, null, null]);
+    // PR 뒤 기록도 비운다(새 실행은 새 PR·새 head 로 처음부터)
+    expect([r.prNumber, r.headSha, r.pushedShas, r.prAutomation, r.ciState, r.ciSince, r.ciDetail, r.ciFixRounds]).toEqual([null, null, '[]', false, null, null, null, 0]);
+    expect([r.mergeManual, r.waitReason, r.mergedAt, r.mergeSha, r.mergeKind]).toEqual([false, null, null, null, null]);
+    // 병합 시도 기록(N2)·병합 대기 시작 시각(N9)도
+    expect([r.mergeAttemptSha, r.mergeAttemptAt, r.mergeWaitSince]).toEqual([null, null, null]);
     // 두 번째 요청은 거부(이미 다시 시작됨)
     expect(s.restartIfFinished(a.id, '또')).toBe(false);
 
@@ -196,5 +219,45 @@ describe('이슈 세션 저장소', () => {
     expect([v.waiting, v.active, v.pending]).toEqual([true, true, false]);
     expect(sessionView(s.insertIgnore(issue(2, READY))!).pending).toBe(true);
     expect(sessionView(s.insertIgnore(issue(3, DONE))!).active).toBe(false);
+  });
+
+  test('PR 뒤 상태: 대기·칸·PR 단계 판정', () => {
+    expect(isWaiting({ state: MERGE_WAIT })).toBe(true);
+    expect([CI_WAIT, PR_FIXING, MERGING].map((state) => isWaiting({ state }))).toEqual([false, false, false]);
+    // 칸: CI_WAIT·MERGE_WAIT 는 차지하지 않는다(§1-2). 대기열·선분석·끝난 것도 아니다
+    expect([ANALYZING, DESIGN_WAIT, FIXING, REVIEW_WAIT, PR_FIXING, MERGING].map((state) => holdsSlot({ state }))).toEqual([true, true, true, true, true, true]);
+    expect([NEW, PREPARING, READY, CI_WAIT, MERGE_WAIT, DONE, ABORTED, FAILED].map((state) => holdsSlot({ state }))).toEqual(Array(8).fill(false));
+    expect([CI_WAIT, PR_FIXING, MERGE_WAIT, MERGING].every((state) => isPrStage({ state }))).toBe(true);
+    expect(isPrStage({ state: REVIEW_WAIT })).toBe(false);
+  });
+
+  test('findWaiting 은 병합 대기도, findInStates 는 고른 상태만 오래된 순으로', () => {
+    const s = store();
+    const a = s.insertIgnore(issue(1, MERGE_WAIT))!;
+    const b = s.insertIgnore(issue(2, DESIGN_WAIT))!;
+    const c = s.insertIgnore(issue(3, CI_WAIT))!;
+    s.insertIgnore(issue(4, FIXING));
+    expect(s.findWaiting().map((x) => x.id)).toEqual([a.id, b.id]);
+    expect(s.findInStates([CI_WAIT, MERGE_WAIT]).map((x) => x.id)).toEqual([a.id, c.id]);
+    expect(s.findInStates([])).toEqual([]);
+  });
+
+  test('새 열의 기본값과 목록용 조회는 ci_detail 을 싣지 않는다', () => {
+    const s = store();
+    const a = s.insertIgnore(issue(1))!;
+    expect([a.prNumber, a.headSha, a.pushedShas, a.prAutomation, a.ciFixRounds, a.mergeManual]).toEqual([null, null, '[]', false, 0, false]);
+    Object.assign(a, { state: CI_WAIT, ciDetail: '{"big":true}', ciSince: new Date(Date.UTC(2026, 10, 16, 1)) });
+    s.update(a);
+    const light = s.recentLight(10)[0]!;
+    expect(light.ciDetail).toBeNull();
+    expect(light.ciSince?.toISOString()).toBe('2026-11-16T01:00:00.000Z');
+    const view = sessionView(s.find(a.id)!);
+    expect(view.ciSince).toBe('2026-11-16T01:00:00.000Z');
+    expect(view.mergedAt).toBeNull();
+    expect([view.mergeAttemptSha, view.mergeAttemptAt, view.mergeWaitSince]).toEqual([null, null, null]);
+    Object.assign(a, { mergeAttemptAt: new Date(Date.UTC(2026, 10, 16, 2)), mergeWaitSince: new Date(Date.UTC(2026, 10, 16, 3)) });
+    s.update(a);
+    const later = sessionView(s.find(a.id)!);
+    expect([later.mergeAttemptAt, later.mergeWaitSince]).toEqual(['2026-11-16T02:00:00.000Z', '2026-11-16T03:00:00.000Z']);
   });
 });

@@ -1,7 +1,19 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 
 import { researchChannel, systemSender, waitRows, workspaceChannel } from '../src/command/channels.ts';
-import { ChoiceRegistry, WAIT_ABORT, WAIT_APPROVE, WAIT_DIFF, WAIT_FEEDBACK, WAIT_TTL_MS, WAIT_VERIFY } from '../src/messenger/choices.ts';
+import {
+  ChoiceRegistry,
+  WAIT_ABORT,
+  WAIT_APPROVE,
+  WAIT_DIFF,
+  WAIT_FEEDBACK,
+  MENU_TTL_MS,
+  WAIT_MERGE,
+  WAIT_MERGE_CANCEL,
+  WAIT_MERGE_CONFIRM,
+  WAIT_TTL_MS,
+  WAIT_VERIFY,
+} from '../src/messenger/choices.ts';
 import { NOTIFY_OFF_KEY, NOTICE_ISSUE, NOTICE_RESEARCH, NOTICE_SYSTEM, NOTICE_WORKSPACE } from '../src/messenger/messenger-service.ts';
 import type { Choice } from '../src/messenger/port.ts';
 import { ChoiceFakePort, FakeMessengerPort, type MessengerHarness, messengerHarness } from './support/messenger-harness.ts';
@@ -15,6 +27,8 @@ import { ChoiceFakePort, FakeMessengerPort, type MessengerHarness, messengerHarn
 const DESIGN = 'DESIGN_WAIT';
 const REVIEW = 'REVIEW_WAIT';
 const WAIT = { sessionId: 7, ref: 'acme/shop#7', state: DESIGN, generation: 3 };
+/** 메신저 글 「병합」의 확인 카드(N1). */
+const CARD = { sessionId: 1, ref: 'acme/shop#1', state: 'MERGE_WAIT', generation: 3, sha: 'c'.repeat(40), base: 'develop', confirmMerge: true };
 
 let h: MessengerHarness;
 afterEach(() => h?.close());
@@ -54,6 +68,51 @@ describe('확인 대기 버튼 줄(waitRows)', () => {
       expect(e.expiresAt).toBe(5_000 + WAIT_TTL_MS);
       expect(e.once).toBe(e.kind === WAIT_APPROVE);
     }
+  });
+
+  test('병합 대기: [병합] [피드백] [중단], 병합 버튼은 보여 준 head·대상 브랜치를 싣고, 규칙이 막으면 병합 버튼 없음', () => {
+    const registry = new ChoiceRegistry();
+    const merge = { sessionId: 1, ref: 'acme/shop#1', state: 'MERGE_WAIT', generation: 3, sha: 'c'.repeat(40), base: 'develop' };
+    const rows = waitRows({ supportsChoices: () => true }, registry, merge);
+    expect(labels(rows)).toEqual([['병합', '피드백', '중단']]);
+    const entries = rows.flat().map((c) => registry.peek(c.id).entry!);
+    expect(entries.map((e) => e.kind)).toEqual([WAIT_MERGE, WAIT_FEEDBACK, WAIT_ABORT]);
+    expect(entries[0]!.args).toEqual({ session: '1', state: 'MERGE_WAIT', generation: '3', ref: 'acme/shop#1', sha: 'c'.repeat(40), base: 'develop' });
+    expect(entries[0]!.once).toBe(false); // 확인 글에서 한 번 더 묻는다
+    expect(entries[1]!.args).toEqual({ session: '1', state: 'MERGE_WAIT', generation: '3', ref: 'acme/shop#1' });
+    expect(registry.size()).toBe(3); // [진행] 을 등록하지 않는다
+
+    const blocked = new ChoiceRegistry();
+    expect(labels(waitRows({ supportsChoices: () => true }, blocked, { ...merge, blocked: true }))).toEqual([['피드백', '중단']]);
+    expect(blocked.size()).toBe(2);
+  });
+
+  test('메신저 글 「병합」의 확인 카드: [병합][취소] 둘, 보여 준 head·대상 브랜치를 싣고 한 번만 — 알림함에는 남기지 않는다(N1)', async () => {
+    h = messengerHarness();
+    h.notifier.sendConfirm('[이슈] 「acme/shop#1」 ccccccc 를 develop 에 병합할까요?', CARD);
+    await h.notifier.flush();
+    const sent = h.port.choiceSends.at(-1)!;
+    expect(sent.text).toBe('[이슈] 「acme/shop#1」 ccccccc 를 develop 에 병합할까요?');
+    expect(labels(sent.rows)).toEqual([['병합', '취소']]);
+    const entries = sent.rows.flat().map((c) => h.registry.peek(c.id).entry!);
+    expect(entries.map((e) => e.kind)).toEqual([WAIT_MERGE_CONFIRM, WAIT_MERGE_CANCEL]);
+    for (const e of entries) {
+      expect(e.args).toEqual({ session: '1', state: 'MERGE_WAIT', generation: '3', ref: 'acme/shop#1', sha: 'c'.repeat(40), base: 'develop' });
+      expect(e.once).toBe(true);
+      expect(e.expiresAt).toBe(h.now + MENU_TTL_MS);
+    }
+    expect(h.box).toEqual([]);
+  });
+
+  test('버튼을 못 그리는 메신저면 확인 카드 대신 「화면에서 병합하세요」 — 등록하지 않는다(N1)', async () => {
+    h = messengerHarness({ port: new FakeMessengerPort() });
+    h.notifier.sendConfirm('[이슈] 「acme/shop#1」 ccccccc 를 develop 에 병합할까요?', CARD);
+    await h.notifier.flush();
+    expect(h.port.sent).toEqual([
+      '[이슈] 「acme/shop#1」 ccccccc 를 develop 에 병합할까요?\n이 메신저는 버튼을 쓸 수 없어 여기서는 병합하지 않습니다 — 화면의 「병합」 버튼으로 병합하세요.',
+    ]);
+    expect(h.registry.size()).toBe(0);
+    expect(h.box).toEqual([]);
   });
 
   test('대기 알림이 아니거나 버튼을 못 그리면 빈 줄이고 등록도 하지 않는다', () => {

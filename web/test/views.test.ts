@@ -68,6 +68,9 @@ function overview(over: Partial<AgentOverview> = {}): AgentOverview {
     busy: false,
     busyIds: [],
     concurrency: 2,
+    slotIds: [],
+    prIds: [],
+    prAutomation: false,
     activeIds: [],
     activeRefs: [],
     running: {},
@@ -99,6 +102,14 @@ describe('에이전트 상태 칩', () => {
       cls: 'wait',
       text: '설계 확인 대기 · shop#7',
     });
+  });
+
+  test('PR 단계 상태의 이름·색', () => {
+    const one = (st: string) => chipView(overview({ activeId: 3, activeState: st, activeRef: 'shop#3', activeIds: [3] }));
+    expect(one('MERGE_WAIT')).toEqual({ cls: 'wait', text: '병합 대기 · shop#3' });
+    expect(one('CI_WAIT')).toEqual({ cls: 'run', text: 'CI 확인 중 · shop#3' });
+    expect(one('PR_FIXING')).toEqual({ cls: 'run', text: 'PR 수정 중 · shop#3' });
+    expect(one('MERGING')).toEqual({ cls: 'run', text: '병합 중 · shop#3' });
   });
 });
 

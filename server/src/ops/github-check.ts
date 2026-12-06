@@ -5,7 +5,7 @@ import { type Check, Severity, check } from './check.ts';
 
 /**
  * 설치 점검의 GitHub 항목(Java `GitHubCheck` 와 같은 순서·문구): 켜짐 → 라벨 → 토큰 유무 → API 주소 → 토큰 유효(401)
- * → 대상 저장소별 읽기 접근 → 토큰 만료일. 호출은 설치 점검의 60초 캐시 안에서만 일어난다.
+ * → 대상 저장소별 읽기 접근 → (PR 뒤 자동화를 켰으면) CI 읽기 권한 → 토큰 만료일. 호출은 설치 점검의 60초 캐시 안에서만 일어난다.
  * 쓰기 권한은 조회로 확정할 수 없어 "읽기 확인"까지만 표시한다.
  * **토큰 값·Authorization 헤더는 결과에 싣지 않는다**(실패 글은 클라이언트가 토큰을 가린 상태 코드와 GitHub 오류 문구뿐).
  */
@@ -19,13 +19,19 @@ const DAY_MS = 86_400_000;
 
 const TOKEN_HOWTO =
   'GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens 에서 발급하세요' +
-  '(저장소 선택은 "All repositories" — 개인 계정 저장소 전부, 조직 저장소는 대상이 아닙니다. 권한은 Contents·Issues·Pull requests 읽기/쓰기 + Metadata 읽기, ' +
+  '(저장소 선택은 "All repositories" — 개인 계정 저장소 전부, 조직 저장소는 대상이 아닙니다. 권한은 Contents·Issues·Pull requests 읽기/쓰기 + Metadata 읽기' +
+  '(PR 뒤 자동화를 켜면 Actions·Commit statuses 읽기도 — 체크 실행을 읽는 Checks 권한은 fine-grained 토큰에 없습니다: 이 토큰으로 읽히는지는 설치 점검이 알려 줍니다), ' +
   '만료 90일 안팎. 토큰이 새면 개인 저장소 전부가 노출되니 서버 .env(권한 600)에만 둡니다). 값은 서버 .env 의 GITHUB_TOKEN 에 넣고 재시작합니다.';
 const REISSUE = `토큰을 다시 발급해 .env 의 GITHUB_TOKEN 을 고치고 재시작하세요. ${TOKEN_HOWTO}`;
 const REPO_HINT = '토큰의 저장소 선택이 "All repositories"인지, 대상 저장소가 개인 계정 소유인지 확인하세요(조직 저장소는 대상이 아닙니다).';
 
 /** 점검이 쓰는 GitHub 호출(조립에서는 `GitHubClient`). 둘 다 예외를 던지지 않는다. */
 export type GitHubProbe = Pick<GitHubClient, 'probe' | 'probeRepo'>;
+
+/** 점검 선택. `prAutomation`: PR 뒤 자동화가 켜져 있으면 CI 읽기 권한도 본다. */
+export interface GitHubCheckOptions {
+  readonly prAutomation: boolean;
+}
 
 /**
  * 설정과 대상 저장소 목록으로 GitHub 항목을 만든다. `projects` 는 화면에서 고른 대상(`IssueProjects.projects()`).
@@ -37,6 +43,7 @@ export async function githubCheck(
   client: GitHubProbe,
   projects: readonly string[],
   now: Date,
+  options: GitHubCheckOptions = { prAutomation: false },
 ): Promise<Check> {
   if (!issue.enabled) {
     return check(KEY, NAME, 'warn', '꺼짐 — 이슈 에이전트·질의를 쓸 수 없습니다', `.env 에 ISSUE_ENABLED=true, GITHUB_TOKEN 을 넣고 재시작하세요. ${TOKEN_HOWTO}`);
@@ -89,7 +96,11 @@ export async function githubCheck(
     hints.add('설정 탭 「대상 프로젝트」에서 owner/repo 를 추가하세요.');
     sev.warn();
   } else {
-    expiry = await probeRepos(client, projects, detail, hints, sev, expiry);
+    const read = await probeRepos(client, projects, detail, hints, sev, expiry);
+    expiry = read.expiry;
+    if (options.prAutomation && read.firstOk !== null) {
+      await ciPermissions(client, read.firstOk, detail, hints, sev);
+    }
   }
   expiryNote(expiry, now, detail, hints, sev);
   if (sev.clean) {
@@ -98,7 +109,10 @@ export async function githubCheck(
   return check(KEY, NAME, sev.status, detail.join(' · '), hints.text());
 }
 
-/** 저장소별 읽기 접근 확인. 성공이 아닌 것을 이름과 함께 모은다. 만료 헤더를 아직 못 읽었으면 응답에서 읽어 돌려준다. */
+/**
+ * 저장소별 읽기 접근 확인. 성공이 아닌 것을 이름과 함께 모은다. 만료 헤더를 아직 못 읽었으면 응답에서 읽어 돌려주고,
+ * 읽기에 성공한 첫 저장소(`firstOk` — CI 권한을 볼 곳)도 돌려준다.
+ */
 async function probeRepos(
   client: GitHubProbe,
   projects: readonly string[],
@@ -106,8 +120,9 @@ async function probeRepos(
   hints: Hints,
   sev: Severity,
   expiryIn: string | null,
-): Promise<string | null> {
+): Promise<{ readonly expiry: string | null; readonly firstOk: string | null }> {
   let expiry = expiryIn;
+  let firstOk: string | null = null;
   const inaccessible: string[] = [];
   const other: string[] = [];
   let rateLimited = false;
@@ -120,6 +135,7 @@ async function probeRepos(
     }
     if (p.ok) {
       okCount++;
+      firstOk ??= repo;
     } else if (p.kind === 'RATE_LIMITED') {
       rateLimited = true;
       break;
@@ -149,7 +165,58 @@ async function probeRepos(
   if (okCount > 0) {
     detail.unshift(`대상 저장소 ${okCount}/${projects.length}개 읽기 가능`);
   }
-  return expiry;
+  return { expiry, firstOk };
+}
+
+/**
+ * PR 뒤 자동화가 읽는 CI 정보의 권한(§9-5). 한 저장소에서만 본다(설치 점검 60초 캐시 안).
+ * `grantable`: fine-grained 토큰에서 고를 수 있는 권한인가 — GitHub 문서의 fine-grained 권한 목록에 「Checks」 는 없다
+ * (check-runs·check-suites 주소도 fine-grained 토큰이 쓸 수 있는 목록에 없다). 고를 수 없는 것을 「더하세요」로 안내하지 않는다.
+ */
+const CI_PROBES: readonly { readonly name: string; readonly grantable: boolean; readonly path: (o: string, r: string) => string }[] = [
+  { name: 'Actions', grantable: true, path: (o, r) => `/repos/${o}/${r}/actions/workflows?per_page=1` },
+  { name: 'Commit statuses', grantable: true, path: (o, r) => `/repos/${o}/${r}/commits/HEAD/status` },
+  { name: 'Checks', grantable: false, path: (o, r) => `/repos/${o}/${r}/commits/HEAD/check-runs?per_page=1` },
+];
+
+const CI_PERMISSION_HINT = 'PR 뒤 자동화는 CI 결과를 읽어야 합니다. 토큰 권한에 괄호 안의 권한(읽기)을 더하세요 — 없으면 CI 결과나 실패 로그를 읽지 못할 수 있습니다.';
+const CHECKS_HINT =
+  'fine-grained 토큰에는 Checks 권한이 없어 더할 수 없습니다(GitHub 문서 기준). 이런 토큰으로는 비공개 저장소의 체크 실행이 읽히지 않을 수 있고, ' +
+  '그러면 PR 의 CI 결과를 읽지 못한 것으로 보고 세션을 사람에게 넘깁니다. classic 토큰(repo 범위)은 체크 실행을 읽습니다.';
+
+/**
+ * CI 읽기 권한: 403·404 면 읽지 못하는 것으로 본다(warn). 더할 수 있는 권한(Actions·Commit statuses)은
+ * `X-Accepted-GitHub-Permissions` 머리글의 권한 이름을 괄호에 달아 「더하세요」로, 체크 실행(Checks)은 더할 권한이 없으므로
+ * 읽지 못한다는 사실과 실제 선택지(classic 토큰)만 알린다. 한도·연결 실패는 권한 부족으로 치지 않는다(다음 점검이 다시 본다).
+ */
+async function ciPermissions(client: GitHubProbe, repo: string, detail: string[], hints: Hints, sev: Severity): Promise<void> {
+  const [o, r] = repo.split('/').map(encodeURIComponent) as [string, string];
+  const missing: string[] = [];
+  const unreadable: string[] = [];
+  for (const p of CI_PROBES) {
+    const res = await client.probe(p.path(o, r));
+    if (res.ok || (res.status !== 403 && res.status !== 404)) {
+      continue;
+    }
+    if (p.grantable) {
+      missing.push(`${p.name}${res.acceptedPermissions ? `(${res.acceptedPermissions})` : ''}`);
+    } else {
+      unreadable.push(p.name);
+    }
+  }
+  if (missing.length === 0 && unreadable.length === 0) {
+    detail.push('CI 읽기 권한 확인됨(Actions · Commit statuses · Checks)');
+    return;
+  }
+  if (missing.length > 0) {
+    detail.push(`CI 읽기 권한 부족: ${missing.join(' · ')}`);
+    hints.add(CI_PERMISSION_HINT);
+  }
+  if (unreadable.length > 0) {
+    detail.push(`이 토큰으로 체크 실행을 읽지 못함(${unreadable.join(' · ')})`);
+    hints.add(CHECKS_HINT);
+  }
+  sev.warn();
 }
 
 function expiryNote(header: string | null, now: Date, detail: string[], hints: Hints, sev: Severity): void {

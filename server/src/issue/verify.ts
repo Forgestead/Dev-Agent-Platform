@@ -216,6 +216,18 @@ export class VerifyService {
   }
 
   /**
+   * 명시한 검사 명령 하나만 돌린다(§2-3 의 로컬 검사 — CI 가 없을 때). 프로젝트 설정 → `.env` 의 명령, 없으면 null.
+   * 빌드 도구 자동 감지(`buildCommand`)는 쓰지 않는다 — 컴파일만 하는 검사를 「CI 통과」로 치지 않는다.
+   */
+  async runCommand(worktree: string, projectPath: string | null | undefined, aborted: () => boolean): Promise<Check | null> {
+    const cmd = this.configuredCommand(projectPath);
+    if (cmd === null) {
+      return null;
+    }
+    return this.#exec(`검사 명령: ${cmd}`, worktree, shellLine(cmd), this.#verify.commandTimeoutMs, aborted);
+  }
+
+  /**
    * 명령 하나를 돌려 검사 결과로 만든다. 표준 출력과 표준 오류를 한 글로 모은다(받은 순서대로).
    * 상한을 넘기거나 도는 동안 중단이 요청되면 명령과 그 자손(gradle·node)을 함께 죽인다.
    */

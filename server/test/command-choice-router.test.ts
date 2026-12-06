@@ -27,6 +27,8 @@ const SHOP = 'acme/shop';
 const API = 'acme/api';
 const DESIGN = 'DESIGN_WAIT';
 const REVIEW = 'REVIEW_WAIT';
+const MERGE = 'MERGE_WAIT';
+const HEAD = 'c'.repeat(40);
 const FIXING_STATE = 'FIXING';
 const URL_SAFE_16 = /^[A-Za-z0-9_-]{16}$/;
 
@@ -396,6 +398,112 @@ describe('확인 대기 버튼 ④', () => {
 
     expect(port.sent.filter((t) => t.includes(CANCELED))).toHaveLength(canceledBefore);
     expect(lastPlain()).toBe(ALREADY);
+  });
+});
+
+describe('병합 대기 버튼(§1-4)', () => {
+  async function sendMergeWait(): Promise<WithChoices> {
+    await h.sendWait('[이슈] 병합 대기', { sessionId: 7, ref: 'acme/shop#7', state: MERGE, generation: 3, sha: HEAD, base: 'develop' });
+    return lastChoiceSend();
+  }
+
+  test('[병합]은 「<ref> <SHA7> 를 <branch> 에 병합할까요?」 확인을 거쳐 「병합」을 보내고 두 버튼 줄을 지운다', async () => {
+    const { port, issues } = setup();
+    const wait = await sendMergeWait();
+    expect(labels(wait.rows)).toEqual([['병합', '피드백', '중단']]);
+
+    await press(byLabel(wait.rows, '병합'), 'm70');
+
+    const ask = lastChoiceSend();
+    expect(ask.text).toBe('[이슈] 「acme/shop#7」 ccccccc 를 develop 에 병합할까요?');
+    expect(labels(ask.rows)).toEqual([['병합', '취소']]);
+    expect(issues.choiceReplies).toEqual([]);
+
+    await press(byLabel(ask.rows, '병합'), 'm71');
+
+    expect(issues.choiceReplies).toEqual([replyKey(7, MERGE, 3, '병합')]);
+    expect(issues.mergeShas).toEqual([HEAD]); // 보여 준 head 를 실어 보낸다 — 서비스가 지금 head 와 비교한다(N1)
+    expect(port.cleared).toEqual(['m71', 'm70']);
+    // 확인 버튼은 한 번만
+    await press(byLabel(ask.rows, '병합'), 'm71');
+    expect(count(issues.choiceReplies, replyKey(7, MERGE, 3, '병합'))).toBe(1);
+    expect(lastPlain()).toBe(ALREADY);
+  });
+
+  test('[취소]는 병합하지 않는다', async () => {
+    const { port, issues } = setup();
+    const wait = await sendMergeWait();
+    await press(byLabel(wait.rows, '병합'), 'm70');
+    await press(byLabel(lastChoiceSend().rows, '취소'), 'm71');
+    expect(issues.choiceReplies).toEqual([]);
+    expect(port.cleared).toEqual(['m71']);
+    expect(lastPlain()).toBe(CANCELED);
+  });
+
+  test('지난 [병합]: 누를 때 대기 세대가 바뀌었으면 묻지 않고, 확인 사이에 바뀌었으면 보내지 않고 알린다', async () => {
+    const { port, issues } = setup();
+    const wait = await sendMergeWait();
+    issues.staleWaits.set(`7|${MERGE}|3`, 'MERGE_WAIT(새 결과)');
+
+    await press(byLabel(wait.rows, '병합'), 'm70');
+
+    expect(lastPlain()).toBe('지난 확인 버튼입니다 — acme/shop#7는 지금 MERGE_WAIT(새 결과). 최신 알림의 버튼을 쓰세요');
+    expect(port.choiceSends).toHaveLength(1); // 확인 글을 보내지 않았다
+    expect(port.cleared).toEqual(['m70']);
+
+    issues.staleWaits.delete(`7|${MERGE}|3`);
+    await press(byLabel(wait.rows, '병합'), 'm72');
+    issues.staleReplies.set(replyKey(7, MERGE, 3, '병합'), 'CI_WAIT');
+    await press(byLabel(lastChoiceSend().rows, '병합'), 'm73');
+
+    expect(lastPlain()).toBe('지난 확인 버튼입니다 — acme/shop#7는 지금 CI_WAIT. 최신 알림의 버튼을 쓰세요');
+    expect(port.cleared).toEqual(['m70', 'm73', 'm72']);
+  });
+
+  test('메신저 글 「병합」의 확인 카드: [병합]은 보여 준 head 를 실어 보내고, 짝인 [취소]는 그 뒤에 먹지 않는다(N1)', async () => {
+    const { port, issues } = setup();
+    h.notifier.sendConfirm('[이슈] 「acme/shop#7」 ccccccc 를 develop 에 병합할까요?', {
+      sessionId: 7,
+      ref: 'acme/shop#7',
+      state: MERGE,
+      generation: 3,
+      sha: HEAD,
+      base: 'develop',
+      confirmMerge: true,
+    });
+    await h.notifier.flush();
+    const card = lastChoiceSend();
+    await press(byLabel(card.rows, '병합'), 'm80');
+    expect(issues.choiceReplies).toEqual([replyKey(7, MERGE, 3, '병합')]);
+    expect(issues.mergeShas).toEqual([HEAD]);
+    expect(port.cleared).toEqual(['m80']);
+    await press(byLabel(card.rows, '취소'), 'm80');
+    expect(lastPlain()).toBe(ALREADY);
+    expect(issues.choiceReplies).toHaveLength(1);
+  });
+
+  test('메신저 글 「병합」의 확인 카드: [취소]는 병합하지 않는다(N1)', async () => {
+    const { port, issues } = setup();
+    h.notifier.sendConfirm('[이슈] 「acme/shop#7」 ccccccc 를 develop 에 병합할까요?', {
+      sessionId: 7,
+      ref: 'acme/shop#7',
+      state: MERGE,
+      generation: 3,
+      sha: HEAD,
+      base: 'develop',
+      confirmMerge: true,
+    });
+    await h.notifier.flush();
+    await press(byLabel(lastChoiceSend().rows, '취소'), 'm81');
+    expect(issues.choiceReplies).toEqual([]);
+    expect(port.cleared).toEqual(['m81']);
+    expect(lastPlain()).toBe(CANCELED);
+  });
+
+  test('GitHub 규칙이 막은 병합 대기에는 [병합] 버튼이 없다', async () => {
+    setup();
+    await h.sendWait('[이슈] 병합 대기', { sessionId: 7, ref: 'acme/shop#7', state: MERGE, generation: 3, sha: HEAD, base: 'develop', blocked: true });
+    expect(labels(lastChoiceSend().rows)).toEqual([['피드백', '중단']]);
   });
 });
 

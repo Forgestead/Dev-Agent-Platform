@@ -1,13 +1,14 @@
 import type { Hono } from 'hono';
 
 import type { AgentDiff, AgentOverview, AgentSessionDetail, CreateIssueResult, OpenIssueList, StartIssueResult } from '../api/agent.ts';
-import type { IssueEventView } from '../api/common.ts';
+import type { ActionResult, IssueEventView } from '../api/common.ts';
 import type { ProjectList, RepoListResult, ResultText, SetProjectsResult } from '../api/settings.ts';
 import type { IssueAgentService } from '../issue/agent-service.ts';
 import type { IssueEventBus } from '../issue/event-bus.ts';
 import { sessionView } from '../issue/session-store.ts';
 import { sessionRef } from '../issue/session.ts';
 import type { LimitInfo } from '../usage/usage-log.ts';
+import { fromPage } from './access-control.ts';
 import { Params, pathId } from './params.ts';
 import { sseResponse } from './sse.ts';
 
@@ -18,6 +19,9 @@ export interface IssueRouteDeps {
 }
 
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(value, max));
+
+/** 화면 밖(Origin 없는 호출 — 세션이 돌리는 curl 등)에서 온 병합 요청의 답. */
+export const MERGE_PAGE_ONLY = '병합은 화면의 「병합」 버튼으로만 합니다.';
 
 /**
  * 이슈 에이전트의 화면 API. 경로·요청·응답은 Java 판(`AgentMonitorController`·`AdminController` 의 이슈 부분)과 같다 —
@@ -39,6 +43,9 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
         busy: service.isBusy(),
         busyIds: service.busySessionIds(), // 작업 중인 세션(답변 버튼 잠금)
         concurrency: service.concurrency(),
+        slotIds: service.slotIds(),
+        prIds: service.prIds(),
+        prAutomation: service.prAutomationOn(),
         activeIds: actives.map((s) => s.id),
         activeRefs: actives.map(sessionRef),
         running: Object.fromEntries(service.runningInfo()), // 세션 id → {model, effort, stage, startedAt}
@@ -73,11 +80,14 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
     /** 이벤트 한 건 전체(본문 포함) — 목록은 본문 없이 내려가고 눌렀을 때 조회한다. */
     app.get('/api/agent/events/:id', (c) => c.json(service.event(pathId(c.req.param('id'))) satisfies IssueEventView | null));
 
-    /** 세션의 변경 내용(작업트리 또는 푸시된 커밋). 없으면 available=false. */
+    /**
+     * 세션의 변경 내용(작업트리 · PR 의 범위 diff · 푸시된 커밋). 없으면 available=false.
+     * 범위 diff 면 `head` 에 그 커밋, PR 단계인데 지금 head 를 받지 못했으면 `missing`(다른 커밋의 diff 로 대신하지 않는다).
+     */
     app.get('/api/agent/sessions/:id/diff', async (c) => {
       const maxChars = (await Params.of(c.req.raw)).int('maxChars', 200_000);
-      const diff = await service.diffFor(pathId(c.req.param('id')), clamp(maxChars, 1000, 2_000_000));
-      return c.json({ available: diff !== null, diff: diff ?? '' } satisfies AgentDiff);
+      const d = await service.diffFor(pathId(c.req.param('id')), clamp(maxChars, 1000, 2_000_000));
+      return c.json({ available: d.diff !== null, diff: d.diff ?? '', head: d.head, missing: d.missing } satisfies AgentDiff);
     });
 
     /** 특정 세션 중단(선분석·대기열 포함). */
@@ -130,6 +140,20 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
     app.post('/api/issues-reply', async (c) => {
       const params = await Params.of(c.req.raw);
       return c.json({ result: service.injectReply(params.required('text'), params.optionalInt('sessionId'), params.text('note')) } satisfies ResultText);
+    });
+
+    /**
+     * 병합 대기의 「병합」 버튼. 화면에서 온 요청만 받는다(`fromPage`) — Origin 없는 호출(세션이 돌리는 curl 등)로 병합하지 못하게.
+     * 다른 사이트의 Origin 은 `checkAccess` 가 라우터 앞에서 막는다. sha 는 화면이 보여 준 head(전체 40자) — 지금 head 와 다르면 받지 않는다.
+     */
+    app.post('/api/issues-merge', async (c) => {
+      const params = await Params.of(c.req.raw);
+      const sessionId = params.requiredInt('sessionId');
+      const sha = params.required('sha');
+      if (!fromPage(c.req.raw)) {
+        return c.json({ ok: false, result: MERGE_PAGE_ONLY } satisfies ActionResult);
+      }
+      return c.json(service.mergeFromPage(sessionId, sha) satisfies ActionResult);
     });
 
     /** 대상 프로젝트 또는 내 저장소의 열린 이슈(최근 갱신 순 50건) + 세션 상태. */

@@ -1,13 +1,16 @@
 import type { IssueAgentService } from '../issue/agent-service.ts';
 import type { Issue } from '../issue/github-client.ts';
+import { shortSha } from '../issue/texts.ts';
 import { log } from '../log.ts';
 import {
+  ARG_BASE,
   ARG_GENERATION,
   ARG_MESSAGE,
   ARG_NUMBER,
   ARG_PROJECT,
   ARG_REF,
   ARG_SESSION,
+  ARG_SHA,
   ARG_STATE,
   ASK_PROJECT,
   type ChoiceEntry,
@@ -27,6 +30,9 @@ import {
   WAIT_APPROVE,
   WAIT_DIFF,
   WAIT_FEEDBACK,
+  WAIT_MERGE,
+  WAIT_MERGE_CANCEL,
+  WAIT_MERGE_CONFIRM,
   WAIT_VERIFY,
 } from '../messenger/choices.ts';
 import { describe, type MessengerService } from '../messenger/messenger-service.ts';
@@ -265,6 +271,15 @@ export class ChoiceRouter {
       case WAIT_ABORT_CANCEL:
         await this.#cancel(msgId);
         return;
+      case WAIT_MERGE:
+        await this.#askMergeConfirm(e, msgId);
+        return;
+      case WAIT_MERGE_CONFIRM:
+        await this.#confirmMerge(e, msgId);
+        return;
+      case WAIT_MERGE_CANCEL:
+        await this.#cancel(msgId);
+        return;
       default:
         await this.#say(EXPIRED);
         await this.#clear(msgId);
@@ -314,6 +329,41 @@ export class ChoiceRouter {
         { id: no, label: '취소' },
       ],
     ]);
+  }
+
+  async #askMergeConfirm(e: ChoiceEntry, msgId: string): Promise<void> {
+    const stale = this.#staleOf(e);
+    if (stale !== null) {
+      await this.#say(staleText(e, stale));
+      await this.#clear(msgId);
+      return;
+    }
+    const args = { ...e.args, [ARG_MESSAGE]: msgId }; // 확인한 뒤 원래 알림의 버튼 줄도 지운다
+    const group = this.#d.registry.newGroup(); // [병합]/[취소] 중 먼저 누른 쪽만 처리
+    const yes = this.#d.registry.register(WAIT_MERGE_CONFIRM, args, MENU_TTL_MS, true, group);
+    const no = this.#d.registry.register(WAIT_MERGE_CANCEL, args, MENU_TTL_MS, true, group);
+    await this.#d.messenger.sendWithChoices(`${ISSUE_PREFIX}「${e.args[ARG_REF]}」 ${shortSha(e.args[ARG_SHA])} 를 ${e.args[ARG_BASE] ?? ''} 에 병합할까요?`, [
+      [
+        { id: yes, label: '병합' },
+        { id: no, label: '취소' },
+      ],
+    ]);
+  }
+
+  /**
+   * 확인한 병합: 그 대기 세대 그대로일 때만 「병합」을 보낸다(다른 커밋이 들어오면 대기 세대가 오른다, 정한 것 (h)·(k)).
+   * 보여 준 head 도 실어 보낸다 — 서비스가 지금 head 와 한 번 더 비교한다(N1). 병합 대기 알림의 [병합]·메신저 글 「병합」의 확인 카드가 여기로 온다.
+   */
+  async #confirmMerge(e: ChoiceEntry, confirmMsgId: string): Promise<void> {
+    const stale = this.#d.issues.replyFromChoice(sessionOf(e), e.args[ARG_STATE]!, generationOf(e), '병합', e.args[ARG_SHA] ?? '');
+    if (stale !== null) {
+      await this.#say(staleText(e, stale));
+    }
+    await this.#clear(confirmMsgId);
+    const original = e.args[ARG_MESSAGE];
+    if (original !== undefined && original !== '') {
+      await this.#clear(original);
+    }
   }
 
   async #confirmAbort(e: ChoiceEntry, confirmMsgId: string): Promise<void> {

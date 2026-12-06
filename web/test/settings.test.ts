@@ -1,7 +1,8 @@
+import type { IssueAutomationView } from '@api/settings.ts';
 import { describe, expect, test } from 'bun:test';
 
 import { kindOf } from '../src/lib/changes.ts';
-import { reviewNote } from '../src/screens/settings/AutomationCard.tsx';
+import { prAutomationNote, rangeValue, reviewNote } from '../src/screens/settings/AutomationCard.tsx';
 import { detailValue } from '../src/screens/settings/PortsCard.tsx';
 import { SECTIONS, projectHash, projectOf, sectionHash, sectionOf } from '../src/screens/settings/sections.ts';
 import { upFmt } from '../src/screens/settings/SystemCard.tsx';
@@ -19,7 +20,17 @@ describe('설정 화면의 글 만들기', () => {
   });
 
   test('리뷰 확인 자동이 돌지 않는 설치의 안내: 검증 꺼짐 > 리뷰어 꺼짐, 둘 다 켜져 있으면 없음', () => {
-    const on = { autoDesign: false, autoReview: true, verifyEnabled: true, reviewerEnabled: true };
+    const on = {
+      autoDesign: false,
+      autoReview: true,
+      verifyEnabled: true,
+      reviewerEnabled: true,
+      prAutomation: false,
+      createPr: true,
+      ciTimeoutMin: 60,
+      ciFixMax: 2,
+      deleteBranch: true,
+    };
     expect(reviewNote(on)).toBeNull();
     expect(reviewNote({ ...on, reviewerEnabled: false })).toContain('ISSUE_VERIFY_REVIEWER');
     const off = reviewNote({ ...on, verifyEnabled: false, reviewerEnabled: false });
@@ -56,5 +67,36 @@ describe('설정 구획', () => {
     expect(projectOf('#s=projects')).toBeNull();
     expect(projectOf('#s=projects&p=')).toBeNull();
     expect(sectionOf('#s=automation')).toBe('automation');
+  });
+});
+
+describe('이슈 자동화: PR 뒤', () => {
+  const info = (over: Partial<IssueAutomationView> = {}): IssueAutomationView => ({
+    autoDesign: false,
+    autoReview: false,
+    verifyEnabled: true,
+    reviewerEnabled: true,
+    prAutomation: true,
+    createPr: true,
+    ciTimeoutMin: 60,
+    ciFixMax: 2,
+    deleteBranch: true,
+    ...over,
+  });
+
+  test('PR 을 만들지 않는 설치면 적용되지 않는다고 알린다', () => {
+    expect(prAutomationNote(info())).toBeNull();
+    expect(prAutomationNote(info({ createPr: false }))).toBe('ISSUE_CREATE_PR=false 라 PR 을 만들지 않아 PR 뒤 자동화가 적용되지 않습니다.');
+    expect(prAutomationNote(info({ createPr: false, prAutomation: false }))).toBeNull();
+  });
+
+  test('숫자 칸: 정수이고 범위 안일 때만', () => {
+    expect(rangeValue('90', 5, 1440)).toBe(90);
+    expect(rangeValue(' 0 ', 0, 10)).toBe(0);
+    expect(rangeValue('11', 0, 10)).toBeNull();
+    expect(rangeValue('4', 5, 1440)).toBeNull();
+    expect(rangeValue('2.5', 0, 10)).toBeNull();
+    expect(rangeValue('-1', 0, 10)).toBeNull();
+    expect(rangeValue('', 0, 10)).toBeNull();
   });
 });

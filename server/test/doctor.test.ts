@@ -59,6 +59,7 @@ function deps(over: Partial<DoctorDeps> = {}): DoctorDeps {
     github: githubConfig('secret-token-value', undefined),
     githubClient: NO_GITHUB,
     projects: () => [],
+    prAutomation: () => false,
     agent: { provider: 'fake', selfTest: async () => ({ ok: true, message: 'Claude Code CLI 2.1.336 (Claude Code)', elapsedMs: 3 }) },
     messenger: { health: () => health('none', 'warn', '메신저 미연결') },
     database,

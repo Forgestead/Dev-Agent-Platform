@@ -1,16 +1,22 @@
 import type { SelfChannel, WaitTarget } from '../issue/notifier.ts';
-import { REVIEW_WAIT } from '../issue/session.ts';
+import { MERGE_WAIT, REVIEW_WAIT } from '../issue/session.ts';
 import { log } from '../log.ts';
 import {
+  ARG_BASE,
   ARG_GENERATION,
   ARG_REF,
   ARG_SESSION,
+  ARG_SHA,
   ARG_STATE,
   type ChoiceRegistry,
+  MENU_TTL_MS,
   WAIT_ABORT,
   WAIT_APPROVE,
   WAIT_DIFF,
   WAIT_FEEDBACK,
+  WAIT_MERGE,
+  WAIT_MERGE_CANCEL,
+  WAIT_MERGE_CONFIRM,
   WAIT_TTL_MS,
   WAIT_VERIFY,
 } from '../messenger/choices.ts';
@@ -27,16 +33,39 @@ import type { WorkspaceChannel } from '../workspace/service.ts';
 
 type Messenger = Pick<MessengerService, 'canSend' | 'notifyOn' | 'connect' | 'sendToSelf' | 'supportsChoices' | 'sendWithChoices'>;
 
-/** 확인 대기 버튼 줄(설계 확인: 진행·피드백·중단 / 리뷰 확인: 진행·diff·검증 + 피드백·중단). 버튼을 못 그리면 빈 목록(등록도 하지 않는다). */
+/**
+ * 확인 대기 버튼 줄(설계 확인: 진행·피드백·중단 / 리뷰 확인: 진행·diff·검증 + 피드백·중단 / 병합 대기: 병합·피드백·중단 —
+ * GitHub 규칙이 막으면 병합 없이 / 메신저 글 「병합」의 확인 카드: 병합·취소). 버튼을 못 그리면 빈 목록(등록도 하지 않는다).
+ */
 export function waitRows(messenger: Pick<MessengerService, 'supportsChoices'>, registry: ChoiceRegistry, w: WaitTarget | null): Choice[][] {
   if (w === null || !messenger.supportsChoices()) {
     return [];
   }
   const args = { [ARG_SESSION]: String(w.sessionId), [ARG_STATE]: w.state, [ARG_GENERATION]: String(w.generation), [ARG_REF]: w.ref };
+  if (w.confirmMerge === true) {
+    // 메신저 글 「병합」의 확인(N1): [병합]의 확인 글과 같은 짝 — 먼저 누른 쪽만, [병합]은 보여 준 head 를 싣는다
+    const mergeArgs = { ...args, [ARG_SHA]: w.sha ?? '', [ARG_BASE]: w.base ?? '' };
+    const group = registry.newGroup();
+    return [
+      [
+        { id: registry.register(WAIT_MERGE_CONFIRM, mergeArgs, MENU_TTL_MS, true, group), label: '병합' },
+        { id: registry.register(WAIT_MERGE_CANCEL, mergeArgs, MENU_TTL_MS, true, group), label: '취소' },
+      ],
+    ];
+  }
   const choice = (kind: string, label: string, once: boolean): Choice => ({ id: registry.register(kind, args, WAIT_TTL_MS, once), label });
-  const approve = choice(WAIT_APPROVE, '진행', true);
   const feedback = choice(WAIT_FEEDBACK, '피드백', false);
   const abort = choice(WAIT_ABORT, '중단', false);
+  if (w.state === MERGE_WAIT) {
+    if (w.blocked === true) {
+      return [[feedback, abort]]; // 봇의 병합 호출이 어차피 거부된다 — 알림 글의 PR 링크로(정한 것 (bi))
+    }
+    // [병합] 은 확인을 한 번 더 묻는다(확인 글에 보여 준 head 7자·대상 브랜치를 싣는다)
+    const mergeArgs = { ...args, [ARG_SHA]: w.sha ?? '', [ARG_BASE]: w.base ?? '' };
+    const merge: Choice = { id: registry.register(WAIT_MERGE, mergeArgs, WAIT_TTL_MS, false), label: '병합' };
+    return [[merge, feedback, abort]];
+  }
+  const approve = choice(WAIT_APPROVE, '진행', true); // 병합 대기에는 [진행] 을 등록하지 않는다(쓰지 않는 선택지가 남지 않게)
   if (w.state === REVIEW_WAIT) {
     return [
       [approve, choice(WAIT_DIFF, 'diff', false), choice(WAIT_VERIFY, '검증', false)],
@@ -53,7 +82,10 @@ export function issueChannel(messenger: Messenger, registry: ChoiceRegistry): Se
     async send(text, wait) {
       await messenger.connect();
       const rows = waitRows(messenger, registry, wait);
-      if (rows.length === 0) {
+      if (rows.length === 0 && wait?.confirmMerge === true) {
+        // 버튼을 못 그린다: 확인 없이 병합하지 않는다(N1)
+        await messenger.sendToSelf(`${text}\n이 메신저는 버튼을 쓸 수 없어 여기서는 병합하지 않습니다 — 화면의 「병합」 버튼으로 병합하세요.`);
+      } else if (rows.length === 0) {
         await messenger.sendToSelf(text); // 버튼 없음: 보통 전송
       } else {
         await messenger.sendWithChoices(text, rows);

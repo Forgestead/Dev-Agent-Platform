@@ -284,6 +284,10 @@ describe('데이터 이전 — 옮기기', () => {
     expect(j).toMatchObject({ kind: 'doc', verify: false, verifyState: null, attachments: null, startedAt: null });
     expect(report.filledColumns).toContain('research_job.kind');
     expect(report.filledColumns).toContain('research_job.verify');
+    // 3.5.0 의 PR 뒤 열: 옛 판에는 없다 — 기본값이 있어 이전이 멈추지 않는다(§8)
+    for (const c of ['pushed_shas', 'pr_automation', 'ci_fix_rounds', 'merge_manual']) {
+      expect(report.filledColumns).toContain(`issue_session.${c}`);
+    }
   });
 
   test('NOT NULL 컬럼이 원본에서 비어 있으면 기본값(있을 때)', async () => {

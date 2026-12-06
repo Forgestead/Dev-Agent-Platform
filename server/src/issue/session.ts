@@ -9,6 +9,9 @@ import type { issueSession } from '../db/schema.ts';
  *        (어느 단계든 ABORTED / FAILED 로 끝날 수 있다)
  * 선분석: NEW → PREPARING → READY → (앞 건이 끝난 뒤) DESIGN_WAIT …
  *   PREPARING·READY 는 「활성」 세션으로 치지 않는다 — 아직 사용자에게 보여 주기 전이다.
+ * PR 뒤 자동화(`pr_automation`, 3.5.0~): PUSHING → CI_WAIT ─(실패)→ PR_FIXING → (푸시) → CI_WAIT
+ *                                              └(통과·사람 판단)→ MERGE_WAIT ─(병합)→ MERGING → DONE
+ *   CI_WAIT·MERGE_WAIT 는 동시 처리 칸을 차지하지 않는다(`holdsSlot`).
  * ```
  */
 export type IssueSession = typeof issueSession.$inferSelect;
@@ -25,6 +28,14 @@ export const FIXING = 'FIXING';
 export const VERIFYING = 'VERIFYING';
 export const REVIEW_WAIT = 'REVIEW_WAIT';
 export const PUSHING = 'PUSHING';
+/** PR 을 올린 뒤 CI 를 지켜본다(1분 확인). 칸을 차지하지 않는다. */
+export const CI_WAIT = 'CI_WAIT';
+/** PR 에 커밋을 더하는 수정(CI 실패·사람 피드백). */
+export const PR_FIXING = 'PR_FIXING';
+/** 사람의 판단(병합·피드백·중단)을 기다린다. 칸을 차지하지 않는다. */
+export const MERGE_WAIT = 'MERGE_WAIT';
+/** 병합 API 호출 중(사람 병합·GitHub 에서 병합된 것의 정리). */
+export const MERGING = 'MERGING';
 export const DONE = 'DONE';
 export const ABORTED = 'ABORTED';
 export const FAILED = 'FAILED';
@@ -33,7 +44,12 @@ export const FAILED = 'FAILED';
 export const FINISHED: readonly string[] = [DONE, ABORTED, FAILED];
 /** 사용자와 주고받는 중이 아닌 상태(대기열·선분석·끝남). */
 export const NOT_ACTIVE: readonly string[] = [NEW, PREPARING, READY, ...FINISHED];
-export const WAITING: readonly string[] = [DESIGN_WAIT, REVIEW_WAIT];
+/** 사람의 확인을 기다리는 상태(병합 대기 포함). */
+export const WAITING: readonly string[] = [DESIGN_WAIT, REVIEW_WAIT, MERGE_WAIT];
+/** PR 을 올린 뒤의 단계. */
+export const PR_STATES: readonly string[] = [CI_WAIT, PR_FIXING, MERGE_WAIT, MERGING];
+/** 1분 확인이 GitHub 를 읽는 상태(MERGE_WAIT 는 10분마다). */
+export const PR_POLL_STATES: readonly string[] = [CI_WAIT, PR_FIXING, MERGE_WAIT];
 
 type StateOnly = Pick<IssueSession, 'state'>;
 
@@ -45,6 +61,16 @@ export function isWaiting(s: StateOnly): boolean {
 /** 끝나지 않았는가. */
 export function isActive(s: StateOnly): boolean {
   return !FINISHED.includes(s.state);
+}
+
+/** 동시 처리 칸을 차지하는가: 활성 상태 전부에서 CI_WAIT·MERGE_WAIT 를 뺀 것(§1-2). */
+export function holdsSlot(s: StateOnly): boolean {
+  return !NOT_ACTIVE.includes(s.state) && s.state !== CI_WAIT && s.state !== MERGE_WAIT;
+}
+
+/** PR 을 올린 뒤의 단계인가. */
+export function isPrStage(s: StateOnly): boolean {
+  return PR_STATES.includes(s.state);
 }
 
 /** 선분석 중·완료(아직 사용자에게 보여 주기 전). */

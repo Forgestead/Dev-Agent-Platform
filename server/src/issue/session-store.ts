@@ -3,7 +3,7 @@ import { and, asc, desc, eq, inArray, notInArray } from 'drizzle-orm';
 import type { IssueSessionView } from '../api/agent.ts';
 import type { Db } from '../db/database.ts';
 import { issueSession } from '../db/schema.ts';
-import { DESIGN_WAIT, FINISHED, type IssueSession, isActive, isPending, isWaiting, NEW, NOT_ACTIVE, PREPARING, READY, REVIEW_WAIT } from './session.ts';
+import { FINISHED, type IssueSession, isActive, isPending, isWaiting, NEW, NOT_ACTIVE, PREPARING, READY, WAITING } from './session.ts';
 
 /**
  * 이슈 세션 저장소(`issue_session`). Java `IssueSessionMapper` 의 질의와 같은 뜻이다.
@@ -33,6 +33,10 @@ export function sessionView(s: IssueSession): IssueSessionView {
     ...s,
     createdAt: s.createdAt.toISOString(),
     updatedAt: s.updatedAt.toISOString(),
+    ciSince: s.ciSince === null ? null : s.ciSince.toISOString(),
+    mergedAt: s.mergedAt === null ? null : s.mergedAt.toISOString(),
+    mergeAttemptAt: s.mergeAttemptAt === null ? null : s.mergeAttemptAt.toISOString(),
+    mergeWaitSince: s.mergeWaitSince === null ? null : s.mergeWaitSince.toISOString(),
     waiting: isWaiting(s),
     active: isActive(s),
     pending: isPending(s),
@@ -105,6 +109,23 @@ export class IssueSessionStore {
         verifyResult: null,
         workType: null,
         baseBranch: null,
+        // PR 뒤 기록도 비운다 — 새 실행은 새 PR(같은 이름이 있으면 -ai 브랜치)·새 head 로 처음부터
+        prNumber: null,
+        headSha: null,
+        pushedShas: '[]',
+        prAutomation: false,
+        ciState: null,
+        ciSince: null,
+        ciDetail: null,
+        ciFixRounds: 0,
+        mergeManual: false,
+        waitReason: null,
+        mergedAt: null,
+        mergeSha: null,
+        mergeKind: null,
+        mergeAttemptSha: null,
+        mergeAttemptAt: null,
+        mergeWaitSince: null,
         issueTitle: title,
         updatedAt: new Date(this.#now()),
       })
@@ -161,12 +182,12 @@ export class IssueSessionStore {
       .all();
   }
 
-  /** 사용자 확인을 기다리는 세션 전부(오래된 순). */
+  /** 사용자 확인을 기다리는 세션 전부(병합 대기 포함, 오래된 순). */
   findWaiting(): IssueSession[] {
     return this.#db
       .select()
       .from(issueSession)
-      .where(inArray(issueSession.state, [DESIGN_WAIT, REVIEW_WAIT]))
+      .where(inArray(issueSession.state, [...WAITING]))
       .orderBy(asc(issueSession.createdAt), asc(issueSession.id))
       .all();
   }
@@ -183,21 +204,34 @@ export class IssueSessionStore {
     return this.#oldestIn(PREPARING);
   }
 
+  /** 고른 상태의 세션(오래된 순). 빈 목록이면 빈 결과. */
+  findInStates(states: readonly string[]): IssueSession[] {
+    if (states.length === 0) {
+      return [];
+    }
+    return this.#db
+      .select()
+      .from(issueSession)
+      .where(inArray(issueSession.state, [...states]))
+      .orderBy(asc(issueSession.createdAt), asc(issueSession.id))
+      .all();
+  }
+
   /** 최근에 바뀐 순. */
   recent(limit: number): IssueSession[] {
     return this.#db.select().from(issueSession).orderBy(desc(issueSession.updatedAt), desc(issueSession.id)).limit(limit).all();
   }
 
-  /** 목록용: 긴 본문(설계안·변경 요약·검증 보고)은 null 로 — 화면이 15초마다 부른다. */
+  /** 목록용: 긴 본문(설계안·변경 요약·검증 보고·CI 자료)은 null 로 — 화면이 15초마다 부른다. */
   recentLight(limit: number): IssueSession[] {
-    const { designText: _d, changeSummary: _c, verifyResult: _v, ...light } = COLUMNS;
+    const { designText: _d, changeSummary: _c, verifyResult: _v, ciDetail: _ci, ...light } = COLUMNS;
     return this.#db
       .select(light)
       .from(issueSession)
       .orderBy(desc(issueSession.updatedAt), desc(issueSession.id))
       .limit(limit)
       .all()
-      .map((r) => ({ ...r, designText: null, changeSummary: null, verifyResult: null }));
+      .map((r) => ({ ...r, designText: null, changeSummary: null, verifyResult: null, ciDetail: null }));
   }
 
   #oldestIn(state: string): IssueSession | null {
@@ -230,6 +264,22 @@ export class IssueSessionStore {
         verifyResult: s.verifyResult,
         workType: s.workType,
         baseBranch: s.baseBranch,
+        prNumber: s.prNumber,
+        headSha: s.headSha,
+        pushedShas: s.pushedShas,
+        prAutomation: s.prAutomation,
+        ciState: s.ciState,
+        ciSince: s.ciSince,
+        ciDetail: s.ciDetail,
+        ciFixRounds: s.ciFixRounds,
+        mergeManual: s.mergeManual,
+        waitReason: s.waitReason,
+        mergedAt: s.mergedAt,
+        mergeSha: s.mergeSha,
+        mergeKind: s.mergeKind,
+        mergeAttemptSha: s.mergeAttemptSha,
+        mergeAttemptAt: s.mergeAttemptAt,
+        mergeWaitSince: s.mergeWaitSince,
         issueTitle: s.issueTitle,
         updatedAt: at,
       })
@@ -264,6 +314,22 @@ const COLUMNS = {
   verifyResult: issueSession.verifyResult,
   workType: issueSession.workType,
   baseBranch: issueSession.baseBranch,
+  prNumber: issueSession.prNumber,
+  headSha: issueSession.headSha,
+  pushedShas: issueSession.pushedShas,
+  prAutomation: issueSession.prAutomation,
+  ciState: issueSession.ciState,
+  ciSince: issueSession.ciSince,
+  ciDetail: issueSession.ciDetail,
+  ciFixRounds: issueSession.ciFixRounds,
+  mergeManual: issueSession.mergeManual,
+  waitReason: issueSession.waitReason,
+  mergedAt: issueSession.mergedAt,
+  mergeSha: issueSession.mergeSha,
+  mergeKind: issueSession.mergeKind,
+  mergeAttemptSha: issueSession.mergeAttemptSha,
+  mergeAttemptAt: issueSession.mergeAttemptAt,
+  mergeWaitSince: issueSession.mergeWaitSince,
   createdAt: issueSession.createdAt,
   updatedAt: issueSession.updatedAt,
 } as const;

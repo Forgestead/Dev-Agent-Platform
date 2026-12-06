@@ -104,11 +104,11 @@
 .scr-agent .lbtn code { font-size: 12px; color: var(--text); }
 .scr-agent .hero .stats { margin: 18px 0 6px; }
 
-/* ---------- 진행 단계(스테퍼) — 칸 수는 view.ts 의 STEPS 와 맞출 것 ---------- */
+/* ---------- 진행 단계(스테퍼) — 칸 수는 세션마다(Detail.tsx 가 --n 에 view.ts 의 STEPS·PR_STEPS 칸 수를 넣는다) ---------- */
 .scr-agent .flow { margin: 18px 0 8px; padding: 74px 10px 12px; border-radius: var(--r); background: var(--surface2); border: 1px solid var(--line); position: relative; }   /* 위 여백 = 아바타(rider) 자리 */
-.scr-agent .steps { display: grid; grid-template-columns: repeat(7, 1fr); position: relative; }
-.scr-agent .steps::before { content: ""; position: absolute; left: calc(100% / 14); right: calc(100% / 14); top: 15px; height: 2px; background: var(--line2); }
-.scr-agent .steps .bar { position: absolute; left: calc(100% / 14); top: 15px; height: 2px; background: linear-gradient(90deg, var(--ok), var(--accent)); transition: width .6s cubic-bezier(.2,.8,.2,1); }
+.scr-agent .steps { display: grid; grid-template-columns: repeat(var(--n, 7), 1fr); position: relative; }
+.scr-agent .steps::before { content: ""; position: absolute; left: calc(100% / (2 * var(--n, 7))); right: calc(100% / (2 * var(--n, 7))); top: 15px; height: 2px; background: var(--line2); }
+.scr-agent .steps .bar { position: absolute; left: calc(100% / (2 * var(--n, 7))); top: 15px; height: 2px; background: linear-gradient(90deg, var(--ok), var(--accent)); transition: width .6s cubic-bezier(.2,.8,.2,1); }
 .scr-agent .stp { position: relative; text-align: center; }
 .scr-agent .stp .node { width: 32px; height: 32px; margin: 0 auto; border-radius: 50%; display: grid; place-items: center; background: var(--surface); border: 2px solid var(--line2); color: var(--muted); font-size: 12px; font-weight: 700; transition: all .25s; position: relative; }
 .scr-agent .stp.done .node { background: var(--ok); border-color: var(--ok); color: #04210f; }
@@ -121,6 +121,8 @@
 .scr-agent .stp .nm { font-size: 12.5px; font-weight: 600; margin-top: 9px; color: var(--text2); }
 .scr-agent .stp.cur .nm { color: var(--text); } .scr-agent .stp.cur.wait .nm { color: var(--warn); } .scr-agent .stp.fail .nm { color: var(--err); }
 .scr-agent .stp .du { font-size: 11.5px; color: var(--muted); margin-top: 2px; min-height: 16px; font-variant-numeric: tabular-nums; font-family: var(--mono); }
+/* CI 칸의 「n회차」(PR 수정 회차) — 노드 위는 아바타 자리라 걸린 시간 아래에 둔다 */
+.scr-agent .stp .rnd { font-size: 10.5px; font-weight: 700; color: var(--warn); white-space: nowrap; }
 /* 스테퍼 위의 모델 아바타: 현재 단계 위에 서고, 단계가 바뀌면 그 자리로 이동(left 전환). 발이 노드 윗변(padding-top 74px)에 닿는다 */
 .scr-agent .rider { position: absolute; top: 76px; left: 50%; transform: translate(-50%, -100%); display: flex; flex-direction: column; align-items: center; gap: 4px; transition: left .9s cubic-bezier(.3,.7,.3,1); z-index: 2; cursor: default; }
 .scr-agent .rider svg { width: 36px; height: 36px; display: block; overflow: visible; transform-origin: 50% 100%; filter: drop-shadow(0 3px 5px rgba(0,0,0,.22)); }
@@ -191,6 +193,10 @@
 .scr-agent .term .none { color: #5b667d; padding: 10px 6px; }
 
 /* ---------- Diff: 파일마다 접히는 묶음. 본문(줄)은 펼칠 때 그린다 — 큰 diff 에서도 처음엔 파일 목록만 DOM 에 있다 ---------- */
+/* Diff 탭 머리: 어느 커밋의 diff 인가(PR 단계) · 못 받았거나 다른 커밋의 것일 때의 안내 */
+.scr-agent .dhead { font-size: 12.5px; color: var(--text2); margin-bottom: 10px; overflow-wrap: anywhere; }
+.scr-agent .dnote { margin-bottom: 10px; overflow-wrap: anywhere; }
+.scr-agent .dnote a { color: inherit; text-decoration: underline; white-space: nowrap; }
 .scr-agent .dbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 12.5px; color: var(--text2); margin-bottom: 10px; }
 .scr-agent .dbar .ttl { flex-basis: 100%; font-family: var(--mono); font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scr-agent .dbar .in { width: 200px; padding: 5px 10px; font-size: 12.5px; }
@@ -296,3 +302,20 @@
 .scr-agent .ev.has .m { cursor: pointer; }
 .scr-agent .ev .det2 { grid-column: 1 / -1; display: none; background: var(--surface2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; white-space: pre-wrap; font-size: 12px; max-height: 60vh; overflow: auto; font-family: var(--mono); }
 .scr-agent .ev .det2.open { display: block; }
+
+/* ---------- 「PR」 탭(PR 뒤 자동화 세션, 3.5.0) · 병합 대기 카드의 CI 줄 ---------- */
+/* 체크 이름은 끊을 곳 없이 길 수 있다(작업 id 를 그대로 쓴 snake_case 40자 넘는 이름) — 좁은 화면에서 문서가 가로로 넘치지 않게 어디서든 끊는다 */
+.scr-agent .act .q .aci { display: block; margin-top: 6px; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.scr-agent .prpane { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; overflow-wrap: anywhere; }
+.scr-agent .prpane .prhead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-weight: 600; }
+.scr-agent .prpane .prmeta { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; font-size: 13px; }
+.scr-agent .prpane .prmeta:empty { display: none; }
+.scr-agent .prpane .prmeta dt { color: var(--muted); }
+.scr-agent .prpane .prmeta dd { margin: 0; overflow-wrap: anywhere; }
+.scr-agent .prpane .prchecks { width: 100%; border-collapse: collapse; font-size: 13px; }
+.scr-agent .prpane .prchecks th, .scr-agent .prpane .prchecks td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: left; }
+/* 이름 칸만 끊는다 — 결과·필수 칸은 한 줄로 두어야 표가 읽힌다 */
+.scr-agent .prpane .prchecks th:nth-child(n+2), .scr-agent .prpane .prchecks td:nth-child(n+2) { white-space: nowrap; width: 1%; }
+.scr-agent .prpane summary { cursor: pointer; font-size: 13px; }
+/* pane 은 글자 크기(--pz)로 zoom 된다 — vh 로 잡은 높이는 나눠야 크게 볼 때 화면을 넘지 않는다 */
+.scr-agent .prpane pre { max-height: calc(40vh / var(--pz, 1)); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }

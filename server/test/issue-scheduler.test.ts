@@ -33,8 +33,8 @@ describe('주기 작업', () => {
     expect(runs).toBeLessThanOrEqual(seen + 1); // 멈춘 뒤에는 돌던 한 번까지만
   });
 
-  test('이슈 스케줄러: 켜져 있을 때만 스캔과 확인 재촉을 돈다', async () => {
-    const calls = { scan: 0, remind: 0 };
+  test('이슈 스케줄러: 켜져 있을 때만 스캔·확인 재촉·PR 확인을 돈다', async () => {
+    const calls = { scan: 0, remind: 0, pr: 0 };
     const service = (on: boolean) => ({
       enabled: () => on,
       scan: async () => {
@@ -44,20 +44,25 @@ describe('주기 작업', () => {
       remindWaiting: () => {
         calls.remind++;
       },
+      checkPrs: () => {
+        calls.pr++;
+      },
     });
     const config = { scanIntervalMs: 5, replyPollIntervalMs: 5 };
-    const off = new IssueScheduler(service(false), config, { scanInitialDelayMs: 0, remindInitialDelayMs: 0 });
+    const delays = { scanInitialDelayMs: 0, remindInitialDelayMs: 0, prCheckInitialDelayMs: 0 };
+    const off = new IssueScheduler(service(false), config, delays);
     off.start();
     await tick(20);
-    expect(calls).toEqual({ scan: 0, remind: 0 });
+    expect(calls).toEqual({ scan: 0, remind: 0, pr: 0 });
 
-    const on = new IssueScheduler(service(true), config, { scanInitialDelayMs: 0, remindInitialDelayMs: 0 });
+    const on = new IssueScheduler(service(true), config, delays);
     on.start();
     on.start(); // 두 번 불러도 한 벌만
     await tick(40);
     on.stop();
     expect(calls.scan).toBeGreaterThanOrEqual(2);
     expect(calls.remind).toBeGreaterThanOrEqual(2);
+    expect(calls.pr).toBe(1); // 주기는 1분(PR_CHECK_MS) — 처음 한 번만 돈다
     const after = { ...calls };
     await tick(30);
     expect(calls).toEqual(after);
