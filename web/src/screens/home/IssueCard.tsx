@@ -5,6 +5,8 @@ import { api } from '../../lib/api.ts';
 import { ago, STATE_NAMES, stateClass } from '../../lib/format.ts';
 import { Agent, Arrow, Check, Send, Terminal, Warn, X } from '../../ui/icons.tsx';
 import { toast } from '../../ui/toast.tsx';
+import { abortConfirm } from '../agent/view.ts';
+import { concurrencyHint } from './view.ts';
 
 /**
  * 홈의 이슈 에이전트 카드: 진행 중인 세션(단계 점·검토하러 가기·진행/중단·피드백), 수동 시작 입력, 최근 세션.
@@ -37,12 +39,13 @@ export function IssueCard({ ov, reload }: { readonly ov: AgentOverview | null; r
   const later = () => setTimeout(reload, 800);
 
   const abort = async (id: number | null) => {
-    if (!confirm('진행 중인 이슈를 중단할까요? 작업트리 변경은 버려지고 실행 중인 작업은 즉시 종료됩니다.')) {
-      return;
-    }
     const target = id ?? ov?.activeId ?? null;
     if (target === null) {
       toast('중단할 세션이 없습니다', 'err');
+      return;
+    }
+    // PR 단계의 세션이면 PR·브랜치가 남는다는 것을 확인 글이 말한다
+    if (!confirm(abortConfirm(ov?.sessions.find((x) => x.id === target) ?? null))) {
       return;
     }
     try {
@@ -112,7 +115,7 @@ export function IssueCard({ ov, reload }: { readonly ov: AgentOverview | null; r
             ))}
             {actives.length > 1 ? (
               <div className="hint" style={{ marginTop: 6 }}>
-                동시 {actives.length}/{ov.concurrency || actives.length}건 진행 중. 자기방에서 답할 땐 「repo#1 진행」처럼 대상을 앞에 붙입니다.
+                {concurrencyHint(ov)}
               </div>
             ) : null}
           </>

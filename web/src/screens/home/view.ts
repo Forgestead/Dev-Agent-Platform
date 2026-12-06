@@ -47,6 +47,16 @@ export function workspacesOf(d: HomeData): readonly WorkspaceRow[] {
   return d.workspaces?.enabled === true ? d.workspaces.workspaces : [];
 }
 
+/**
+ * 진행 중인 세션이 둘 이상일 때 이슈 카드 아래의 한 줄. 「동시 N/M건」은 동시 처리 칸을 쥔 세션만 센다(`slotIds` — 옆의 「진행 중 이슈」 칸과
+ * 같은 수). 칸을 쥐지 않는 PR 단계(CI 확인·병합 대기)는 따로 적는다.
+ */
+export function concurrencyHint(ov: Pick<AgentOverview, 'slotIds' | 'prIds' | 'concurrency'>): string {
+  const slots = ov.slotIds.length;
+  const prs = ov.prIds.length;
+  return `동시 ${slots}/${ov.concurrency || slots || 1}건 진행 중${prs ? ` · PR 진행 ${prs}건` : ''}. 자기방에서 답할 땐 「repo#1 진행」처럼 대상을 앞에 붙입니다.`;
+}
+
 export function kpis(d: HomeData): Kpi[] {
   const ov = d.overview;
   const sessions = ov?.sessions ?? [];

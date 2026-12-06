@@ -14,6 +14,7 @@ import { mdCached, verifyMdCached } from './md.ts';
 import { PrPane } from './PrPane.tsx';
 import { Subagents, Timeline } from './Timeline.tsx';
 import {
+  abortConfirm,
   actionView,
   branchUrl,
   FONT_SCALES,
@@ -450,7 +451,7 @@ function ActionCard({ s, overview, ready, actions }: { readonly s: IssueSessionV
     }
   };
   const abort = async () => {
-    if (aborting || !ready || !confirm(`${s.projectPath}#${s.issueNumber} 를 중단할까요?\n작업트리의 변경은 버려집니다. 실행 중인 작업은 즉시 종료됩니다.`)) {
+    if (aborting || !ready || !confirm(abortConfirm(s))) {
       return;
     }
     setAborting(true);

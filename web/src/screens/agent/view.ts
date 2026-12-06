@@ -461,6 +461,25 @@ export function actionView(s: Pick<IssueSessionView, 'id' | 'state' | 'projectPa
   };
 }
 
+/**
+ * 「중단」 확인 창의 글(에이전트 화면의 확인 카드·홈의 이슈 카드). PR 을 올린 뒤(CI 확인·PR 수정·병합 대기·병합 중)의 중단은
+ * PR·브랜치를 남기고 세션만 닫는다 — 지우는 것은 이 PC 의 작업트리뿐이다. 어느 세션인지 모르면(null) PR 전의 글.
+ */
+export function abortConfirm(s: Pick<IssueSessionView, 'projectPath' | 'issueNumber' | 'state'> | null): string {
+  if (s === null) {
+    return '진행 중인 이슈를 중단할까요?\n작업트리의 변경은 버려집니다. 실행 중인 작업은 즉시 종료됩니다.';
+  }
+  const ref = `${s.projectPath}#${s.issueNumber}`;
+  if (!PR_STATES.has(s.state)) {
+    return `${ref} 를 중단할까요?\n작업트리의 변경은 버려집니다. 실행 중인 작업은 즉시 종료됩니다.`;
+  }
+  return (
+    `${ref} 의 자동 처리를 중단할까요?\n` +
+    'PR 과 브랜치는 그대로 남고 이 세션만 닫습니다(이슈도 닫지 않고, PR 에 중단했다는 코멘트를 남깁니다). 이 PC 의 작업트리는 지워져 아직 올리지 않은 변경은 버려집니다. 실행 중인 작업은 즉시 종료됩니다.' +
+    (s.state === 'MERGING' ? '\n병합 요청이 이미 나갔으면, 병합되지 않았을 때만 중단됩니다.' : '')
+  );
+}
+
 /** 브랜치 주소: 이슈 주소(`…/issues/12`)의 저장소 + `/tree/<브랜치>`. http(s) 가 아니면 null. */
 export function branchUrl(issueUrl: string | null, branch: string | null): string | null {
   if (!issueUrl || !branch || !/^https?:\/\//.test(issueUrl)) {

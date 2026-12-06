@@ -4,7 +4,7 @@ import type { AgentOverview, IssueSessionView } from '@api/agent.ts';
 import type { WorkspaceRow } from '@api/lists.ts';
 import type { PortEntry } from '@api/platform.ts';
 
-import { alerts, type HomeData, kpis, shortEntry } from '../src/screens/home/view.ts';
+import { alerts, concurrencyHint, type HomeData, kpis, shortEntry } from '../src/screens/home/view.ts';
 
 const session = (id: number, state: string, over: Partial<IssueSessionView> = {}): IssueSessionView => ({
   id,
@@ -133,6 +133,12 @@ describe('홈 화면 숫자 칸', () => {
     expect(k.find((x) => x.label === '진행 중 이슈')).toMatchObject({ value: '1', small: ' / 2', sub: '작업 중 · PR 진행 2' });
     expect(k.find((x) => x.label === '확인 대기')).toMatchObject({ value: '1', sub: 'shop#7', href: '/agent#s=7', hot: true });
     expect(alerts(d).map((a) => [a.kind, a.title, a.href, a.action])).toEqual([['warn', '병합 대기', '/agent#s=7', '병합 검토']]);
+    // 이슈 카드 아래 한 줄도 칸을 쥔 세션만 「동시 N/M건」으로 센다(위 칸과 같은 수)
+    expect(concurrencyHint(d.overview!)).toBe('동시 1/2건 진행 중 · PR 진행 2건. 자기방에서 답할 땐 「repo#1 진행」처럼 대상을 앞에 붙입니다.');
+    const five = overview([session(1, 'MERGE_WAIT'), session(2, 'MERGE_WAIT'), session(3, 'MERGE_WAIT'), session(4, 'FIXING'), session(5, 'ANALYZING')], { slotIds: [4, 5], prIds: [1, 2, 3] });
+    expect(concurrencyHint(five)).toStartWith('동시 2/2건 진행 중 · PR 진행 3건.'); // 「동시 5/2건」이 아니다
+    expect(concurrencyHint(overview([session(4, 'FIXING'), session(5, 'DESIGN_WAIT')]))).toStartWith('동시 2/2건 진행 중. ');
+    expect(concurrencyHint(overview([session(4, 'FIXING')], { concurrency: 0 }))).toStartWith('동시 1/1건 진행 중. ');
     // 칸을 쥔 세션이 없어도 PR 단계가 있으면 함께 적는다
     expect(kpis({ ...empty, overview: overview([session(9, 'CI_WAIT')], { slotIds: [], prIds: [9] }) })[0]?.sub).toBe('유휴 · PR 진행 1');
   });

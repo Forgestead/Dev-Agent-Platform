@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { diffTotals, diffTree, fileBodyHtml, fileMatches, type Highlighter, hlFile, hlLang, hlPrepare, hlSplit, HL_MAX_LINES, parseDiff } from '../src/screens/agent/diff.ts';
 import { md, verifyMd } from '../src/screens/agent/md.ts';
 import {
+  abortConfirm,
   actionView,
   addLiveEvent,
   branchUrl,
@@ -762,6 +763,22 @@ describe('PR 뒤 자동화(3.5.0)', () => {
     expect(prView(pr({ ciState: null, ciDetail: null }), T0)).toMatchObject({ ci: 'CI 확인 전', ciCls: 'gray', stale: null });
     // head 를 모르는 옛 행은 그대로 믿는다
     expect(prView(pr({ headSha: null }), T0)?.checks).toHaveLength(2);
+  });
+
+  test('중단 확인 글: PR 을 올린 뒤에는 PR·브랜치가 남고 세션만 닫는다고 말한다', () => {
+    const before = abortConfirm(session({ state: 'FIXING' }));
+    expect(before).toBe('acme/shop#12 를 중단할까요?\n작업트리의 변경은 버려집니다. 실행 중인 작업은 즉시 종료됩니다.');
+    expect(abortConfirm(session({ state: 'REVIEW_WAIT' }))).toBe(before);
+    expect(abortConfirm(session({ state: 'PUSHING' }))).toBe(before); // 푸시 전까지는 PR 이 없다
+    for (const state of ['CI_WAIT', 'PR_FIXING', 'MERGE_WAIT', 'MERGING']) {
+      const t = abortConfirm(pr({ state }));
+      expect(t).toStartWith('acme/shop#12 의 자동 처리를 중단할까요?\n');
+      expect(t).toContain('PR 과 브랜치는 그대로 남고 이 세션만 닫습니다');
+      expect(t).not.toContain('작업트리의 변경은 버려집니다.');
+      expect(t.includes('병합되지 않았을 때만 중단됩니다')).toBe(state === 'MERGING');
+    }
+    // 어느 세션인지 모를 때(홈의 「중단」 명령)
+    expect(abortConfirm(null)).toStartWith('진행 중인 이슈를 중단할까요?');
   });
 
   test('Diff 탭 머리: PR 단계의 diff 는 어느 커밋의 것인지, 이 PC 에 없으면 GitHub 에서 보라고, 세션의 head 와 다르면 묵은 응답', () => {
