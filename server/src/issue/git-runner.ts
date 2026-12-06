@@ -85,7 +85,7 @@ export type SyncResult =
 /** 로컬 검사용 임시 작업트리(§2-3): PR head 에 기준 브랜치를 커밋 없이 합쳐 둔 곳. `dispose` 가 지운다. */
 export interface CheckTree {
   readonly dir: string;
-  /** 기준 브랜치를 합치다 충돌했다(충돌 표시가 든 채 남는다) */
+  /** 기준 브랜치를 합치다 충돌했다(충돌 표시가 든 채 남는다). 충돌이 아닌 실패는 `checkTree` 가 던진다 */
   readonly conflicted: boolean;
   dispose(): Promise<void>;
 }
@@ -533,6 +533,8 @@ export class GitRunner {
   /**
    * 로컬 검사용 임시 작업트리(§2-3): PR head 에서 detached 로 만들고 `origin/<base>` 를 커밋 없이 합친다. PR 작업트리는 건드리지 않는다.
    * 자리는 `<세션 작업트리>__check`(같은 `__wt` 폴더 — 정한 것 (s)). `dispose` 가 지운다(실패·재시작으로 남은 것은 `cleanup` 이 함께 지운다).
+   * `conflicted` 는 진짜 충돌(합치지 못한 경로가 남음)일 때만 참이다. 합치기가 다른 까닭(없는 `origin/<base>` 등)으로 실패하면
+   * 임시 작업트리를 지우고 예외 — 충돌이 아닌 것을 「충돌」로 사람에게 넘기지 않는다.
    */
   checkTree(dir: string, base: string): Promise<CheckTree> {
     return this.#serial(queueKey(dir), async () => {
@@ -547,12 +549,23 @@ export class GitRunner {
       await remove();
       const head = (await this.#run(dir, 'rev-parse', 'HEAD')).trim();
       await this.#run(root, 'worktree', 'add', '--force', '--detach', '--quiet', path, head);
-      const merged = await this.#execCode(path, ['-c', 'user.name=dev-agent', '-c', 'user.email=dev-agent@localhost', 'merge', '--no-commit', '--no-ff', '--quiet', `origin/${base}`]);
-      return {
-        dir: path,
-        conflicted: merged.code !== 0,
-        dispose: () => this.#serial(queueKey(dir), remove),
-      };
+      let conflicted = false;
+      try {
+        const args = ['-c', 'user.name=dev-agent', '-c', 'user.email=dev-agent@localhost', 'merge', '--no-commit', '--no-ff', '--quiet', `origin/${base}`];
+        const merged = await this.#spawn(path, false, args);
+        if (merged.code !== 0) {
+          // 충돌은 종료 코드 1 + 합치지 못한 경로가 남는 것뿐이다. 없는 ref·잠금·디스크 같은 다른 실패도 1 로 끝나므로 경로를 함께 본다
+          const unmerged = merged.code === 1 ? (await this.#run(path, 'diff', ...DIFF_SAFE, '--name-only', '--diff-filter=U')).trim() : '';
+          if (unmerged === '') {
+            throw new Error(`git ${redact(args).join(' ')} 실패(exit=${merged.code}): ${merged.err.trim()}`);
+          }
+          conflicted = true;
+        }
+      } catch (e) {
+        await remove().catch(() => undefined); // 이미 차례 안이다 — `dispose` 를 부르면 스스로를 기다린다
+        throw e;
+      }
+      return { dir: path, conflicted, dispose: () => this.#serial(queueKey(dir), remove) };
     });
   }
 

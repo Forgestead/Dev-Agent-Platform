@@ -484,6 +484,12 @@ describe('실제 git 으로', () => {
     await t.dispose();
     expect(existsSync(t.dir)).toBe(false);
 
+    // 충돌이 아닌 실패(받지 않은 기준 브랜치)는 충돌로 읽지 않고 던진다 — 임시 작업트리는 남기지 않는다
+    await expect(git.checkTree(dir, 'no-such-base')).rejects.toThrow(/git .*merge .*origin\/no-such-base 실패\(exit=1\)/);
+    expect(existsSync(t.dir)).toBe(false);
+    expect(sh(git.repoDir('own/repo'), 'git', 'worktree', 'list')).not.toContain('__check');
+    expect(await git.hasChanges(dir)).toBe(false);
+
     // 남은 임시 작업트리는 정리가 함께 지운다
     const again = await git.checkTree(dir, 'main');
     expect(existsSync(again.dir)).toBe(true);
