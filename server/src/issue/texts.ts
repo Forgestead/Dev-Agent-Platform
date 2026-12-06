@@ -438,13 +438,46 @@ function listUpTo5(items: readonly string[]): string {
   return items.length <= 5 ? items.join(', ') : `${items.slice(0, 5).join(', ')} 외 ${items.length - 5}개`;
 }
 
+const TIMEOUT_HEAD = 'CI 시간 초과(';
+const CANCELLED_HEAD = '체크가 취소되었습니다';
+const CI_CHANGED_HEAD = 'CI 결과가 바뀌었습니다';
+const READ_FAILED_HEAD = 'GitHub 에서 PR 상태를 읽지 못했습니다';
+const CHECKS_UNREADABLE_HEAD = 'CI 결과를 읽지 못했습니다';
+
 export function reasonTimeout(min: number): string {
-  return `CI 시간 초과(${min}분)`;
+  return `${TIMEOUT_HEAD}${min}분)`;
 }
 
 /** 실패한 체크가 모두 취소(CANCELLED)·낡음(STALE)이다 — 고칠 코드가 없으니 수정 회차를 쓰지 않고 사람이 다시 돌리게 한다. */
 export function reasonCancelled(names: readonly string[]): string {
-  return `체크가 취소되었습니다 — 다시 돌려 주세요: ${listUpTo5(names)}`;
+  return `${CANCELLED_HEAD} — 다시 돌려 주세요: ${listUpTo5(names)}`;
+}
+
+/** 병합 대기 중에 같은 head 의 CI 가 실패로 바뀌었다(늦게 끝난 작업·다시 돌린 작업) — 병합 대기는 스스로 고치지 않는다, 알리기만. */
+export function reasonCiChanged(names: readonly string[]): string {
+  return `${CI_CHANGED_HEAD} — 실패: ${listUpTo5(names)}`;
+}
+
+/** 병합 대기 중에 같은 head 의 CI 가 다시 돌기 시작했다(통과·실패·시간 초과로 알린 뒤) — 끝나면 바뀐 결과를 알린다. */
+export const REASON_CI_RUNNING = 'CI 가 도는 중 — 끝나면 결과를 알립니다';
+
+/** 취소·낡음 때문에 넘긴 까닭인가(`reasonCancelled`). */
+export function isCancelledReason(reason: string | null | undefined): boolean {
+  return (reason ?? '').startsWith(CANCELLED_HEAD);
+}
+
+/**
+ * 병합 대기의 까닭이 CI 결과(또는 그것을 읽지 못함)에서 나온 것인가 — 병합 대기 중에 같은 head 의 CI 결과가 바뀌면 이런 까닭만 고쳐 쓴다.
+ * 다른 커밋·반박·병합 실패·자동 수정 상한 같은 까닭은 CI 가 바뀌어도 그대로 둔다(사람이 불려 온 이유가 따로 있다).
+ */
+export function isCiReason(reason: string | null | undefined): boolean {
+  const r = reason ?? '';
+  return (
+    r === REASON_NO_REVIEW ||
+    r === REASON_NO_RUN ||
+    r === REASON_CI_RUNNING ||
+    [TIMEOUT_HEAD, CANCELLED_HEAD, CI_CHANGED_HEAD, READ_FAILED_HEAD, CHECKS_UNREADABLE_HEAD].some((head) => r.startsWith(head))
+  );
 }
 
 export function reasonFixMax(max: number): string {
@@ -495,12 +528,12 @@ export function reasonCheckError(message: string): string {
  * 글은 오류 글 앞부분(토큰은 GitHub 계층이 이미 뺐다).
  */
 export function reasonReadFailed(message: string): string {
-  return `GitHub 에서 PR 상태를 읽지 못했습니다: ${abbreviate(message, 200)}`;
+  return `${READ_FAILED_HEAD}: ${abbreviate(message, 200)}`;
 }
 
 /** PR 은 읽혔는데 체크(CI 결과)만 읽지 못하는 응답이 10분 넘게 이어졌다 — 그 응답으로 통과·실패를 판정하지 않는다. */
 export function reasonChecksUnreadable(message: string): string {
-  return `CI 결과를 읽지 못했습니다(토큰 권한을 확인하세요): ${abbreviate(message, 200)}`;
+  return `${CHECKS_UNREADABLE_HEAD}(토큰 권한을 확인하세요): ${abbreviate(message, 200)}`;
 }
 
 export function reasonWorktree(message: string): string {

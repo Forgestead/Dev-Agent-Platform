@@ -25,12 +25,21 @@ import {
   parseReferenceRepos,
   parseSelfReply,
   parseWorkType,
+  isApproveOrVerify,
+  isCancelledReason,
+  isCiReason,
+  REASON_CI_RUNNING,
   REASON_DIRTY,
   REASON_MERGE_UNKNOWN,
   REASON_NO_REVIEW,
+  REASON_NO_RUN,
+  reasonCancelled,
+  reasonChecksUnreadable,
+  reasonCiChanged,
   reasonFixFailed,
   reasonFixMax,
   reasonCheckError,
+  reasonReadFailed,
   reasonForeign,
   reasonHeadBehind,
   reasonMergeError,
@@ -351,6 +360,10 @@ describe('PR 뒤 답변·까닭', () => {
     expect(reasonFixFailed('boom')).toBe('수정 세션 실패: boom — 변경은 작업트리에 남김');
     expect(reasonPushFailed('rejected')).toBe('푸시 실패: rejected — 커밋을 풀어 변경을 작업트리에 남김');
     expect(reasonWorktree('no branch')).toBe('작업트리를 다시 만들지 못함: no branch');
+    expect(reasonCancelled(['test', 'lint'])).toBe('체크가 취소되었습니다 — 다시 돌려 주세요: test, lint');
+    expect(reasonCiChanged(['test'])).toBe('CI 결과가 바뀌었습니다 — 실패: test');
+    expect(reasonReadFailed('GitHub 401')).toBe('GitHub 에서 PR 상태를 읽지 못했습니다: GitHub 401');
+    expect(reasonChecksUnreadable('FORBIDDEN')).toBe('CI 결과를 읽지 못했습니다(토큰 권한을 확인하세요): FORBIDDEN');
     // 405 는 병합 방식만이 아니라 브랜치 보호·승인 조건으로도 난다 — GitHub 의 문구와 함께(N3)
     expect(reasonMergeFailed(405, 'GitHub 405 오류: Pull Request is not mergeable')).toBe(
       '병합 실패(405): GitHub 405 오류: Pull Request is not mergeable — 병합 방식(설정 → 대상 프로젝트)·브랜치 보호·승인 조건을 확인하세요',
@@ -366,6 +379,28 @@ describe('PR 뒤 답변·까닭', () => {
     expect(reasonHeadBehind('')).toBe('PR head 를 읽지 못함 — GitHub 에서 PR 을 확인하세요');
     expect(reasonCheckError('disk full')).toBe('확인 중 오류: disk full — 사람이 확인해 주세요');
     expect(reasonCheckError('x'.repeat(300))).toBe(`확인 중 오류: ${'x'.repeat(200)}… — 사람이 확인해 주세요`);
+  });
+
+  test('CI 에서 나온 까닭만 병합 대기 중에 고쳐 쓴다(isCiReason), 병합 대기의 「진행」·「검증」(isApproveOrVerify)', () => {
+    for (const r of [
+      REASON_NO_REVIEW,
+      REASON_NO_RUN,
+      REASON_CI_RUNNING,
+      reasonTimeout(60),
+      reasonCancelled(['test']),
+      reasonCiChanged(['test']),
+      reasonReadFailed('GitHub 401'),
+      reasonChecksUnreadable('FORBIDDEN'),
+    ]) {
+      expect(isCiReason(r)).toBe(true);
+    }
+    for (const r of [REASON_DIRTY, REASON_MERGE_UNKNOWN, reasonFixMax(2), reasonForeign('b'.repeat(40)), reasonRebuttal('x'), reasonMergeFailed(405, ''), '', null]) {
+      expect(isCiReason(r)).toBe(false);
+    }
+    expect(isCancelledReason(reasonCancelled(['test']))).toBe(true);
+    expect(isCancelledReason(reasonCiChanged(['test']))).toBe(false);
+    expect(['진행', '승인', 'ok', '검증', '검증만 다시'].map((t) => isApproveOrVerify(t))).toEqual([true, true, true, true, true]);
+    expect(['병합', '중단', '피드백: 검증만 다시', '검증 로직이 틀렸어요', '로그를 한국어로'].map((t) => isApproveOrVerify(t))).toEqual([false, false, false, false, false]);
   });
 
   test('병합 대기 알림: 첫 줄은 까닭, BLOCKED 면 GitHub 에서 직접', () => {

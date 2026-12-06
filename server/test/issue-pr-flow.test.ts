@@ -428,15 +428,103 @@ describe('PR 확인(S9)', () => {
     await check(h);
     expect(JSON.parse(h.session(1).ciDetail!).mergeState).toBe('CLEAN');
     expect(h.session(1).updatedAt.getTime()).toBe(before.updatedAt.getTime());
-    // 같은 head 에 늦게 끝난 실패가 생기면 그것으로 바꿔 쓴다 — 상태·까닭은 그대로
-    h.github.setPr(1, { mergeStateStatus: 'CLEAN', checks: [ciRun('test', 'SUCCESS'), ciRun('lint', 'FAILURE')] });
+    // 같은 head 에 통과한 체크가 하나 더 생기면 그것으로 바꿔 쓴다 — 상태·까닭·CI 표시는 그대로, 다시 알리지 않는다
+    const sent = h.sent.length;
+    h.github.setPr(1, { mergeStateStatus: 'CLEAN', checks: [ciRun('test', 'SUCCESS'), ciRun('lint', 'SUCCESS')] });
     h.clock.now += 11 * 60_000;
     await check(h);
     const s = h.session(1);
-    expect(s).toMatchObject({ state: 'MERGE_WAIT', waitReason: 'CI 통과 — 리뷰 미구현, 사람 확인' });
+    expect(s).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: 'CI 통과 — 리뷰 미구현, 사람 확인' });
     const d = JSON.parse(s.ciDetail!);
-    expect(d.checks.map((c: { name: string; outcome: string }) => `${c.name}:${c.outcome}`)).toEqual(['test:pass', 'lint:fail']);
+    expect(d.checks.map((c: { name: string; outcome: string }) => `${c.name}:${c.outcome}`)).toEqual(['test:pass', 'lint:pass']);
     expect(d.presence).toEqual({ kind: 'none', names: [] }); // 같은 head — 앞 판정을 둔다
+    expect(h.sent.length).toBe(sent);
+  });
+
+  test('병합 대기 중 같은 head 의 CI 가 실패로 바뀌면 표시·까닭을 고치고 한 번 알린다 — 고치지도 떠나지도 않는다', async () => {
+    const h = setup();
+    await toCiWait(h);
+    // 앞 작업만 끝난 틈에 「CI 통과」로 병합 대기에 갔다 — 뒤 작업의 체크는 그 뒤에 생겨 실패한다
+    h.github.setPr(1, { checks: [ciRun('build', 'SUCCESS')] });
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_NO_REVIEW });
+    const passed = h.sent.at(-1)!.wait!; // 「CI 통과」 알림의 버튼
+    const since = h.session(1).mergeWaitSince!.getTime();
+    const fixes = h.agent.requests.filter((r) => r.stage === 'FIX').length;
+    h.github.setPr(1, { checks: [ciRun('build', 'SUCCESS'), ciRun('test', 'FAILURE')] });
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'failure', ciFixRounds: 0, waitReason: 'CI 결과가 바뀌었습니다 — 실패: test' });
+    expect(h.session(1).mergeWaitSince!.getTime()).toBe(since);
+    expect(h.agent.requests.filter((r) => r.stage === 'FIX')).toHaveLength(fixes); // 수정 세션을 띄우지 않는다
+    expect(lastSent(h)).toStartWith('[이슈] 병합 대기 acme/shop#1: CI 결과가 바뀌었습니다 — 실패: test');
+    expect(lastSent(h)).toContain('CI: 통과 1 · 실패 1');
+    expect(h.log(1)).toContain('REMOTE 병합 대기 중 CI 결과가 바뀜: CI 통과 — 리뷰 미구현, 사람 확인 → CI 결과가 바뀌었습니다 — 실패: test');
+    // 「CI 통과」를 보고 누른 앞 버튼은 받지 않는다
+    expect(h.service.replyFromChoice(passed.sessionId, passed.state, passed.generation, '병합', passed.sha ?? '')).not.toBeNull();
+    await h.settle();
+    expect(h.github.merges).toEqual([]);
+    // 같은 결과로는 다시 알리지 않는다(10분마다 오지 않는다). 실패한 체크 이름만 바뀌면 까닭만 조용히 고친다
+    const sent = h.sent.length;
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    h.github.setPr(1, { checks: [ciRun('build', 'SUCCESS'), ciRun('test', 'FAILURE'), ciRun('e2e', 'FAILURE')] });
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.sent.length).toBe(sent);
+    expect(h.session(1).waitReason).toBe('CI 결과가 바뀌었습니다 — 실패: test, e2e');
+    // 사람이 다시 돌린다: 도는 중(조용히) → 통과(다시 알림)
+    h.github.setPr(1, { checks: [ciRun('build', 'SUCCESS'), ciRun('test', null), ciRun('e2e', 'SUCCESS')] });
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'pending', waitReason: 'CI 가 도는 중 — 끝나면 결과를 알립니다' });
+    expect(h.sent.length).toBe(sent);
+    h.github.setPr(1, { checks: [ciRun('build', 'SUCCESS'), ciRun('test', 'SUCCESS'), ciRun('e2e', 'SUCCESS')] });
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_NO_REVIEW });
+    expect(h.sent.length).toBe(sent + 1);
+    expect(lastSent(h)).toStartWith('[이슈] 병합 대기 acme/shop#1: CI 통과 — 리뷰 미구현, 사람 확인');
+    // 바뀐 결과의 버튼으로 병합한다
+    const card = h.sent.at(-1)!.wait!;
+    expect(card.generation).not.toBe(passed.generation);
+  });
+
+  test('시간 초과로 넘긴 병합 대기: 도는 동안은 그대로, 끝나 통과하면 「CI 통과」로 고쳐 알린다', async () => {
+    const h = setup();
+    h.automation.setCiTimeoutMin(30);
+    await toCiWait(h);
+    h.github.setPr(1, { checks: [ciRun('test', null)] });
+    h.clock.now += 31 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'timeout', waitReason: 'CI 시간 초과(30분)' });
+    const sent = h.sent.length;
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ ciState: 'timeout', waitReason: 'CI 시간 초과(30분)' });
+    expect(h.sent.length).toBe(sent);
+    h.github.setPr(1, { checks: [ciRun('test', 'SUCCESS')] });
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_NO_REVIEW });
+    expect(h.sent.length).toBe(sent + 1);
+  });
+
+  test('CI 에서 나오지 않은 까닭(충돌 등)은 CI 가 바뀌어도 그대로 — 표시만 고치고 알리지 않는다', async () => {
+    const h = setup();
+    await toCiWait(h);
+    h.github.setPr(1, { mergeStateStatus: 'DIRTY', checks: [ciRun('test', null)] });
+    await check(h);
+    const reason = h.session(1).waitReason;
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'pending' });
+    expect(reason).toStartWith('충돌');
+    const sent = h.sent.length;
+    h.github.setPr(1, { checks: [ciRun('test', 'FAILURE')] });
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'failure', waitReason: reason });
+    expect(h.sent.length).toBe(sent);
+    expect(h.log(1)).toContain('INFO 병합 대기의 CI 표시를 지금 체크로 고침: pending → failure');
   });
 
   test('병합 대기는 10분마다만 GitHub 을 읽는다', async () => {

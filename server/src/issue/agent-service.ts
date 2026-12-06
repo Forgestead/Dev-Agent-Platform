@@ -78,6 +78,8 @@ import {
   hasRealSummary,
   hasScanLabel,
   isApproveOrVerify,
+  isCancelledReason,
+  isCiReason,
   isVerifyOnly,
   lastLine,
   looksLikeSentence,
@@ -90,6 +92,7 @@ import {
   parseWorkType,
   REASON_AUTOMATION_OFF,
   REASON_CHECKS_FAILED,
+  REASON_CI_RUNNING,
   REASON_DIRTY,
   REASON_LIMIT,
   REASON_LOCAL_PASS,
@@ -101,6 +104,7 @@ import {
   reasonCancelled,
   reasonCheckError,
   reasonChecksUnreadable,
+  reasonCiChanged,
   reasonFixFailed,
   reasonFixMax,
   reasonForeign,
@@ -316,7 +320,19 @@ type PrOutcome =
   | { readonly kind: 'foreign'; readonly head: string; readonly detail: CiDetail }
   | { readonly kind: 'wait'; readonly reason: string; readonly ciState: string; readonly detail: CiDetail | null }
   | { readonly kind: 'fix'; readonly ciState: 'failure' | 'local_failure'; readonly detail: CiDetail }
-  | { readonly kind: 'stay'; readonly ciState: string | null; readonly detail: CiDetail | null };
+  | { readonly kind: 'stay'; readonly ciState: string | null; readonly detail: CiDetail | null; readonly flip?: CiFlip };
+
+/**
+ * 병합 대기 중에 같은 head 의 CI 결과가 바뀌어 까닭을 고쳐 쓴다. `notify`: 통과·실패로 뒤집혔다 — 대기 세대를 올리고 다시 알린다
+ * (앞 판정을 보고 누른 버튼·확인 카드가 나가지 않게). false 면 까닭만 고친다(도는 중·실패한 체크 이름만 바뀜).
+ */
+interface CiFlip {
+  readonly reason: string;
+  readonly notify: boolean;
+}
+
+/** 병합 대기에서 지금 체크로 다시 정하는 CI 표시(`ci_state`). 로컬 검사 판정(local_*)·「확인할 수 없음」(none)·비어 있음(다른 커밋)은 그대로 둔다. */
+const REDERIVED_CI_STATES: readonly string[] = ['success', 'failure', 'pending', 'timeout', 'no_run'];
 
 /** PR 에 커밋을 더하는 수정(PR_FIXING): CI 실패(`ci`) 또는 병합 대기에서 사람의 피드백(`human`). */
 type PrFixJob = { readonly kind: 'ci' } | { readonly kind: 'human'; readonly feedback: string };
@@ -2609,12 +2625,52 @@ export class IssueAgentService {
     this.#checksUnreadableSince.delete(s.id);
     const detail = this.#baseDetail(st, prev);
     if (s.state === MERGE_WAIT) {
-      return { kind: 'stay', ciState: s.ciState, detail }; // 사람을 기다린다 — 체크·mergeState 만 새로 쓴다(I2)
+      return this.#mergeWaitCi(s, st, detail); // 사람을 기다린다 — 체크·mergeState 와 CI 표시만 새로 쓴다(I2)
     }
     if (st.mergeStateStatus === 'DIRTY') {
       return { kind: 'wait', reason: REASON_DIRTY, ciState: s.ciState ?? 'pending', detail };
     }
     return this.#judgeCi(s, st, detail);
+  }
+
+  /**
+   * 병합 대기의 확인(같은 head): 지금 체크로 CI 표시를 다시 정한다 — 「CI 통과」로 알린 뒤 늦게 끝난 작업이 실패해도(뒤 작업의 체크는
+   * 앞 작업이 끝난 뒤에야 생긴다) 화면이 「CI 통과」로 남지 않게. 수정을 시작하거나 병합 대기를 떠나지는 않는다(사람이 불려 와 있다).
+   * - 표시: 통과 → success, 실패 → failure, 도는 중 → pending(시간 초과로 넘긴 것은 timeout 그대로), 체크 없음 → 그대로.
+   * - 까닭이 CI 에서 나온 것이면(`isCiReason`) 바뀐 결과로 고쳐 쓴다(`flip`). 다른 까닭은 그대로 둔다.
+   */
+  #mergeWaitCi(s: IssueSession, st: PullStatus, detail: CiDetail): PrOutcome {
+    if (s.ciState === null || !REDERIVED_CI_STATES.includes(s.ciState)) {
+      return { kind: 'stay', ciState: s.ciState, detail };
+    }
+    const verdict = rollupVerdict(st.checks, detail.presence?.kind === 'required' ? detail.presence.names : [], st.truncated);
+    let ciState: string;
+    let reason: string | null;
+    switch (verdict.kind) {
+      case 'none':
+        return { kind: 'stay', ciState: s.ciState, detail };
+      case 'success':
+        ciState = 'success';
+        reason = REASON_NO_REVIEW;
+        break;
+      case 'failure': {
+        const names = verdict.failed.map((c) => c.name);
+        ciState = 'failure';
+        reason = cancelledOnly(verdict.failed) ? reasonCancelled(names) : reasonCiChanged(names);
+        break;
+      }
+      case 'pending':
+        ciState = s.ciState === 'timeout' ? 'timeout' : 'pending';
+        reason = ciState === 'timeout' ? null : REASON_CI_RUNNING;
+        break;
+    }
+    const from = s.waitReason;
+    if (reason === null || reason === from || !isCiReason(from)) {
+      return { kind: 'stay', ciState, detail };
+    }
+    // 실패한 체크의 이름만 바뀐 것은 조용히 고친다 — 통과·실패가 뒤집혔거나 취소 ↔ 진짜 실패가 바뀌었을 때만 다시 알린다
+    const notify = (ciState === 'success' || ciState === 'failure') && (ciState !== s.ciState || isCancelledReason(from) !== isCancelledReason(reason));
+    return { kind: 'stay', ciState, detail, flip: { reason, notify } };
   }
 
   /**
@@ -2940,9 +2996,27 @@ export class IssueAgentService {
         return;
       }
       case 'stay': {
-        const changed = o.ciState !== s.ciState;
+        const was = s.ciState;
+        const changed = o.ciState !== was;
         s.ciState = o.ciState;
-        if ((o.detail !== null && this.#setDetail(s, o.detail)) || changed) {
+        const detailChanged = o.detail !== null && this.#setDetail(s, o.detail);
+        if (o.flip !== undefined && s.state === MERGE_WAIT) {
+          events.emit(id, REMOTE, `병합 대기 중 CI 결과가 바뀜: ${s.waitReason ?? ''} → ${o.flip.reason}`);
+          s.waitReason = o.flip.reason;
+          if (o.flip.notify) {
+            // 같은 상태로 다시 — 대기 세대를 올려 앞 판정(「CI 통과」)을 보고 누른 버튼·확인 카드를 무효로 하고 바뀐 결과로 다시 알린다.
+            // 기다린 시간(merge_wait_since)은 그대로 둔다. 뒤집힐 때 한 번만 온다(같은 결과면 `#mergeWaitCi` 가 flip 을 주지 않는다)
+            this.#transition(s, MERGE_WAIT);
+            this.#announceMergeWait(s);
+          } else {
+            sessions.update(s);
+          }
+          return;
+        }
+        if (changed && s.state === MERGE_WAIT) {
+          events.emit(id, INFO, `병합 대기의 CI 표시를 지금 체크로 고침: ${was ?? '없음'} → ${o.ciState ?? '없음'}`);
+        }
+        if (detailChanged || changed) {
           sessions.update(s); // 바뀌었을 때만 쓴다 — updated_at 이 1분마다 바뀌지 않게
         }
         return;
