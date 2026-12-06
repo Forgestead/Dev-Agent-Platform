@@ -77,10 +77,12 @@ import {
   hasFeedbackPrefix,
   hasRealSummary,
   hasScanLabel,
+  isApproveOrVerify,
   isVerifyOnly,
   lastLine,
   looksLikeSentence,
   MERGE,
+  MERGE_WAIT_INPUT_ONLY,
   mergeWaitText,
   norm,
   normalizeMergeReply,
@@ -537,7 +539,12 @@ export class IssueAgentService {
       return 'IGNORED';
     }
     // 「피드백:」 을 붙여 쓴 글은 접두어를 뗀 뒤에도 피드백으로 다룬다(뗀 글이 「검증만 다시」처럼 읽혀도 명령이 아니다)
-    this.#dispatchReply(target, accepted, this.#waitGeneration(target.id), hasFeedbackPrefix(rest));
+    const feedback = hasFeedbackPrefix(rest);
+    if (target.state === MERGE_WAIT && !feedback && isApproveOrVerify(accepted)) {
+      this.#refuseInMergeWait(target, accepted); // 병합 대기의 「진행」·「검증」: 전달하지 않고 안내만
+      return 'IGNORED';
+    }
+    this.#dispatchReply(target, accepted, this.#waitGeneration(target.id), feedback);
     return 'DELIVERED';
   }
 
@@ -723,6 +730,10 @@ export class IssueAgentService {
     if (s.state === MERGE_WAIT && MERGE.has(norm(reply))) {
       // 화면의 병합은 보여 준 head SHA 를 함께 보내는 「병합」 버튼(/api/issues-merge)으로만(정한 것 (ak))
       return '병합은 화면의 「병합」 버튼으로 해 주세요(보신 head 를 확인하고 병합합니다).';
+    }
+    if (s.state === MERGE_WAIT && isApproveOrVerify(reply)) {
+      // 병합 대기의 「진행」·「검증」은 아무 일도 하지 않는다 — 「전달했습니다」로 답하면 화면이 성공으로 읽고 입력을 지운다
+      return MERGE_WAIT_INPUT_ONLY;
     }
     const expected = s.state;
     const generation = this.#waitGeneration(id);
@@ -2991,7 +3002,7 @@ export class IssueAgentService {
    * - 그 밖: 피드백 → PR_FIXING(사람이 부른 수정 — 자동 회차를 세지 않는다). Claude 는 작업 줄 자리를 기다린다(정한 것 (g)).
    */
   async #mergeWaitReply(s: IssueSession, raw: string, key: string, feedback: boolean, mergeSha: string | null): Promise<void> {
-    const { events, notifier } = this.#d;
+    const { events } = this.#d;
     const id = s.id;
     if (!feedback && MERGE.has(key)) {
       if (mergeSha === null) {
@@ -3001,12 +3012,8 @@ export class IssueAgentService {
       }
       return;
     }
-    if (!feedback && (APPROVE.has(key) || isVerifyOnly(raw))) {
-      events.emit(id, INFO, `병합 대기 답변 — 병합·피드백이 아니라 적용하지 않음: ${abbreviate(raw, 80)}`);
-      notifier.sendSelf(
-        `${PFX}${sessionRef(s)} 는 병합 대기입니다 — 병합하려면 「병합」이라고 적어 주세요(「${abbreviate(raw, 20)}」은 병합으로 읽지 않습니다). ` +
-          '고치게 하려면 「피드백: …」.',
-      );
+    if (!feedback && isApproveOrVerify(raw)) {
+      this.#refuseInMergeWait(s, raw); // 받는 곳(`deliverReply`·`injectReply`)이 먼저 거른다 — 여기까지 온 것도 같은 안내로
       return;
     }
     s.feedbackRounds += 1;
@@ -3014,6 +3021,19 @@ export class IssueAgentService {
     this.#transition(s, PR_FIXING);
     events.emit(id, INFO, '병합 대기 피드백 — 같은 수정 세션이 고쳐 PR 에 커밋을 더합니다(작업 줄 자리를 기다림)');
     this.#queue.submitFor(id, () => this.#prFix(id, { kind: 'human', feedback: raw }));
+  }
+
+  /**
+   * 병합 대기에 온 「진행」·「검증」(정한 것 (ak)): 병합·검증으로 읽지 않고 안내만 한다.
+   * 화면에서는 「병합」을 적어도 받지 않으니(버튼만) 메신저의 답 꼴과 화면의 버튼을 함께 적는다.
+   */
+  #refuseInMergeWait(s: IssueSession, raw: string): void {
+    const ref = sessionRef(s);
+    this.#d.events.emit(s.id, INFO, `병합 대기 답변 — 병합·피드백이 아니라 적용하지 않음: ${abbreviate(raw, 80)}`);
+    this.#d.notifier.sendSelf(
+      `${PFX}${ref} 는 병합 대기입니다 — 「${abbreviate(raw, 20)}」은 병합으로 읽지 않습니다. ` +
+        `병합하려면 메신저에서 「병합 ${ref}」(화면에서는 「병합」 버튼), 고치게 하려면 「${ref} 피드백: …」.`,
+    );
   }
 
   /** 메신저 글 「병합」(N1): 바로 병합하지 않고 지금 head 를 실은 확인 카드를 보낸다 — 카드의 [병합]이 그 head 그대로일 때만 병합한다. */

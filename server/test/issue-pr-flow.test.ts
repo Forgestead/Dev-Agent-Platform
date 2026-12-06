@@ -1295,12 +1295,35 @@ describe('병합 대기의 답과 사람 병합(S12)', () => {
   test('「진행」은 병합이 아니다, 화면 입력칸의 「병합」은 버튼으로 보낸다', async () => {
     const h = setup();
     await toMergeWait(h);
-    h.service.deliverReply('진행');
+    expect(h.service.deliverReply('진행')).toBe('IGNORED');
     await h.settle();
     expect(h.session(1).state).toBe('MERGE_WAIT');
-    expect(lastSent(h)).toContain('병합하려면 「병합」이라고 적어 주세요');
+    // 메신저의 답 꼴과 화면의 버튼을 함께 안내한다(화면에서는 「병합」을 적어도 받지 않는다)
+    expect(lastSent(h)).toContain('「진행」은 병합으로 읽지 않습니다. 병합하려면 메신저에서 「병합 acme/shop#1」(화면에서는 「병합」 버튼), 고치게 하려면 「acme/shop#1 피드백: …」.');
     expect(h.service.injectReply('병합', 1)).toBe('병합은 화면의 「병합」 버튼으로 해 주세요(보신 head 를 확인하고 병합합니다).');
     expect(h.github.merges).toEqual([]);
+  });
+
+  test('화면 입력칸의 「진행」·「검증」은 전달하지 않는다 — 「전달했습니다」로 답하지 않는다(화면 계약)', async () => {
+    const h = setup();
+    await toMergeWait(h);
+    const sent = h.sent.length;
+    const events = h.eventsOf(1).length;
+    for (const text of ['진행', '승인', '검증만 다시']) {
+      const answer = h.service.injectReply(text, 1);
+      expect(answer).toBe('병합 대기에서는 「병합」 버튼 또는 피드백만 받습니다 — 고치게 하려면 내용을 적어 주세요.');
+      expect(answer).not.toContain('전달했습니다');
+    }
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', feedbackRounds: 0 });
+    expect(h.sent.length).toBe(sent); // 「관리 페이지 답변」 알림도 남기지 않는다
+    expect(h.eventsOf(1).length).toBe(events);
+    // 메신저의 「검증」도 같다, 「피드백:」 을 붙이면 피드백이다
+    expect(h.service.deliverReply('검증')).toBe('IGNORED');
+    h.agent.script.push(FIXED);
+    expect(h.service.deliverReply('피드백: 검증만 다시')).toBe('DELIVERED');
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', feedbackRounds: 1 });
   });
 
   test('diff 는 범위 diff, 상태는 현황', async () => {

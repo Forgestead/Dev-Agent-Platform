@@ -62,6 +62,14 @@ export function isVerifyOnly(text: string | null | undefined): boolean {
   return VERIFY_ONLY.test(lower) && !CHANGE_WORDS.test(lower) && !COMPLAINT_WORDS.test(lower);
 }
 
+/** 「진행」·「승인」 또는 「검증만 다시」로 읽히는 글인지 — 병합 대기에서는 어느 쪽도 할 일이 없다(병합은 「병합」, 검증은 GitHub 의 CI). */
+export function isApproveOrVerify(text: string | null | undefined): boolean {
+  return APPROVE.has(norm(text)) || isVerifyOnly(text);
+}
+
+/** 병합 대기의 화면 입력칸에 「진행」·「검증」을 적었을 때의 답 — 「전달했습니다」가 없어 화면이 성공으로 읽지 않는다(화면 계약). */
+export const MERGE_WAIT_INPUT_ONLY = '병합 대기에서는 「병합」 버튼 또는 피드백만 받습니다 — 고치게 하려면 내용을 적어 주세요.';
+
 /** 「피드백: …」처럼 피드백이라고 밝혀 쓴 글인지. */
 export function hasFeedbackPrefix(text: string | null | undefined): boolean {
   const lower = (text ?? '').trim().toLowerCase();
