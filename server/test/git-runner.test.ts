@@ -171,6 +171,20 @@ describe('실제 git 으로', () => {
     expect(await git.hasChanges(again)).toBe(false);
   }, REAL_GIT_MS);
 
+  test('원격 브랜치 확인은 이름 전체로 본다 — 뒤쪽만 같은 브랜치(wip/fix/12)를 fix/12 로 읽지 않는다', async () => {
+    const bare = origin();
+    const seed = join(tmp, 'seed');
+    sh(seed, 'git', 'push', '-q', 'origin', 'HEAD:refs/heads/wip/fix/12', 'HEAD:refs/heads/refs/heads/fix/12');
+    const dir = await git.prepare('own/repo', bare, 'main', 12);
+    expect(await git.remoteBranchExists(dir, 'fix/12')).toBe(false);
+    expect(await git.remoteBranchExists(dir, 'wip/fix/12')).toBe(true);
+    expect(await git.remoteBranchExists(dir, 'release/1.0')).toBe(true);
+    expect(await git.remoteBranchExists(dir, '1.0')).toBe(false);
+    // 원격에 직접 만든다 — 여기서 `push HEAD:refs/heads/fix/12` 는 git 이 위의 `refs/heads/refs/heads/fix/12` 로 풀어 버린다
+    sh(bare, 'git', 'update-ref', 'refs/heads/fix/12', sh(bare, 'git', 'rev-parse', 'refs/heads/main').trim());
+    expect(await git.remoteBranchExists(dir, 'fix/12')).toBe(true);
+  }, REAL_GIT_MS);
+
   test('푸시가 실패하면 커밋을 풀어 변경을 작업트리에 돌려놓는다 — 다시 시도할 수 있다', async () => {
     const bare = origin();
     const dir = await git.prepare('own/repo', bare, 'main', 12);

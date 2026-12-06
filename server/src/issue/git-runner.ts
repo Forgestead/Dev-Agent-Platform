@@ -251,10 +251,15 @@ export class GitRunner {
     }
   }
 
-  /** 원격에 그 브랜치가 이미 있는지(같은 이슈를 다시 돌릴 때 기존 PR 브랜치를 덮지 않으려고). */
+  /**
+   * 원격에 그 브랜치가 이미 있는지(같은 이슈를 다시 돌릴 때 기존 PR 브랜치를 덮지 않으려고).
+   * `ls-remote` 의 패턴은 ref 의 뒤쪽과 맞춘다(`fix/1` 이 `wip/fix/1` 에도 맞는다) — 전체 ref 로 묻고, 받은 줄의 ref 가 같은지도 본다.
+   */
   async remoteBranchExists(dir: string, branch: string): Promise<boolean> {
     this.verifyWorktree(dir);
-    return (await this.#runRemote(dir, 'ls-remote', '--heads', 'origin', branch)).trim() !== '';
+    const ref = `refs/heads/${branch}`;
+    const lines = (await this.#runRemote(dir, 'ls-remote', '--heads', 'origin', ref)).split('\n');
+    return lines.some((l) => l.slice(l.indexOf('\t') + 1).trim() === ref);
   }
 
   /**
