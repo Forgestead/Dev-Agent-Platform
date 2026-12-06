@@ -5,6 +5,7 @@ import {
   checkOutcome,
   ciFailureText,
   graphqlUrl,
+  jobIdOf,
   mergePages,
   parseCiDetail,
   parsePullStatusPage,
@@ -68,6 +69,25 @@ describe('GraphQL 상태 읽기', () => {
     expect(() => parsePullStatusPage({ errors: [{ message: 'Field mergeStateStatus requires preview' }] })).toThrow('GraphQL 오류: Field mergeStateStatus requires preview');
     expect(() => parsePullStatusPage({ data: { repository: { pullRequest: null } } })).toThrow('PR 을 찾지 못했습니다');
     expect(() => parsePullStatusPage('x')).toThrow();
+  });
+
+  test('작업 id 는 체크 주소에서 먼저 읽고 databaseId 는 그다음이다(32비트를 넘는 id)', () => {
+    const node = (detailsUrl: string | null, databaseId: unknown) => ({ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', isRequired: false, detailsUrl, databaseId });
+    const runIdOf = (detailsUrl: string | null, databaseId: unknown) => parsePullStatusPage(page([node(detailsUrl, databaseId)])).status.checks[0]!.runId;
+    // 주소의 작업 id 가 이긴다 — databaseId 가 넘쳐 null 이거나 다른 값이어도
+    expect(runIdOf('https://github.com/o/r/actions/runs/17000000001/job/48123456789', null)).toBe(48123456789);
+    expect(runIdOf('https://github.com/o/r/actions/runs/9/job/77?pr=3', 5)).toBe(77);
+    expect(runIdOf('https://git.example.com/o/r/actions/runs/9/job/78/', 5)).toBe(78);
+    // Actions 주소가 아니면 databaseId
+    expect(runIdOf('https://ci.example/build/12', 31)).toBe(31);
+    expect(runIdOf(null, 31)).toBe(31);
+    expect(runIdOf('https://github.com/o/r/actions/runs/9', 31)).toBe(31);
+    // 안전한 정수가 아니면 쓰지 않는다
+    expect(runIdOf(null, 2 ** 60)).toBeNull();
+    expect(runIdOf(null, 1.5)).toBeNull();
+    expect(runIdOf(null, '77')).toBeNull();
+    expect(runIdOf('https://github.com/o/r/actions/runs/9/job/99999999999999999999', null)).toBeNull();
+    expect(jobIdOf('https://github.com/o/r/actions/runs/9/job/12abc')).toBeNull();
   });
 
   test('워크플로 실행이 끝나지 않은 체크를 표시한다 — 실행이 없는 suite·suite 가 없는 응답은 끝난 것으로', () => {

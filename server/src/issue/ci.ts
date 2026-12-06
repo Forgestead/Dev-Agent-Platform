@@ -151,7 +151,7 @@ function readNode(n: unknown): RollupCheck | null {
       conclusion: str(n.conclusion),
       required: n.isRequired === true,
       url,
-      runId: typeof n.databaseId === 'number' ? n.databaseId : null,
+      runId: jobIdOf(url) ?? safeId(n.databaseId),
       suiteRunning: suite !== null && isRecord(suite.workflowRun) && suite.status !== 'COMPLETED',
     };
   }
@@ -167,6 +167,19 @@ function readNode(n: unknown): RollupCheck | null {
     };
   }
   return null;
+}
+
+/**
+ * Actions 작업 id 를 체크의 주소(`…/actions/runs/<실행>/job/<작업>`)에서 읽는다. GraphQL 의 `databaseId` 는 32비트 Int 인데
+ * 작업 id 는 그 범위를 넘으므로 주소를 먼저 보고 `databaseId` 는 그다음이다. Actions 주소가 아니면 null.
+ */
+export function jobIdOf(url: string | null): number | null {
+  const m = url === null ? null : /\/actions\/runs\/\d+\/job\/(\d+)(?:[/?#]|$)/.exec(url);
+  return m === null ? null : safeId(Number(m[1]));
+}
+
+function safeId(v: unknown): number | null {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null;
 }
 
 /** 실패한 체크가 모두 취소(CANCELLED)·낡음(STALE)인가 — 고칠 것이 없으므로 수정 회차를 쓰지 않고 사람에게 넘긴다. */
