@@ -632,17 +632,30 @@ describe('Diff 줄 그리기 · 문법 강조', () => {
 describe('PR 뒤 자동화(3.5.0)', () => {
   const st = (id: number, s: string, at: number) => ev(id, 'STATE', `→ ${s}`, { detail: s, createdAt: iso(at) });
   const SHA = 'abc1234' + '0'.repeat(33);
+  const JOB = 'https://github.com/acme/shop/actions/runs/1/job/4';
+  // 서버가 실제로 만드는 짝만 쓴다: CI 상태 success ↔ 필수 체크 통과, failure ↔ 필수 체크 실패(병합 대기 중에도 새 체크에 맞춰 고친다)
   const detail = (over: Record<string, unknown> = {}) =>
     JSON.stringify({
       headSha: SHA,
       mergeState: 'CLEAN',
       presence: { kind: 'workflow', names: ['.github/workflows/ci.yml'] },
       checks: [
-        { name: 'test', outcome: 'fail', status: 'FAILURE', required: true, url: 'https://github.com/acme/shop/actions/runs/1/job/4' },
+        { name: 'test', outcome: 'pass', status: 'SUCCESS', required: true, url: JOB },
         { name: 'lint', outcome: 'pass', status: 'SUCCESS', required: false, url: 'javascript:alert(1)' },
       ],
       local: null,
-      failure: { names: ['test'], logs: [{ name: 'test', tail: 'Error: expected 1 got 2', url: 'https://github.com/acme/shop/actions/runs/1/job/4' }] },
+      failure: null,
+      ...over,
+    });
+  /** 필수 체크 `test` 가 실패한 결과 */
+  const failedDetail = (over: Record<string, unknown> = {}) =>
+    detail({
+      mergeState: 'BLOCKED',
+      checks: [
+        { name: 'test', outcome: 'fail', status: 'FAILURE', required: true, url: JOB },
+        { name: 'lint', outcome: 'pass', status: 'SUCCESS', required: false, url: 'javascript:alert(1)' },
+      ],
+      failure: { names: ['test'], logs: [{ name: 'test', tail: 'Error: expected 1 got 2', url: JOB }] },
       ...over,
     });
   const pr = (over: Partial<IssueSessionView> = {}) =>
@@ -659,6 +672,8 @@ describe('PR 뒤 자동화(3.5.0)', () => {
       waitReason: 'CI 통과 — 리뷰 미구현, 사람 확인',
       ...over,
     });
+  /** 자동 수정을 다 쓰고 CI 실패로 들어온 병합 대기 */
+  const failing = (over: Partial<IssueSessionView> = {}) => pr({ ciState: 'failure', ciFixRounds: 2, ciDetail: failedDetail(), waitReason: 'CI 실패 — 자동 수정 2회를 다 씀', ...over });
 
   test('스테퍼: 자동화 세션은 CI·병합 확인 칸이 더 있고, PR 수정은 CI 칸(n회차), 병합 중은 병합 확인 칸', () => {
     const events = [st(1, 'PUSHING', T0), st(2, 'CI_WAIT', T0 + 60_000), st(3, 'PR_FIXING', T0 + 120_000), st(4, 'CI_WAIT', T0 + 180_000), st(5, 'PR_FIXING', T0 + 240_000)];
@@ -707,13 +722,22 @@ describe('PR 뒤 자동화(3.5.0)', () => {
       stale: null,
     });
     expect(v.checks.map((c) => [c.name, c.cls, c.link])).toEqual([
-      ['test', 'err', 'https://github.com/acme/shop/actions/runs/1/job/4'],
+      ['test', 'ok', JOB],
       ['lint', 'ok', null],
     ]);
-    expect(v.logs).toEqual([{ name: 'test', tail: 'Error: expected 1 got 2', url: 'https://github.com/acme/shop/actions/runs/1/job/4' }]);
-    expect(prView(pr({ ciState: 'failure', ciFixRounds: 1 }), T0)?.ci).toBe('CI 실패 · 자동 수정 1회');
+    expect(v.logs).toEqual([]);
+    // 필수 체크가 실패한 병합 대기: 배지·체크·병합 상태·로그 끝이 같은 말을 한다
+    const f = prView(failing(), T0)!;
+    expect(f).toMatchObject({ ci: 'CI 실패 · 자동 수정 2회', ciCls: 'err', mergeState: '보호 규칙에 막힘 (BLOCKED)', reason: 'CI 실패 — 자동 수정 2회를 다 씀' });
+    expect(f.checks.map((c) => [c.name, c.cls, c.required])).toEqual([
+      ['test', 'err', true],
+      ['lint', 'ok', false],
+    ]);
+    expect(f.logs).toEqual([{ name: 'test', tail: 'Error: expected 1 got 2', url: JOB }]);
     expect(prView(pr({ state: 'DONE', mergeKind: 'human_button', mergeSha: 'f'.repeat(40), mergedAt: null }), T0)).toMatchObject({ reason: null, merged: '사람이 병합(병합 버튼·메신저) · fffffff' });
-    expect(prView(pr({ prAutomation: false, ciState: null }), T0)?.ci).toBe('PR 뒤 자동화 꺼짐 — CI 를 보지 않습니다');
+    // CI 를 기다리는 중: 까닭은 병합 대기에서만
+    const waitingCi = detail({ mergeState: 'UNKNOWN', checks: [{ name: 'test', outcome: 'pending', status: 'IN_PROGRESS', required: true, url: JOB }] });
+    expect(prView(pr({ state: 'CI_WAIT', ciState: 'pending', ciDetail: waitingCi, waitReason: null }), T0)).toMatchObject({ ci: 'CI 도는 중', ciCls: 'run', mergeState: 'GitHub 이 계산 중 (UNKNOWN)', reason: null });
     expect(prView(session(), T0)).toBeNull(); // PR 전
     // 깨진 값·옛 행은 빈 자료로(화면이 내려가지 않게)
     expect(parseCiDetail('{')).toBeNull();
@@ -726,27 +750,21 @@ describe('PR 뒤 자동화(3.5.0)', () => {
     const v = prView(pr({ headSha: NEXT, ciState: null, waitReason: '다른 커밋이 들어옴(ddddddd)' }), T0)!;
     expect(v).toMatchObject({ head: 'ddddddd', ci: '이 커밋의 CI 결과 없음', ciCls: 'gray', checks: [], logs: [], local: null, presence: null });
     expect(v.stale).toBe('head ddddddd 의 CI 결과가 아직 없습니다 — 저장된 체크는 앞 커밋(abc1234)의 것이라 보여 주지 않습니다.');
-    expect(v.mergeState).toBe('병합 가능 (CLEAN)'); // 병합 상태는 PR 의 것이라 그대로
+    expect(v.mergeState).toBeNull(); // 병합 상태도 앞 커밋 때 읽은 값이다 — 줄을 비운다
     // 로컬 검사 결과도 그 커밋의 것만
     const local = { command: './gradlew test', ok: true, output: 'BUILD SUCCESSFUL', elapsedMs: 42_000 };
     expect(prView(pr({ ciState: 'local_success', ciDetail: detail({ local }) }), T0)?.local).toEqual({ command: './gradlew test', ok: true, output: 'BUILD SUCCESSFUL', elapsed: '42s' });
     expect(prView(pr({ headSha: NEXT, ciState: 'local_success', ciDetail: detail({ local }) }), T0)?.local).toBeNull();
     // CI 상태 칸이 비었어도(낯선 커밋으로 다시 들어온 병합 대기) 지금 head 의 체크가 있으면 체크로 판정한다
-    expect(prView(pr({ ciState: null }), T0)).toMatchObject({ ci: 'CI 실패', ciCls: 'err' });
+    expect(prView(pr({ ciState: null, ciDetail: failedDetail() }), T0)).toMatchObject({ ci: 'CI 실패', ciCls: 'err' });
+    expect(prView(pr({ ciState: null }), T0)).toMatchObject({ ci: 'CI 통과', ciCls: 'ok' });
     expect(prView(pr({ ciState: null, ciDetail: null }), T0)).toMatchObject({ ci: 'CI 확인 전', ciCls: 'gray', stale: null });
     // head 를 모르는 옛 행은 그대로 믿는다
     expect(prView(pr({ headSha: null }), T0)?.checks).toHaveLength(2);
   });
 
   test('병합 카드: 보호 규칙에 막혔거나 충돌이면 알리고, 확인 글에 SHA·기준 브랜치, CI 줄은 지금 head 의 것만', () => {
-    const allPass = detail({
-      checks: [
-        { name: 'test', outcome: 'pass', status: 'SUCCESS', required: true, url: null },
-        { name: 'lint', outcome: 'pass', status: 'SUCCESS', required: false, url: null },
-      ],
-      failure: null,
-    });
-    expect(mergeCardView(pr({ ciDetail: allPass }))).toEqual({
+    expect(mergeCardView(pr())).toEqual({
       sha7: 'abc1234',
       base: 'develop',
       blocked: false,
@@ -754,8 +772,29 @@ describe('PR 뒤 자동화(3.5.0)', () => {
       prUrl: 'https://github.com/acme/shop/pull/34',
       ci: 'CI 통과 · 체크 2/2 통과',
     });
-    expect(mergeCardView(pr()).ci).toBe('CI 통과 · 체크 1/2 통과 · 실패: test');
-    expect(mergeCardView(pr({ headSha: 'ddddddd' + '1'.repeat(33) })).ci).toBe('이 커밋(ddddddd)의 CI 결과 없음');
+    // 실패한 체크: 필수는 「필수」를 달아 필수가 아닌 실패와 달리 읽힌다
+    expect(mergeCardView(failing()).ci).toBe('CI 실패 · 체크 1/2 통과 · 실패: test(필수)');
+    const optionalFail = detail({
+      mergeState: 'UNSTABLE',
+      checks: [
+        { name: 'test', outcome: 'pass', status: 'SUCCESS', required: true, url: null },
+        { name: 'lint', outcome: 'fail', status: 'FAILURE', required: false, url: null },
+      ],
+    });
+    expect(mergeCardView(pr({ ciDetail: optionalFail })).ci).toBe('CI 통과 · 체크 1/2 통과 · 실패: lint'); // 필수만 보는 판정은 통과
+    const bothFail = failedDetail({
+      checks: [
+        { name: 'test', outcome: 'fail', status: 'FAILURE', required: true, url: null },
+        { name: 'lint', outcome: 'fail', status: 'TIMED_OUT', required: false, url: null },
+      ],
+    });
+    expect(mergeCardView(failing({ ciDetail: bothFail })).ci).toBe('CI 실패 · 체크 0/2 통과 · 실패: test(필수), lint');
+    // 병합 상태·막힘·충돌도 지금 head 의 결과에서만: 앞 커밋의 BLOCKED·DIRTY 로 「병합」 버튼을 바꾸지 않는다
+    const NEXT = 'ddddddd' + '1'.repeat(33);
+    expect(mergeCardView(pr({ headSha: NEXT })).ci).toBe('이 커밋(ddddddd)의 CI 결과 없음');
+    expect(mergeCardView(pr({ headSha: NEXT, ciDetail: detail({ mergeState: 'BLOCKED' }) }))).toMatchObject({ sha7: 'ddddddd', blocked: false, dirty: false });
+    expect(mergeCardView(pr({ headSha: NEXT, ciDetail: detail({ mergeState: 'DIRTY' }) })).dirty).toBe(false);
+    expect(mergeCardView(pr({ ciDetail: null }))).toMatchObject({ blocked: false, dirty: false, ci: 'CI 통과' });
     expect(mergeCardView(pr({ ciState: 'none', ciDetail: detail({ checks: [], failure: null, presence: { kind: 'none', names: [] } }) })).ci).toBe('CI 없음 · 기계로 확인할 수 없음');
     expect(mergeCardView(pr({ ciDetail: detail({ mergeState: 'BLOCKED' }) })).blocked).toBe(true);
     expect(mergeCardView(pr({ ciDetail: detail({ mergeState: 'DIRTY' }) })).dirty).toBe(true);

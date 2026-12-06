@@ -522,14 +522,14 @@ export function parseCiDetail(raw: string | null | undefined): CiDetail | null {
 
 /**
  * 저장된 CI 결과를 지금 head 기준으로 가른다(고침 I2): `fresh` 는 지금 head 의 것(head 를 모르는 옛 행은 그대로 믿는다),
- * `stale` 은 앞 커밋의 것 — 체크·로그·검사 명령 결과를 보여 주지 않는다(다른 커밋이 들어온 뒤 앞 커밋의 통과가 새 head 에 붙어 보이지 않게).
+ * `stale` 은 앞 커밋의 것 — 체크·로그·검사 명령 결과·병합 상태를 보여 주지 않는다(다른 커밋이 들어온 뒤 앞 커밋의 통과가 새 head 에 붙어 보이지 않게).
  */
-function ciOfHead(s: Pick<IssueSessionView, 'headSha' | 'ciDetail'>): { readonly fresh: CiDetail | null; readonly stale: CiDetail | null; readonly any: CiDetail | null } {
+function ciOfHead(s: Pick<IssueSessionView, 'headSha' | 'ciDetail'>): { readonly fresh: CiDetail | null; readonly stale: CiDetail | null } {
   const d = parseCiDetail(s.ciDetail);
   if (d === null) {
-    return { fresh: null, stale: null, any: null };
+    return { fresh: null, stale: null };
   }
-  return s.headSha === null || d.headSha === s.headSha ? { fresh: d, stale: null, any: d } : { fresh: null, stale: d, any: d };
+  return s.headSha === null || d.headSha === s.headSha ? { fresh: d, stale: null } : { fresh: null, stale: d };
 }
 
 /** 체크 목록만으로 본 판정(CI 상태 칸이 빈 때 — 낯선 커밋으로 다시 들어온 병합 대기). 체크가 없으면 null. */
@@ -576,14 +576,14 @@ export interface PrView {
 
 /**
  * 「PR」 탭(§7): PR 링크·head·CI 체크(또는 CI 없을 때의 검사 명령)·실패 로그 끝·병합 대기 까닭·병합 기록. PR 이 없으면 null.
- * 체크·로그·검사 명령 결과는 지금 head 의 것만 보인다(고침 I2). 병합 상태(`mergeState`)는 PR 의 것이라 그대로 둔다.
+ * 체크·로그·검사 명령 결과·병합 상태(`mergeState` — GitHub 이 읽은 때의 head 로 계산한 값)는 지금 head 의 것만 보인다(고침 I2).
  * 주소는 http(s) 만 링크로(`httpUrl`). 글은 React 가 이스케이프한다(이 함수는 HTML 을 만들지 않는다).
  */
 export function prView(s: IssueSessionView, now: number): PrView | null {
   if (s.prNumber === null && s.prUrl === null) {
     return null;
   }
-  const { fresh: d, stale, any } = ciOfHead(s);
+  const { fresh: d, stale } = ciOfHead(s);
   const [ci, ciCls] = s.prAutomation ? ciLabel(s) : ['PR 뒤 자동화 꺼짐 — CI 를 보지 않습니다', 'gray'];
   return {
     url: httpUrl(s.prUrl),
@@ -593,7 +593,7 @@ export function prView(s: IssueSessionView, now: number): PrView | null {
     ciCls,
     since: s.prAutomation && s.ciSince ? `${fmt(s.ciSince)} (${ago(s.ciSince, now)})` : null,
     presence: d?.presence ? `${PRESENCE[d.presence.kind] ?? d.presence.kind}${d.presence.names.length ? `: ${d.presence.names.join(', ')}` : ''}` : null,
-    mergeState: any?.mergeState ? `${MERGE_STATE[any.mergeState] ?? any.mergeState} (${any.mergeState})` : null,
+    mergeState: d?.mergeState ? `${MERGE_STATE[d.mergeState] ?? d.mergeState} (${d.mergeState})` : null,
     checks: (d?.checks ?? []).map((c) => ({ ...c, cls: OUTCOME_CLS[c.outcome] ?? 'gray', link: httpUrl(c.url) })),
     local: d?.local ? { command: d.local.command, ok: d.local.ok, output: d.local.output, elapsed: dur(d.local.elapsedMs) } : null,
     logs: (d?.failure?.logs ?? []).map((l) => ({ name: l.name, tail: l.tail, url: httpUrl(l.url) })),
@@ -606,7 +606,7 @@ export function prView(s: IssueSessionView, now: number): PrView | null {
 export interface MergeCardView {
   readonly sha7: string;
   readonly base: string;
-  /** 보호 규칙에 막힘 — 「병합」 대신 「GitHub 에서 병합」 링크(§7) */
+  /** 보호 규칙에 막힘 — 「병합」 대신 「GitHub 에서 병합」 링크(§7). 지금 head 의 CI 결과에서만 읽는다 */
   readonly blocked: boolean;
   /** 충돌 — GitHub 에서 풀어야 한다(봇의 충돌 해결은 4단계) */
   readonly dirty: boolean;
@@ -616,13 +616,14 @@ export interface MergeCardView {
 }
 
 export function mergeCardView(s: Pick<IssueSessionView, 'headSha' | 'baseBranch' | 'defaultBranch' | 'prUrl' | 'ciDetail' | 'ciState'>): MergeCardView {
-  const { fresh, stale, any } = ciOfHead(s);
+  const { fresh, stale } = ciOfHead(s);
   let ci: string;
   if (stale !== null) {
     ci = `이 커밋(${sha7(s.headSha)})의 CI 결과 없음`;
   } else {
     const checks = fresh?.checks ?? [];
-    const failed = checks.filter((c) => c.outcome === 'fail').map((c) => c.name);
+    // 필수 체크의 실패는 「필수」를 단다 — 필수가 아닌 체크만 실패했으면 판정(필수만 본다)은 통과다
+    const failed = checks.filter((c) => c.outcome === 'fail').map((c) => (c.required ? `${c.name}(필수)` : c.name));
     ci =
       ciLabel(s)[0] +
       (checks.length ? ` · 체크 ${checks.filter((c) => c.outcome === 'pass').length}/${checks.length} 통과` : '') +
@@ -631,8 +632,9 @@ export function mergeCardView(s: Pick<IssueSessionView, 'headSha' | 'baseBranch'
   return {
     sha7: sha7(s.headSha),
     base: s.baseBranch ?? s.defaultBranch ?? '기준 브랜치',
-    blocked: any?.mergeState === 'BLOCKED',
-    dirty: any?.mergeState === 'DIRTY',
+    // 병합 상태도 지금 head 의 것만 — 앞 커밋의 BLOCKED 로 「병합」 버튼을 감추지 않는다(모르면 버튼을 두고, 못 합치면 서버가 까닭과 함께 거부한다)
+    blocked: fresh?.mergeState === 'BLOCKED',
+    dirty: fresh?.mergeState === 'DIRTY',
     prUrl: httpUrl(s.prUrl),
     ci,
   };
