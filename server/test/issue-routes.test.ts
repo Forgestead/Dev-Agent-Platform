@@ -128,11 +128,11 @@ describe('에이전트 화면 API', () => {
   test('변경 내용과 중단', async () => {
     const { h, handler } = setup();
     await toDesignWait(h);
-    expect((await get(handler, '/api/agent/sessions/1/diff')).body).toEqual({ available: false, diff: '' });
+    expect((await get(handler, '/api/agent/sessions/1/diff')).body).toEqual({ available: false, diff: '', head: null, missing: false });
     h.agent.script.push(result(SUMMARY), result('## 판정\nPASS'));
     h.service.deliverReply('진행');
     await h.settle();
-    expect((await get(handler, '/api/agent/sessions/1/diff?maxChars=10')).body).toEqual({ available: true, diff: h.git.diffText });
+    expect((await get(handler, '/api/agent/sessions/1/diff?maxChars=10')).body).toEqual({ available: true, diff: h.git.diffText, head: null, missing: false });
     expect(h.git.calls.at(-1)).toBe('diff 1000'); // 너무 작은 값은 1000 으로
 
     expect((await post(handler, '/api/agent/sessions/1/abort')).body).toEqual({ result: 'acme/shop#1 중단 요청을 접수했습니다.' });
@@ -264,6 +264,21 @@ describe('이슈 명령·답변 API', () => {
     h.service.checkPrs();
     await h.settle();
     expect(h.session(1).state).toBe('MERGE_WAIT');
+
+    // Diff: 지금 head 의 범위 diff 와 그 커밋. 그 커밋을 받지 못했으면 다른 diff 로 대신하지 않고 missing
+    expect((await get(handler, '/api/agent/sessions/1/diff')).body).toEqual({
+      available: true,
+      diff: `range develop...abc1234\n${h.git.diffText}`,
+      head: SHA1,
+      missing: false,
+    });
+    h.git.failing.set('rangeDiff', new Error('fatal: bad object'));
+    expect((await get(handler, '/api/agent/sessions/1/diff')).body).toEqual({ available: false, diff: '', head: SHA1, missing: true });
+    h.git.failing.delete('rangeDiff');
+    // 입력칸의 「진행」은 전달하지 않는다(「전달했습니다」가 없다 — 화면이 성공으로 읽지 않는다)
+    expect((await post(handler, '/api/issues-reply', { text: '진행', sessionId: '1' })).body).toEqual({
+      result: '병합 대기에서는 「병합」 버튼 또는 피드백만 받습니다 — 고치게 하려면 내용을 적어 주세요.',
+    });
 
     const form = { sessionId: '1', sha: SHA1 };
     // Origin 없는 호출(세션이 돌리는 curl 등)은 받지 않는다

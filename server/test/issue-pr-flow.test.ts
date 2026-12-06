@@ -159,12 +159,50 @@ describe('PR 뒤 자동화: PR 올리기(S8)', () => {
     expect(lastSent(h)).toContain('⚠️ PR 생성 실패: 422 A pull request already exists');
   });
 
-  test('Diff: head 가 있으면 범위 diff, 없으면 커밋 하나', async () => {
+  test('Diff: PR 단계는 지금 head 의 범위 diff — 어느 커밋의 것인지 함께 준다', async () => {
     const h = setup();
     await toCiWait(h);
-    expect(await h.service.diffFor(1, 1000)).toBe(`range develop...abc1234\n${h.git.diffText}`);
+    expect(await h.service.diffFor(1, 1000)).toEqual({ diff: `range develop...abc1234\n${h.git.diffText}`, head: SHA1, missing: false });
+    expect(h.git.calls.some((c) => c.startsWith('fetchBase fix/1'))).toBe(false); // 되는 동안은 받지 않는다
+  });
+
+  test('Diff: 다른 커밋이 들어온 병합 대기 — 그 커밋이 없으면 PR 브랜치를 받아 다시 보고, 그래도 없으면 봇의 첫 커밋으로 대신하지 않는다', async () => {
+    const h = setup();
+    await toCiWait(h);
+    const other = 'b'.repeat(40);
+    h.github.setPr(1, { headRefOid: other });
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', headSha: other, commitSha: SHA1 });
+    // ① 받으면 보인다
+    h.git.failing.set('rangeDiff', new Error('fatal: Invalid symmetric difference expression'));
+    h.git.before.set('fetchBase', () => {
+      h.git.failing.delete('rangeDiff');
+    });
+    expect(await h.service.diffFor(1, 1000)).toEqual({ diff: `range develop...bbbbbbb\n${h.git.diffText}`, head: other, missing: false });
+    expect(h.git.calls).toContain('fetchBase fix/1');
+    // ② 받아도 없다(또는 받기 실패): 「없음」과 그 head — git show <첫 커밋> 을 부르지 않는다
+    h.git.before.delete('fetchBase');
+    h.git.failing.set('rangeDiff', new Error('fatal: bad object'));
+    expect(await h.service.diffFor(1, 1000)).toEqual({ diff: null, head: other, missing: true });
+    h.git.failing.set('fetchBase', new Error('연결 끊김'));
+    expect(await h.service.diffFor(1, 1000)).toEqual({ diff: null, head: other, missing: true });
+    expect(h.git.calls.some((c) => c.startsWith('show '))).toBe(false);
+    // 메신저의 「diff」도 다른 diff 로 대신하지 않는다
+    h.service.deliverReply('diff');
+    await h.settle();
+    expect(lastSent(h)).toBe('[이슈] acme/shop#1 diff\n(지금 head bbbbbbb 의 변경을 이 PC 에 받지 못했습니다 — GitHub 에서 확인해 주세요: https://github.com/acme/shop/pull/1)');
+  });
+
+  test('Diff: 끝난 세션은 범위 diff 가 안 되면 첫 커밋으로 물러선다(받지 않는다)', async () => {
+    const h = setup();
+    await toCiWait(h);
+    h.github.setPr(1, { state: 'MERGED', merged: true, mergeCommitSha: 'e'.repeat(40) });
+    await check(h);
+    expect(h.session(1).state).toBe('DONE');
     h.git.failing.set('rangeDiff', new Error('bad object'));
-    expect(await h.service.diffFor(1, 1000)).toBe(`commit ${SHA1}\n${h.git.diffText}`);
+    const fetches = h.git.calls.filter((c) => c.startsWith('fetchBase')).length;
+    expect(await h.service.diffFor(1, 1000)).toEqual({ diff: `commit ${SHA1}\n${h.git.diffText}`, head: null, missing: false });
+    expect(h.git.calls.filter((c) => c.startsWith('fetchBase')).length).toBe(fetches);
   });
 });
 

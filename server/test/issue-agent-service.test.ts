@@ -966,18 +966,18 @@ describe('이슈 에이전트: 명령과 화면', () => {
   test('변경 내용 조회: 수정 중·리뷰 확인은 작업트리 diff, 푸시 뒤는 커밋', async () => {
     const h = setup();
     await toDesignWait(h);
-    expect(await h.service.diffFor(1, 1000)).toBeNull(); // 아직 수정 전
-    expect(await h.service.diffFor(99, 1000)).toBeNull();
+    expect((await h.service.diffFor(1, 1000)).diff).toBeNull(); // 아직 수정 전
+    expect(await h.service.diffFor(99, 1000)).toEqual({ diff: null, head: null, missing: false });
     h.agent.script.push(result(SUMMARY), PASS);
     h.service.deliverReply('진행');
     await h.settle();
-    expect(await h.service.diffFor(1, 1000)).toBe(h.git.diffText);
+    expect(await h.service.diffFor(1, 1000)).toEqual({ diff: h.git.diffText, head: null, missing: false });
     h.service.deliverReply('diff');
     await h.settle();
     expect(lastSent(h)).toBe(`[이슈] acme/shop#1 diff\n${h.git.diffText}`);
     h.service.deliverReply('진행');
     await h.settle();
-    expect(await h.service.diffFor(1, 1000)).toBe(`commit ${SHA1}\n${h.git.diffText}`);
+    expect(await h.service.diffFor(1, 1000)).toEqual({ diff: `commit ${SHA1}\n${h.git.diffText}`, head: null, missing: false });
     expect(existsSync(join(h.git.repoDir('acme/shop'), '.git'))).toBe(true);
   });
 

@@ -80,11 +80,14 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
     /** 이벤트 한 건 전체(본문 포함) — 목록은 본문 없이 내려가고 눌렀을 때 조회한다. */
     app.get('/api/agent/events/:id', (c) => c.json(service.event(pathId(c.req.param('id'))) satisfies IssueEventView | null));
 
-    /** 세션의 변경 내용(작업트리 또는 푸시된 커밋). 없으면 available=false. */
+    /**
+     * 세션의 변경 내용(작업트리 · PR 의 범위 diff · 푸시된 커밋). 없으면 available=false.
+     * 범위 diff 면 `head` 에 그 커밋, PR 단계인데 지금 head 를 받지 못했으면 `missing`(다른 커밋의 diff 로 대신하지 않는다).
+     */
     app.get('/api/agent/sessions/:id/diff', async (c) => {
       const maxChars = (await Params.of(c.req.raw)).int('maxChars', 200_000);
-      const diff = await service.diffFor(pathId(c.req.param('id')), clamp(maxChars, 1000, 2_000_000));
-      return c.json({ available: diff !== null, diff: diff ?? '', head: null, missing: false } satisfies AgentDiff);
+      const d = await service.diffFor(pathId(c.req.param('id')), clamp(maxChars, 1000, 2_000_000));
+      return c.json({ available: d.diff !== null, diff: d.diff ?? '', head: d.head, missing: d.missing } satisfies AgentDiff);
     });
 
     /** 특정 세션 중단(선분석·대기열 포함). */
