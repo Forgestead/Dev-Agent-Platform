@@ -84,7 +84,7 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
     app.get('/api/agent/sessions/:id/diff', async (c) => {
       const maxChars = (await Params.of(c.req.raw)).int('maxChars', 200_000);
       const diff = await service.diffFor(pathId(c.req.param('id')), clamp(maxChars, 1000, 2_000_000));
-      return c.json({ available: diff !== null, diff: diff ?? '' } satisfies AgentDiff);
+      return c.json({ available: diff !== null, diff: diff ?? '', head: null, missing: false } satisfies AgentDiff);
     });
 
     /** 특정 세션 중단(선분석·대기열 포함). */

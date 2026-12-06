@@ -142,6 +142,10 @@ export interface AgentSessionDetail {
 export interface AgentDiff {
   readonly available: boolean;
   readonly diff: string;
+  /** PR 단계의 범위 diff(`origin/<base>...<head>`)면 그 head 의 전체 SHA — 화면이 「병합」 버튼의 SHA 와 나란히 보여 준다. 그 밖에는 null. */
+  readonly head: string | null;
+  /** PR 단계인데 지금 head 의 변경을 이 PC 에 받지 못했다 — 다른 커밋의 diff 로 대신하지 않는다(`available` false, `head` 는 그 SHA). */
+  readonly missing: boolean;
 }
 
 /** 「이슈 목록」 창의 이슈 한 줄. 세션이 있으면 그 id·상태. */

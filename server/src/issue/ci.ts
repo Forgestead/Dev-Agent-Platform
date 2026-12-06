@@ -21,6 +21,8 @@ export interface RollupCheck {
   readonly url: string | null;
   /** CheckRun databaseId(Actions 면 작업 id) */
   readonly runId: number | null;
+  /** CheckRun 만: 이 체크의 워크플로 실행이 아직 끝나지 않았다(뒤 작업의 체크가 더 생길 수 있다). 없으면 false 로 본다. */
+  readonly suiteRunning?: boolean;
 }
 
 /** PR 상태와 마지막 커밋의 체크. */
@@ -34,6 +36,8 @@ export interface PullStatus {
   readonly checks: readonly RollupCheck[];
   /** 500개를 넘겨 다 읽지 못함 */
   readonly truncated: boolean;
+  /** PR 은 읽었지만 응답에 오류가 섞여 체크를 믿을 수 없다(GraphQL 부분 오류 — 권한 부족 등). 그 오류 글(토큰 없음). 없으면 null 로 본다. */
+  readonly checksError?: string | null;
 }
 
 /** GraphQL 한 쪽. `next` 는 다음 쪽 커서(없으면 null). */
@@ -159,6 +163,11 @@ function readNode(n: unknown): RollupCheck | null {
     };
   }
   return null;
+}
+
+/** 실패한 체크가 모두 취소(CANCELLED)·낡음(STALE)인가 — 고칠 것이 없으므로 수정 회차를 쓰지 않고 사람에게 넘긴다. */
+export function cancelledOnly(failed: readonly RollupCheck[]): boolean {
+  return failed.length > 0 && failed.every((c) => c.kind === 'run' && (c.conclusion === 'CANCELLED' || c.conclusion === 'STALE'));
 }
 
 /** 쪽을 합친다: 첫 쪽의 PR 상태에 뒤 쪽의 체크를 잇는다. */
