@@ -25,6 +25,7 @@ import {
   mergeConfirm,
   riderView,
   type SessionData,
+  sha7,
   stateName,
   statsOf,
   stepsView,
@@ -248,6 +249,8 @@ function Hero({ s, events, onWorkspace }: { readonly s: IssueSessionView; readon
   const issueUrl = httpUrl(s.issueUrl);
   const tree = branchUrl(issueUrl, s.branchName);
   const prUrl = httpUrl(s.prUrl);
+  // 지금 head(CI 수정·피드백 커밋이 더해지면 바뀐다) — PR 탭·「병합」 버튼과 같은 커밋. head 를 모르는 세션은 첫 푸시 커밋
+  const commit = s.headSha || s.commitSha;
   return (
     <section className="hero">
       <div className="crumbs">
@@ -281,9 +284,9 @@ function Hero({ s, events, onWorkspace }: { readonly s: IssueSessionView; readon
             Pull Request
           </a>
         ) : null}
-        {s.commitSha ? (
-          <span className="lbtn">
-            커밋 <code>{s.commitSha}</code>
+        {commit ? (
+          <span className="lbtn" id="dCommit" title={commit}>
+            커밋 <code>{sha7(commit)}</code>
           </span>
         ) : null}
         {s.designText || s.changeSummary ? (
