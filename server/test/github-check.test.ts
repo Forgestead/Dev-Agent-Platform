@@ -333,15 +333,52 @@ describe('PR 뒤 자동화의 CI 읽기 권한', () => {
     expect(calls).toEqual(['/user', ...Object.keys(all)]);
   });
 
-  test('빠진 권한은 머리글의 이름으로 알리고 warn', async () => {
+  test('더할 수 있는 권한(Actions·Commit statuses)이 빠졌으면 머리글의 이름으로 알리고 warn', async () => {
     const c = await checkWith({ prAutomation: true, probes: {
       '/repos/own/repo/actions/workflows?per_page=1': denied('actions=read'),
+      '/repos/own/repo/commits/HEAD/status': denied('statuses=read'),
+      '/repos/own/repo/commits/HEAD/check-runs?per_page=1': ok,
+    } });
+    expect(c.status).toBe('warn');
+    expect(c.detail).toContain('CI 읽기 권한 부족: Actions(actions=read) · Commit statuses(statuses=read)');
+    expect(c.hint).toContain('토큰 권한에 괄호 안의 권한(읽기)을 더하세요');
+    // 체크 실행은 읽혔다 — Checks 안내는 없다
+    expect(text(c)).not.toContain('Checks');
+    expect(text(c)).not.toContain('체크 실행');
+  });
+
+  test('체크 실행(Checks)만 못 읽으면 없는 권한을 더하라고 하지 않는다 — fine-grained 토큰에는 Checks 권한이 없다', async () => {
+    const c = await checkWith({ prAutomation: true, probes: {
+      '/repos/own/repo/actions/workflows?per_page=1': ok,
       '/repos/own/repo/commits/HEAD/status': ok,
       '/repos/own/repo/commits/HEAD/check-runs?per_page=1': denied('checks=read'),
     } });
     expect(c.status).toBe('warn');
-    expect(c.detail).toContain('CI 읽기 권한 부족: Actions(actions=read) · Checks(checks=read)');
-    expect(c.hint).toContain('PR 뒤 자동화는 CI 결과를 읽어야 합니다');
+    expect(c.detail).toContain('이 토큰으로 체크 실행을 읽지 못함(Checks)');
+    expect(c.detail).not.toContain('CI 읽기 권한 부족');
+    expect(c.detail).not.toContain('checks=read'); // 더할 수 없는 권한 이름을 내밀지 않는다
+    expect(c.hint).toContain('fine-grained 토큰에는 Checks 권한이 없어 더할 수 없습니다');
+    expect(c.hint).toContain('classic 토큰(repo 범위)');
+    expect(c.hint).toContain('사람에게 넘깁니다');
+    expect(c.hint).not.toContain('더하세요');
+  });
+
+  test('둘 다 빠졌으면 따로 알린다', async () => {
+    const c = await checkWith({ prAutomation: true, probes: {
+      '/repos/own/repo/actions/workflows?per_page=1': denied('actions=read'),
+      '/repos/own/repo/commits/HEAD/status': ok,
+      '/repos/own/repo/commits/HEAD/check-runs?per_page=1': NOT_FOUND_PROBE,
+    } });
+    expect(c.status).toBe('warn');
+    expect(c.detail).toContain('CI 읽기 권한 부족: Actions(actions=read) · 이 토큰으로 체크 실행을 읽지 못함(Checks)');
+    expect(c.hint).toContain('토큰 권한에 괄호 안의 권한(읽기)을 더하세요');
+    expect(c.hint).toContain('fine-grained 토큰에는 Checks 권한이 없어 더할 수 없습니다');
+  });
+
+  test('토큰 발급 안내는 설치 점검이 실제로 하는 것만 말한다', async () => {
+    const c = await githubCheck({ enabled: true, label: 'ai-fix' }, githubConfig('', undefined), { probe: async () => OK_PROBE, probeRepo: async () => OK_PROBE }, [], NOW);
+    expect(c.hint).toContain('Checks 권한은 fine-grained 토큰에 없습니다');
+    expect(c.hint).not.toContain('Actions 로 충분한지');
   });
 
   test('머리글이 없으면 이름만, 403·404 가 아닌 실패(한도·연결)는 부족으로 치지 않는다', async () => {

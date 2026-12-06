@@ -20,7 +20,7 @@ const DAY_MS = 86_400_000;
 const TOKEN_HOWTO =
   'GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens 에서 발급하세요' +
   '(저장소 선택은 "All repositories" — 개인 계정 저장소 전부, 조직 저장소는 대상이 아닙니다. 권한은 Contents·Issues·Pull requests 읽기/쓰기 + Metadata 읽기' +
-  '(PR 뒤 자동화를 켜면 Actions·Commit statuses 읽기도 — Checks 는 고를 수 없으면 Actions 로 충분한지 설치 점검이 알려 줍니다), ' +
+  '(PR 뒤 자동화를 켜면 Actions·Commit statuses 읽기도 — 체크 실행을 읽는 Checks 권한은 fine-grained 토큰에 없습니다: 이 토큰으로 읽히는지는 설치 점검이 알려 줍니다), ' +
   '만료 90일 안팎. 토큰이 새면 개인 저장소 전부가 노출되니 서버 .env(권한 600)에만 둡니다). 값은 서버 .env 의 GITHUB_TOKEN 에 넣고 재시작합니다.';
 const REISSUE = `토큰을 다시 발급해 .env 의 GITHUB_TOKEN 을 고치고 재시작하세요. ${TOKEN_HOWTO}`;
 const REPO_HINT = '토큰의 저장소 선택이 "All repositories"인지, 대상 저장소가 개인 계정 소유인지 확인하세요(조직 저장소는 대상이 아닙니다).';
@@ -168,32 +168,54 @@ async function probeRepos(
   return { expiry, firstOk };
 }
 
-/** PR 뒤 자동화가 읽는 CI 정보의 권한(§9-5). 한 저장소에서만 본다(설치 점검 60초 캐시 안). */
-const CI_PROBES: readonly { readonly name: string; readonly path: (o: string, r: string) => string }[] = [
-  { name: 'Actions', path: (o, r) => `/repos/${o}/${r}/actions/workflows?per_page=1` },
-  { name: 'Commit statuses', path: (o, r) => `/repos/${o}/${r}/commits/HEAD/status` },
-  { name: 'Checks', path: (o, r) => `/repos/${o}/${r}/commits/HEAD/check-runs?per_page=1` },
+/**
+ * PR 뒤 자동화가 읽는 CI 정보의 권한(§9-5). 한 저장소에서만 본다(설치 점검 60초 캐시 안).
+ * `grantable`: fine-grained 토큰에서 고를 수 있는 권한인가 — GitHub 문서의 fine-grained 권한 목록에 「Checks」 는 없다
+ * (check-runs·check-suites 주소도 fine-grained 토큰이 쓸 수 있는 목록에 없다). 고를 수 없는 것을 「더하세요」로 안내하지 않는다.
+ */
+const CI_PROBES: readonly { readonly name: string; readonly grantable: boolean; readonly path: (o: string, r: string) => string }[] = [
+  { name: 'Actions', grantable: true, path: (o, r) => `/repos/${o}/${r}/actions/workflows?per_page=1` },
+  { name: 'Commit statuses', grantable: true, path: (o, r) => `/repos/${o}/${r}/commits/HEAD/status` },
+  { name: 'Checks', grantable: false, path: (o, r) => `/repos/${o}/${r}/commits/HEAD/check-runs?per_page=1` },
 ];
 
+const CI_PERMISSION_HINT = 'PR 뒤 자동화는 CI 결과를 읽어야 합니다. 토큰 권한에 괄호 안의 권한(읽기)을 더하세요 — 없으면 CI 결과나 실패 로그를 읽지 못할 수 있습니다.';
+const CHECKS_HINT =
+  'fine-grained 토큰에는 Checks 권한이 없어 더할 수 없습니다(GitHub 문서 기준). 이런 토큰으로는 비공개 저장소의 체크 실행이 읽히지 않을 수 있고, ' +
+  '그러면 PR 의 CI 결과를 읽지 못한 것으로 보고 세션을 사람에게 넘깁니다. classic 토큰(repo 범위)은 체크 실행을 읽습니다.';
+
 /**
- * CI 읽기 권한: 403·404 면 빠진 것으로 보고 `X-Accepted-GitHub-Permissions` 머리글의 권한 이름을 괄호에 단다(warn).
- * 한도·연결 실패는 권한 부족으로 치지 않는다(다음 점검이 다시 본다).
+ * CI 읽기 권한: 403·404 면 읽지 못하는 것으로 본다(warn). 더할 수 있는 권한(Actions·Commit statuses)은
+ * `X-Accepted-GitHub-Permissions` 머리글의 권한 이름을 괄호에 달아 「더하세요」로, 체크 실행(Checks)은 더할 권한이 없으므로
+ * 읽지 못한다는 사실과 실제 선택지(classic 토큰)만 알린다. 한도·연결 실패는 권한 부족으로 치지 않는다(다음 점검이 다시 본다).
  */
 async function ciPermissions(client: GitHubProbe, repo: string, detail: string[], hints: Hints, sev: Severity): Promise<void> {
   const [o, r] = repo.split('/').map(encodeURIComponent) as [string, string];
   const missing: string[] = [];
+  const unreadable: string[] = [];
   for (const p of CI_PROBES) {
     const res = await client.probe(p.path(o, r));
-    if (!res.ok && (res.status === 403 || res.status === 404)) {
+    if (res.ok || (res.status !== 403 && res.status !== 404)) {
+      continue;
+    }
+    if (p.grantable) {
       missing.push(`${p.name}${res.acceptedPermissions ? `(${res.acceptedPermissions})` : ''}`);
+    } else {
+      unreadable.push(p.name);
     }
   }
-  if (missing.length === 0) {
+  if (missing.length === 0 && unreadable.length === 0) {
     detail.push('CI 읽기 권한 확인됨(Actions · Commit statuses · Checks)');
     return;
   }
-  detail.push(`CI 읽기 권한 부족: ${missing.join(' · ')}`);
-  hints.add('PR 뒤 자동화는 CI 결과를 읽어야 합니다. 토큰 권한에 괄호 안의 권한(읽기)을 더하세요 — 없으면 CI 를 「돌지 않음」으로 보고 사람에게 넘깁니다.');
+  if (missing.length > 0) {
+    detail.push(`CI 읽기 권한 부족: ${missing.join(' · ')}`);
+    hints.add(CI_PERMISSION_HINT);
+  }
+  if (unreadable.length > 0) {
+    detail.push(`이 토큰으로 체크 실행을 읽지 못함(${unreadable.join(' · ')})`);
+    hints.add(CHECKS_HINT);
+  }
   sev.warn();
 }
 
