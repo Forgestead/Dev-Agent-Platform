@@ -136,6 +136,19 @@ describe('PR 뒤 자동화: PR 올리기(S8)', () => {
     expect(h.github.pulls).toEqual([]);
   });
 
+  test('푸시가 실패해 리뷰 확인으로 돌아가면 자동화 표시를 지운다 — 다시 올릴 때 그때의 설정을 뜬다', async () => {
+    const h = setup();
+    await toReviewWait(h);
+    h.git.failing.set('commitAndPush', new Error('git push 실패: 권한 없음'));
+    h.service.injectReply('진행', 1);
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'REVIEW_WAIT', prAutomation: false, prNumber: null });
+    h.git.failing.delete('commitAndPush');
+    h.service.injectReply('진행', 1);
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', prAutomation: true, prNumber: 1 });
+  });
+
   test('자동화 세션의 PR 만들기가 실패하면 지금처럼 DONE, 자동화는 끈다', async () => {
     const h = setup();
     h.github.failing.set('openPullRequest', new Error('422 A pull request already exists'));

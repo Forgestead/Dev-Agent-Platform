@@ -2072,6 +2072,7 @@ export class IssueAgentService {
       }
       // 푸시 실패(네트워크·권한)는 세션을 죽이지 않는다 — 변경은 작업트리에 그대로 있으니 리뷰 대기로 돌아가 다시 시도할 수 있게
       events.emit(s.id, ERROR, `푸시 실패: ${abbreviate(messageOf(e), 300)}`, errorText(e));
+      s.prAutomation = false; // PR 이 없는 리뷰 확인 대기다 — 켜 둔 채 남기면 화면이 PR 단계 세션으로 읽는다. 다시 올릴 때 그때의 설정을 뜬다
       this.#toWait(s, REVIEW_WAIT);
       this.#notifyWait(
         s,
