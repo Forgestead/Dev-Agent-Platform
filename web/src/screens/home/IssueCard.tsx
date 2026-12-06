@@ -5,7 +5,7 @@ import { api } from '../../lib/api.ts';
 import { ago, STATE_NAMES, stateClass } from '../../lib/format.ts';
 import { Agent, Arrow, Check, Send, Terminal, Warn, X } from '../../ui/icons.tsx';
 import { toast } from '../../ui/toast.tsx';
-import { abortConfirm } from '../agent/view.ts';
+import { abortConfirm, replyDelivered } from '../agent/view.ts';
 import { concurrencyHint } from './view.ts';
 
 /**
@@ -190,7 +190,7 @@ function ActiveSession({ s, busy, onAbort, onDone }: { readonly s: IssueSessionV
     let ok = false;
     try {
       const r = await api.issues.reply(t, s.id);
-      ok = /전달했습니다/.test(r.result);
+      ok = replyDelivered(r.result);
       toast(r.result, ok ? 'ok' : 'err');
     } catch {
       toast('전송 실패', 'err');

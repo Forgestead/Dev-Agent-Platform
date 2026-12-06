@@ -24,6 +24,7 @@ import {
   isActive,
   mergeCardView,
   mergeConfirm,
+  replyDelivered,
   riderView,
   type SessionData,
   sha7,
@@ -429,7 +430,7 @@ function ActionCard({ s, overview, ready, actions }: { readonly s: IssueSessionV
     let ok = false;
     try {
       const r = await api.issues.reply(text, s.id, withNote);
-      ok = /전달했습니다/.test(r.result);
+      ok = replyDelivered(r.result);
       toast(r.result, ok ? 'ok' : 'err');
     } catch (e) {
       toast(`전송 실패: ${errorText(e)}`, 'err');

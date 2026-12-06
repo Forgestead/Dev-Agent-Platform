@@ -28,6 +28,7 @@ import {
   prView,
   refSession,
   reloadNeed,
+  replyDelivered,
   repoEntries,
   repoEntryName,
   repoStatus,
@@ -763,6 +764,17 @@ describe('PR 뒤 자동화(3.5.0)', () => {
     expect(prView(pr({ ciState: null, ciDetail: null }), T0)).toMatchObject({ ci: 'CI 확인 전', ciCls: 'gray', stale: null });
     // head 를 모르는 옛 행은 그대로 믿는다
     expect(prView(pr({ headSha: null }), T0)?.checks).toHaveLength(2);
+  });
+
+  test('답변 결과: 「전달했습니다」가 있을 때만 성공 — 받지 않은 답의 안내는 오류로 보이고 입력을 남긴다', () => {
+    expect(replyDelivered('acme/shop#12 에 답변을 전달했습니다: 로그 메시지를 한국어로')).toBe(true);
+    // 병합 대기의 입력칸: 「병합」은 버튼으로, 「진행」·「검증」은 병합이 아니다(서버가 적용하지 않고 안내만 돌려준다)
+    expect(replyDelivered('병합은 화면의 「병합」 버튼으로 해 주세요(보신 head 를 확인하고 병합합니다).')).toBe(false);
+    expect(replyDelivered('병합 대기에서는 「병합」 버튼 또는 피드백만 받습니다 — 고치게 하려면 내용을 적어 주세요.')).toBe(false);
+    expect(replyDelivered('acme/shop#12 는 지금 CI_WAIT 단계라 답변을 받지 않습니다.')).toBe(false);
+    expect(replyDelivered('acme/shop#12 의 이전 답변을 처리하는 중입니다. 잠시 후 다시 시도하세요.')).toBe(false);
+    expect(replyDelivered('')).toBe(false);
+    expect(replyDelivered(undefined)).toBe(false);
   });
 
   test('중단 확인 글: PR 을 올린 뒤에는 PR·브랜치가 남고 세션만 닫는다고 말한다', () => {

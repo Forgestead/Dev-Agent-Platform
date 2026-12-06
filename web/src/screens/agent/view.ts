@@ -462,6 +462,13 @@ export function actionView(s: Pick<IssueSessionView, 'id' | 'state' | 'projectPa
 }
 
 /**
+ * 답변(`POST /api/issues-reply`)이 세션에 전달됐는가 — 서버의 답 「… 에 답변을 전달했습니다」로 가린다(화면 계약).
+ * 받지 않은 답(지금은 답을 받지 않는 단계, 병합 대기 입력칸의 「병합」·「진행」·「검증」 안내 …)에는 그 말이 없다 —
+ * 화면은 그 글을 오류 토스트로 보이고 입력칸을 남긴다.
+ */
+export const replyDelivered = (result: string | null | undefined): boolean => /전달했습니다/.test(result ?? '');
+
+/**
  * 「중단」 확인 창의 글(에이전트 화면의 확인 카드·홈의 이슈 카드). PR 을 올린 뒤(CI 확인·PR 수정·병합 대기·병합 중)의 중단은
  * PR·브랜치를 남기고 세션만 닫는다 — 지우는 것은 이 PC 의 작업트리뿐이다. 어느 세션인지 모르면(null) PR 전의 글.
  */
