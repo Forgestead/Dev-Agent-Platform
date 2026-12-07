@@ -466,6 +466,71 @@ export class GitRunner {
     return (await this.#run(dir, 'diff', ...DIFF_SAFE, '--name-only', '-z', `origin/${base}...HEAD`, '--')).split('\0').filter((f) => f !== '');
   }
 
+  // ---- PR 리뷰의 범위(3.6.0): 기준은 merge-base 의 SHA 로 고정한다 — 리뷰 세션에 넘기는 `<base>...HEAD` 와 같은 범위를 본다.
+  // 넷 다 저장소 차례 안에서 돈다(같은 저장소의 fetch 가 ref 를 옮기는 중에 읽지 않게). 서로 부르지 않는다.
+
+  /** 작업트리 HEAD 와 `ref`(보통 `origin/<기준 브랜치>`)의 merge-base 전체 SHA. 공통 조상이 없으면 예외. */
+  async mergeBase(dir: string, ref: string): Promise<string> {
+    requireNoDotSegments(ref, '브랜치 이름');
+    if (ref.startsWith('-')) {
+      throw new Error(`ref 가 아닙니다: ${ref}`);
+    }
+    return this.#serial(queueKey(dir), async () => {
+      this.verifyWorktree(dir);
+      const sha = (await this.#run(dir, 'merge-base', 'HEAD', ref)).trim();
+      requireSha(sha);
+      return sha;
+    });
+  }
+
+  /**
+   * `<base>...HEAD` 에서 바뀐 파일(저장소 기준 상대 경로) — 이름 바꾸기를 찾지 않는다(`--no-renames`): 옮긴 파일은 옛 이름(지움)과
+   * 새 이름(더함)이 함께 나온다. 리뷰 설정 파일 가드가 쓴다 — `CLAUDE.md` 를 다른 이름으로 옮긴 PR 이 새 이름만 보여 가드를 지나지 않게.
+   */
+  async changedSinceNoRenames(dir: string, baseSha: string): Promise<string[]> {
+    requireSha(baseSha);
+    return this.#serial(queueKey(dir), async () => {
+      this.verifyWorktree(dir);
+      const out = await this.#run(dir, 'diff', ...DIFF_SAFE, '--no-renames', '--name-only', '-z', `${baseSha}...HEAD`, '--');
+      return out
+        .split('\0')
+        .filter((f) => f !== '')
+        .map((f) => f.replaceAll('\\', '/'));
+    });
+  }
+
+  /** `<base>...HEAD` 의 크기: 더한 줄 + 지운 줄(`--shortstat`). 이진 파일은 0 으로 센다. 변경이 없으면 0. */
+  async rangeStat(dir: string, baseSha: string): Promise<number> {
+    requireSha(baseSha);
+    return this.#serial(queueKey(dir), async () => {
+      this.verifyWorktree(dir);
+      const out = await this.#run(dir, 'diff', ...DIFF_SAFE, '--shortstat', `${baseSha}...HEAD`, '--');
+      const count = (what: string): number => Number(new RegExp(`(\\d+) ${what}`).exec(out)?.[1] ?? 0);
+      return count('insertion') + count('deletion');
+    });
+  }
+
+  /**
+   * `<base>...HEAD` diff 의 patch-id(`git patch-id --stable` — 줄 번호·공백 위치와 무관한 변경 내용의 지문). 변경이 없으면 null.
+   * 지금은 기록만 한다(같은 변경의 리뷰를 다시 쓰는 것은 다음 판).
+   */
+  async patchId(dir: string, baseSha: string): Promise<string | null> {
+    requireSha(baseSha);
+    return this.#serial(queueKey(dir), async () => {
+      this.verifyWorktree(dir);
+      const diff = await this.#run(dir, 'diff', ...DIFF_SAFE, `${baseSha}...HEAD`, '--');
+      if (diff.trim() === '') {
+        return null;
+      }
+      const { code, out, err } = await this.#spawn(dir, false, ['patch-id', '--stable'], diff);
+      if (code !== 0) {
+        throw new Error(`git patch-id 실패(exit=${code}): ${err.trim()}`);
+      }
+      const id = out.trim().split(/\s+/)[0] ?? '';
+      return /^[0-9a-f]{40,64}$/.test(id) ? id : null;
+    });
+  }
+
   /** 범위 diff(화면 Diff 탭·병합 대기의 diff, `origin/<base>...<head>`, 통계 포함). 기준 clone 에서 부른다. `head` 는 SHA 만 받는다(옵션으로 읽히지 않게). */
   async rangeDiff(dir: string, base: string, head: string, maxChars: number): Promise<string> {
     if (!/^[0-9a-f]{7,40}$/.test(head)) {
@@ -707,11 +772,12 @@ export class GitRunner {
     return this.#spawn(cwd, false, args);
   }
 
-  async #spawn(cwd: string, remote: boolean, args: readonly string[]): Promise<{ code: number; out: string; err: string }> {
+  /** `input` 을 주면 표준 입력으로 넣는다(`patch-id` 처럼 입력을 읽는 명령). */
+  async #spawn(cwd: string, remote: boolean, args: readonly string[], input: string | null = null): Promise<{ code: number; out: string; err: string }> {
     const { cmd, env } = this.command(remote, args);
-    let child: ReturnType<typeof Bun.spawn<'ignore', 'pipe', 'pipe'>>;
+    let child: Bun.Subprocess<'ignore' | Uint8Array, 'pipe', 'pipe'>;
     try {
-      child = Bun.spawn(cmd, { cwd, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+      child = Bun.spawn(cmd, { cwd, env, stdin: input === null ? 'ignore' : new TextEncoder().encode(input), stdout: 'pipe', stderr: 'pipe' });
     } catch (e) {
       throw new Error(`git 실행 실패: ${(e as Error).message}`);
     }
@@ -740,6 +806,13 @@ function requireNoDotSegments(value: string | null | undefined, what: string): v
     if (part === '.' || part === '..') {
       throw new Error(`${what}에 '.'·'..' 세그먼트는 쓸 수 없습니다: ${value}`);
     }
+  }
+}
+
+/** 전체 SHA(40자, sha256 저장소면 64자)만 받는다 — 옵션·범위 표기로 읽히지 않게. */
+function requireSha(value: string): void {
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value)) {
+    throw new Error(`전체 SHA 가 아닙니다: ${value.slice(0, 80)}`);
   }
 }
 

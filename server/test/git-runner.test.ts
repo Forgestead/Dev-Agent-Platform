@@ -549,4 +549,72 @@ describe('실제 git 으로', () => {
     await expect(git.fetchBase(dir, 'a/../b')).rejects.toThrow();
     await expect(git.fetchBase(dir, 'nope')).rejects.toThrow();
   }, REAL_GIT_MS);
+
+  test('PR 리뷰의 범위: merge-base · 이름 바꾸기를 찾지 않는 파일 목록 · 크기 · patch-id', async () => {
+    const bare = origin();
+    const seed = join(tmp, 'seed');
+    // 기준에 CLAUDE.md 와 코드 파일을 둔다
+    writeFileSync(join(seed, 'CLAUDE.md'), '# 규칙\n- 로그에 토큰을 쓰지 않는다\n');
+    writeFileSync(join(seed, 'stats.js'), 'export const sum = (xs) => xs.reduce((a, b) => a + b, 0);\n');
+    sh(seed, 'git', 'add', '-A');
+    sh(seed, 'git', '-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-qm', '기준');
+    sh(seed, 'git', 'push', '-q', 'origin', 'HEAD:main');
+    const base = sh(seed, 'git', 'rev-parse', 'HEAD').trim();
+
+    const dir = await git.prepare('own/repo', bare, 'main', 12);
+    // 변경이 없으면 빈 범위
+    expect(await git.mergeBase(dir, 'origin/main')).toBe(base);
+    expect(await git.changedSinceNoRenames(dir, base)).toEqual([]);
+    expect(await git.rangeStat(dir, base)).toBe(0);
+    expect(await git.patchId(dir, base)).toBeNull();
+
+    // PR: CLAUDE.md 를 다른 이름으로 옮기고, 코드 두 줄을 더하고, 한글 이름 파일을 더한다
+    sh(dir, 'git', 'mv', 'CLAUDE.md', 'docs-old.md');
+    writeFileSync(join(dir, 'stats.js'), 'export const sum = (xs) => xs.reduce((a, b) => a + b, 0);\nexport const mean = (xs) => sum(xs) / xs.length;\n// 평균\n');
+    writeFileSync(join(dir, '설명.md'), '한 줄\n');
+    const head = await git.commitAndPush(dir, 'fix/12', 'fix: 평균 더하기');
+
+    // 원격 main 이 앞서 나가도 merge-base 는 갈라진 자리 그대로다
+    writeFileSync(join(seed, 'later.txt'), 'later\n');
+    sh(seed, 'git', 'add', '-A');
+    sh(seed, 'git', '-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-qm', 'main 앞서감');
+    sh(seed, 'git', 'push', '-q', 'origin', 'HEAD:main');
+    await git.fetchBase(dir, 'main');
+    expect(sh(dir, 'git', 'rev-parse', 'origin/main').trim()).not.toBe(base);
+    expect(await git.mergeBase(dir, 'origin/main')).toBe(base);
+
+    // 이름 바꾸기를 찾지 않는다: 옛 이름(CLAUDE.md)이 목록에 남는다. 보통 목록(changedSince)은 새 이름만 준다
+    expect((await git.changedSinceNoRenames(dir, base)).sort()).toEqual(['CLAUDE.md', 'docs-old.md', 'stats.js', '설명.md'].sort());
+    expect((await git.changedSince(dir, 'main')).sort()).toEqual(['docs-old.md', 'stats.js', '설명.md'].sort());
+    // 크기: 더한 줄 + 지운 줄(이름만 바뀐 파일은 0) — stats.js +2, 설명.md +1
+    expect(await git.rangeStat(dir, base)).toBe(3);
+    const id = await git.patchId(dir, base);
+    expect(id).toMatch(/^[0-9a-f]{40}$/);
+    expect(await git.patchId(dir, base)).toBe(id);
+    expect(id).not.toBe(head);
+
+    // SHA 가 아닌 기준·옵션으로 읽힐 ref 는 받지 않는다
+    await expect(git.changedSinceNoRenames(dir, 'main')).rejects.toThrow('전체 SHA 가 아닙니다');
+    await expect(git.rangeStat(dir, '--output=x')).rejects.toThrow('전체 SHA 가 아닙니다');
+    await expect(git.patchId(dir, base.slice(0, 12))).rejects.toThrow('전체 SHA 가 아닙니다');
+    await expect(git.mergeBase(dir, '--all')).rejects.toThrow('ref 가 아닙니다');
+    await expect(git.mergeBase(dir, 'origin/nope')).rejects.toThrow();
+  }, REAL_GIT_MS);
+
+  test('patch-id 는 같은 변경이면 커밋이 달라도 같다', async () => {
+    const bare = origin();
+    const base = sh(join(tmp, 'seed'), 'git', 'rev-parse', 'HEAD').trim();
+    const one = await git.prepare('own/repo', bare, 'main', 1);
+    writeFileSync(join(one, 'c.txt'), 'c\n');
+    const first = await git.commitAndPush(one, 'fix/1', 'fix: c');
+    const two = await git.prepare('own/repo', bare, 'main', 2);
+    writeFileSync(join(two, 'c.txt'), 'c\n');
+    const second = await git.commitAndPush(two, 'fix/2', 'fix: 같은 변경, 다른 커밋');
+    expect(first).not.toBe(second);
+    expect(await git.patchId(one, base)).toBe(await git.patchId(two, base));
+    const three = await git.prepare('own/repo', bare, 'main', 3);
+    writeFileSync(join(three, 'c.txt'), 'different\n');
+    await git.commitAndPush(three, 'fix/3', 'fix: 다른 변경');
+    expect(await git.patchId(three, base)).not.toBe(await git.patchId(one, base));
+  }, REAL_GIT_MS);
 });
