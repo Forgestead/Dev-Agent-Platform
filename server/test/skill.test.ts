@@ -142,14 +142,33 @@ describe('스킬', () => {
     expect(svc.reviewRules()).toBeNull();
   });
 
-  test('reviewRules: 상한(6,000자)에서 자른다', () => {
+  test('reviewRules: 상한(6,000자)은 스킬 경계에서 지킨다 — 통째로 들어가는 스킬까지만 싣는다(문장 중간에서 자르지 않는다)', () => {
     const svc = bare();
-    svc.save({ name: 'r1', description: 'd', body: '가'.repeat(4000), stages: 'review' });
-    svc.save({ name: 'r2', description: 'd', body: '나'.repeat(4000), stages: 'review' });
+    svc.save({ name: 'r1', description: 'd', body: '가'.repeat(3000), stages: 'review' });
+    svc.save({ name: 'r2', description: 'd', body: `${'나'.repeat(3500)} 단, 시험 코드는 예외다.`, stages: 'review' });
+    svc.save({ name: 'r3', description: 'd', body: '다', stages: 'review' });
+    // r2 는 통째로 들어가지 않는다 → r1 까지만. 뒤의 짧은 r3 로 건너뛰지 않는다(무엇이 빠졌는지 알기 쉽게)
+    expect(svc.reviewRules()).toBe(`## r1\n${'가'.repeat(3000)}`);
+
+    // 딱 맞게 들어가면 싣는다(스킬 사이의 빈 줄까지 센다)
+    svc.delete('r2');
+    svc.delete('r3');
+    const head = '## r1\n'.length + 3000 + 2 + '## r2\n'.length;
+    svc.save({ name: 'r2', description: 'd', body: '나'.repeat(REVIEW_RULES_MAX - head), stages: 'review' });
+    expect(svc.reviewRules()).toHaveLength(REVIEW_RULES_MAX);
+    expect(svc.reviewRules()).toEndWith('나나');
+    svc.save({ name: 'r2', description: 'd', body: '나'.repeat(REVIEW_RULES_MAX - head + 1), stages: 'review' });
+    expect(svc.reviewRules()).toBe(`## r1\n${'가'.repeat(3000)}`);
+  });
+
+  test('reviewRules: 첫 스킬 하나가 상한을 넘으면 그것만 잘라 싣는다', () => {
+    const svc = bare();
+    svc.save({ name: 'r1', description: 'd', body: '가'.repeat(7000), stages: 'review' });
+    svc.save({ name: 'r2', description: 'd', body: '나', stages: 'review' });
     const rules = svc.reviewRules()!;
     expect(rules).toHaveLength(REVIEW_RULES_MAX);
     expect(rules).toStartWith('## r1\n가가');
-    expect(rules).toContain('## r2\n나나');
+    expect(rules).not.toContain('r2');
   });
 
   test('작업 공간에서 이름으로 고른 스킬도 꺼 두면 싣지 않는다(꺼짐은 단계 적용과 같은 규칙)', () => {

@@ -120,15 +120,40 @@ export class SkillService {
 
   /**
    * PR 리뷰의 맞춤 규칙: 단계에 `review` 를 **고른** 켜진 스킬의 본문을 `## <이름>` 아래에 이어 붙인 글. 없으면 null(규칙 차례를 돌리지 않는다).
-   * 상한({@link REVIEW_RULES_MAX})을 넘으면 거기서 자른다 — 넘친 규칙은 검토되지 않으니 규칙은 짧게 쓴다.
+   * 상한({@link REVIEW_RULES_MAX})은 **스킬 경계에서** 지킨다: 목록 순서(이름순)대로 통째로 들어가는 스킬까지만 싣고, 넘치는 스킬부터는
+   * 싣지 않는다(뒤의 짧은 스킬로 건너뛰지 않는다 — 무엇이 빠졌는지 알기 쉽게). 규칙 문장 중간에서 자르면 뜻이 바뀐다
+   * (「X 를 하지 말 것, 단 Y 면 예외」→「X 를 하지 말 것」). 첫 스킬 하나가 상한을 넘을 때만 그것을 잘라 싣는다(규칙이 하나도 없는 것보다 낫다).
+   * 싣지 않은 규칙은 검토되지 않는다 — 로그에 이름을 남긴다. 규칙은 짧게 쓴다.
    */
   reviewRules(): string | null {
     const skills = this.#cache.filter((s) => appliesTo(s, REVIEW_STAGE));
     if (skills.length === 0) {
       return null;
     }
-    const text = skills.map((s) => `## ${s.name}\n${s.body.trim()}`).join('\n\n');
-    return text.length > REVIEW_RULES_MAX ? text.slice(0, REVIEW_RULES_MAX) : text;
+    const parts: string[] = [];
+    const dropped: string[] = [];
+    let size = 0;
+    let full = false;
+    for (const s of skills) {
+      const part = `## ${s.name}\n${s.body.trim()}`;
+      const next = size + (parts.length === 0 ? 0 : 2) + part.length;
+      if (!full && next <= REVIEW_RULES_MAX) {
+        parts.push(part);
+        size = next;
+        continue;
+      }
+      full = true;
+      if (parts.length === 0) {
+        parts.push(part.slice(0, REVIEW_RULES_MAX));
+        log.warn(`PR 리뷰 규칙 스킬 '${s.name}' 이 상한(${REVIEW_RULES_MAX}자)을 넘어 앞부분만 실었습니다.`);
+      } else {
+        dropped.push(s.name);
+      }
+    }
+    if (dropped.length > 0) {
+      log.warn(`PR 리뷰 규칙이 상한(${REVIEW_RULES_MAX}자)을 넘어 스킬 ${dropped.length}개를 싣지 않았습니다: ${dropped.join(', ')}`);
+    }
+    return parts.join('\n\n');
   }
 
   file(name: string): string {
