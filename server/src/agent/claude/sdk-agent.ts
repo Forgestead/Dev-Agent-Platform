@@ -179,8 +179,8 @@ export class ClaudeSdkAgent implements CodingAgent {
   readonly #stats: CallStats;
   readonly #active = new Map<string, ActiveRun>();
   #cliVersion: string | null = null;
-  /** `/code-review` 를 쓸 수 있는가 — 답을 얻은 값만 기억한다(모르는 것은 다음에 다시 묻는다). */
-  #reviewSupport: boolean | null = null;
+  /** `/code-review` 를 쓸 수 있다고 확인했는가 — 「있다」만 기억한다(없다·모른다는 다음에 다시 묻는다). */
+  #reviewSupported = false;
   #supportProbe: Promise<boolean | null> | null = null;
 
   constructor(deps: ClaudeAgentDeps) {
@@ -288,19 +288,21 @@ export class ClaudeSdkAgent implements CodingAgent {
 
   /**
    * `/code-review`(Claude Code 자신의 명령)를 쓸 수 있는가. 토큰을 쓰지 않는다: 아무 입력도 보내지 않는 세션을 띄워 명령 목록만 묻고 끊는다
-   * (실측: 0.4초에 답, assistant·result 메시지 없음). 답을 얻은 값만 기억한다 — 못 얻었으면(Claude Code 를 못 띄움·상한) null 이고 다음에 다시 묻는다.
+   * (실측: 0.4초에 답, assistant·result 메시지 없음). **「있다」만 기억한다**: 「없다」를 기억하면 Claude Code 를 올린 뒤에도(스스로도 자주
+   * 올라간다) 플랫폼을 다시 띄울 때까지 내장 리뷰어만 돈다 — 없다·모른다(Claude Code 를 못 띄움·상한)는 다음에 다시 묻는다(리뷰·설치 점검이
+   * 드물게 부르니 1초 안팎의 비용은 받아들인다). 기억한 「있다」 뒤에 명령이 사라진 경우는 리뷰가 init 을 보고 내장 리뷰어로 대신한다.
    * 같은 때 들어온 물음은 하나로 합친다.
    */
   async reviewSupport(): Promise<boolean | null> {
-    if (this.#reviewSupport !== null) {
-      return this.#reviewSupport;
+    if (this.#reviewSupported) {
+      return true;
     }
     this.#supportProbe ??= this.#probeSupport().finally(() => {
       this.#supportProbe = null;
     });
     const answer = await this.#supportProbe;
-    if (answer !== null) {
-      this.#reviewSupport = answer;
+    if (answer === true) {
+      this.#reviewSupported = true;
     }
     return answer;
   }

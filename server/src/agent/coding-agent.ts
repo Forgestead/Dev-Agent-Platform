@@ -239,6 +239,6 @@ export interface CodingAgent {
    * `kill(sessionId)` 로 끊겼으면 {@link AgentError}(남은 차례를 시작하지 않는다), 그 밖의 실패 {@link AgentError}.
    */
   review(request: ReviewRequest): Promise<ReviewRun>;
-  /** 구현체의 전용 리뷰 명령(Claude Code 의 `/code-review`)을 쓸 수 있는가. 토큰 없음, 한 번 재고 기억한다. 모르면 null(그때 `review` 는 스스로 가린다). */
+  /** 구현체의 전용 리뷰 명령(Claude Code 의 `/code-review`)을 쓸 수 있는가. 토큰 없음. 「있다」만 기억하고, 없다·모른다는 부를 때마다 다시 잰다(구현체를 올리면 다시 띄우지 않아도 알아본다). 모르면 null(그때 `review` 는 스스로 가린다). */
   reviewSupport(): Promise<boolean | null>;
 }

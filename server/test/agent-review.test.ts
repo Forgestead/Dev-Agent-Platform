@@ -669,11 +669,25 @@ describe('reviewSupport: /code-review 를 쓸 수 있는가', () => {
     expect(e.agent.health().summary).toBe('대기(아직 실행 없음)');
   });
 
-  test('답을 얻은 값은 기억한다(다시 띄우지 않는다)', async () => {
-    const e = engine(idle, { ...quick, commands: noCommand });
-    expect(await e.agent.reviewSupport()).toBe(false);
-    expect(await e.agent.reviewSupport()).toBe(false);
+  test('「있다」는 기억한다(다시 띄우지 않는다)', async () => {
+    const e = engine(idle, { ...quick, commands: builtinCommand });
+    expect(await e.agent.reviewSupport()).toBe(true);
+    expect(await e.agent.reviewSupport()).toBe(true);
     expect(e.calls).toHaveLength(1);
+  });
+
+  test('「없다」는 기억하지 않는다: Claude Code 를 올리면 다시 띄우지 않아도 다음 물음이 알아본다', async () => {
+    let upgraded = false;
+    const e = engine(idle, { ...quick, commands: () => (upgraded ? builtinCommand() : noCommand()) });
+    expect(await e.agent.reviewSupport()).toBe(false);
+    expect(await e.agent.reviewSupport()).toBe(false);
+    expect(e.calls).toHaveLength(2);
+    upgraded = true;
+    expect(await e.agent.reviewSupport()).toBe(true);
+    expect(e.calls).toHaveLength(3);
+    // 이제부터는 기억한 답
+    expect(await e.agent.reviewSupport()).toBe(true);
+    expect(e.calls).toHaveLength(3);
   });
 
   test('이름만 같은 사용자·플러그인 명령은 세지 않는다', async () => {
