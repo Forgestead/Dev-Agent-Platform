@@ -1,6 +1,6 @@
 import type { ReviewPass } from '../agent/coding-agent.ts';
 import type { PrReviewFindingView, ReviewEngine } from '../api/agent.ts';
-import { commentPath, commentSafe, shortSha } from './texts.ts';
+import { abbreviate, commentPath, commentSafe, shortSha } from './texts.ts';
 
 /**
  * PR 리뷰의 순수 함수: 리뷰 결과(포트의 `ReviewPass` 들)를 판정하고, 앞 회차의 반박과 견주고, PR 코멘트 글을 만든다.
@@ -12,6 +12,10 @@ export const REVIEW_MAX_LINES = 8000;
 /** PR 코멘트 길이 상한(GitHub 은 65,536자). */
 export const COMMENT_MAX = 60_000;
 /** 같은 지적으로 보는 줄 차이·요약 낱말의 겹침(Jaccard) 문턱 — 실측: 같은 버그의 요약끼리 low↔low 0.65, low↔medium 0.33~0.36. */
+/** 한 차례에서 받는 지적 수·글 길이·원문 길이의 상한 — 리뷰 세션이 터무니없이 많이·길게 내도 기록(`pr_review`)과 세션 상세 응답이 커지지 않게. */
+const PASS_FINDINGS_MAX = 50;
+const FINDING_TEXT_MAX = 4000;
+const RAW_MAX = 200_000;
 const SAME_LINE_GAP = 5;
 const SAME_SUMMARY_JACCARD = 0.4;
 
@@ -50,12 +54,22 @@ export function judgeReview(passes: readonly ReviewPass[], rangeFiles: readonly 
   const rules = passes.find((p) => p.engine === 'rules') ?? null;
   const findings: PrReviewFindingView[] = [];
   for (const pass of [main, rules]) {
-    for (const f of pass?.findings ?? []) {
+    for (const f of (pass?.findings ?? []).slice(0, PASS_FINDINGS_MAX)) {
       const file = normalizePath(f.file);
-      findings.push({ source: pass!.engine, file, line: f.line, severity: f.severity, summary: f.summary, scenario: f.scenario, inRange: range.has(file), disposition: null });
+      findings.push({
+        source: pass!.engine,
+        file,
+        line: f.line,
+        severity: f.severity,
+        summary: abbreviate(f.summary, FINDING_TEXT_MAX),
+        scenario: f.scenario === null ? null : abbreviate(f.scenario, FINDING_TEXT_MAX),
+        inRange: range.has(file),
+        disposition: null,
+      });
     }
   }
-  const raw = main === null ? null : [main.raw ?? '', ...(rules !== null ? [`--- rules ---\n${rules.raw ?? ''}`] : [])].join('\n\n').trim() || null;
+  const joined = main === null ? '' : [main.raw ?? '', ...(rules !== null ? [`--- rules ---\n${rules.raw ?? ''}`] : [])].join('\n\n').trim();
+  const raw = joined === '' ? null : abbreviate(joined, RAW_MAX);
   const engine: ReviewEngine = main?.engine ?? 'code-review';
   const important = findings.filter((f) => f.inRange && f.severity === 'important').length;
   const none = (ranOk: boolean, why: string): ReviewJudgement => ({ verdict: 'none', engine, ranOk, why, findings, raw, important });

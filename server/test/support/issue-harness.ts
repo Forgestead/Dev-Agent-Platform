@@ -15,6 +15,7 @@ import { IssueNotifier, type WaitTarget } from '../../src/issue/notifier.ts';
 import { IssueProjects } from '../../src/issue/projects.ts';
 import { IssuePrompts } from '../../src/issue/prompts.ts';
 import { IssueReferences } from '../../src/issue/references.ts';
+import { PrReviewStore } from '../../src/issue/review-store.ts';
 import { IssueSessionStore } from '../../src/issue/session-store.ts';
 import type { IssueSession } from '../../src/issue/session.ts';
 import type { Check } from '../../src/issue/verify.ts';
@@ -438,10 +439,19 @@ export class FakeGit {
   conflicts: boolean | null = false;
   checkConflicted = false;
 
+  /**
+   * 켜면 푸시가 작업트리를 깨끗하게 만든다(진짜 git 처럼 — 커밋하면 안 올린 변경이 없다). 리뷰는 깨끗한 작업트리만 리뷰하므로
+   * 리뷰 시험이 켠다. 꺼 두면(기본) 옛 시험처럼 바뀐 파일 목록이 그대로 남는다.
+   */
+  pushCleans = false;
+
   #push(branch: string, message: string): string {
     this.pushed.push({ branch, message });
     const sha = fakeSha(++this.#pushes);
     this.lastSha = sha;
+    if (this.pushCleans) {
+      this.setWork([]);
+    }
     this.onPush?.(branch, sha);
     return sha;
   }
@@ -470,8 +480,40 @@ export class FakeGit {
     await this.#enter('fetchBase', base);
   }
 
+  /** 작업트리 HEAD 를 따로 정한다(리뷰의 「작업트리가 PR head 인가」 시험). null 이면 마지막 푸시의 SHA. */
+  treeHead: string | null = null;
+
   async headSha(_dir: string): Promise<string> {
-    return this.lastSha ?? '';
+    return this.treeHead ?? this.lastSha ?? '';
+  }
+
+  // ---- PR 리뷰의 범위(3.6.0)
+  /** merge-base 가 돌려줄 SHA. */
+  mergeBaseSha = 'ba5e'.padEnd(40, '0');
+  /** PR 이 바꾼 파일(이름 바꾸기를 찾지 않은 목록). */
+  rangeFiles: string[] = ['A.java'];
+  /** 범위 diff 의 크기(더한 줄 + 지운 줄). */
+  rangeLines = 12;
+  patch: string | null = 'f00d'.padEnd(40, '0');
+
+  async mergeBase(_dir: string, ref: string): Promise<string> {
+    await this.#enter('mergeBase', ref);
+    return this.mergeBaseSha;
+  }
+
+  async changedSinceNoRenames(_dir: string, base: string): Promise<string[]> {
+    await this.#enter('changedSinceNoRenames', base.slice(0, 7));
+    return this.rangeFiles;
+  }
+
+  async rangeStat(_dir: string, base: string): Promise<number> {
+    await this.#enter('rangeStat', base.slice(0, 7));
+    return this.rangeLines;
+  }
+
+  async patchId(_dir: string, base: string): Promise<string | null> {
+    await this.#enter('patchId', base.slice(0, 7));
+    return this.patch;
   }
 
   async changedSince(_dir: string, base: string): Promise<string[]> {
@@ -660,6 +702,10 @@ export interface Harness {
   settings: Settings;
   /** 설정 → 이슈 자동화(진짜 — bot_setting). */
   automation: IssueAutomation;
+  /** PR 리뷰 기록(진짜 — pr_review). */
+  reviews: PrReviewStore;
+  /** PR 리뷰의 맞춤 규칙(서비스가 리뷰마다 읽는다). null 이면 규칙 없음. */
+  rules: { text: string | null };
   /** 메신저로 나간 글. */
   sent: Sent[];
   alerts: string[];
@@ -695,6 +741,8 @@ export function harness(options: HarnessOptions = {}): Harness {
   git.onPush = (branch, sha) => github.pushedTo(branch, sha);
   const settings = new Settings(database.db);
   const sessions = new IssueSessionStore(database.db, now);
+  const reviews = new PrReviewStore(database.db, now);
+  const rules = { text: null as string | null };
   const events = new IssueEventBus(database.db, now);
   const notifications = new Notifications(database.db, now);
   const projects = new IssueProjects(config, github, settings, sessions, now);
@@ -721,12 +769,14 @@ export function harness(options: HarnessOptions = {}): Harness {
     git,
     agent,
     sessions,
+    reviews,
     events,
     verifier,
     refs,
     projects,
     notifier,
     prompts,
+    reviewRules: () => rules.text,
     usage: usagePort,
     models: () => ({ designModel: 'opus', designEffort: 'high', devModel: 'sonnet', devEffort: 'medium', verifyModel: 'haiku', verifyEffort: 'low', reviewModel: 'haiku', reviewEffort: 'low' }),
     alerts: alertPort,
@@ -748,6 +798,8 @@ export function harness(options: HarnessOptions = {}): Harness {
     projects,
     settings,
     automation,
+    reviews,
+    rules,
     sent,
     alerts,
     usage,

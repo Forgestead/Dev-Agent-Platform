@@ -53,7 +53,6 @@ import {
   REASON_CI_RUNNING,
   REASON_DIRTY,
   REASON_MERGE_UNKNOWN,
-  REASON_NO_REVIEW,
   REASON_NO_RUN,
   reasonCancelled,
   reasonChecksUnreadable,
@@ -405,7 +404,7 @@ describe('PR 뒤 답변·까닭', () => {
 
   test('CI 에서 나온 까닭만 병합 대기 중에 고쳐 쓴다(isCiReason), 병합 대기의 「진행」·「검증」(isApproveOrVerify)', () => {
     for (const r of [
-      REASON_NO_REVIEW,
+      REASON_REVIEW_OFF,
       REASON_NO_RUN,
       REASON_CI_RUNNING,
       reasonTimeout(60),
@@ -429,7 +428,7 @@ describe('PR 뒤 답변·까닭', () => {
     const base = {
       ref: 'acme/shop#1',
       title: '이슈 1',
-      reason: REASON_NO_REVIEW,
+      reason: REASON_REVIEW_OFF,
       prUrl: 'https://github.com/acme/shop/pull/3',
       headSha: 'c'.repeat(40),
       base: 'develop',
@@ -438,7 +437,7 @@ describe('PR 뒤 답변·까닭', () => {
       sessionId: 1,
     };
     const t = mergeWaitText(base);
-    expect(t.split('\n')[0]).toBe('병합 대기 acme/shop#1: CI 통과 — 리뷰 미구현, 사람 확인');
+    expect(t.split('\n')[0]).toBe('병합 대기 acme/shop#1: CI 통과 — 리뷰 꺼짐, 사람 확인');
     expect(t).toContain('제목: 이슈 1');
     expect(t).toContain('PR: https://github.com/acme/shop/pull/3 (head ccccccc → develop)');
     expect(t).toContain('답변: 「병합 acme/shop#1」 / 「acme/shop#1 피드백: …」 / 「acme/shop#1 중단」');

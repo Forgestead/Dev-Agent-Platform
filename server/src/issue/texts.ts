@@ -425,14 +425,12 @@ export function rebuttalOf(text: string | null | undefined): string | null {
 }
 
 // 병합 대기(MERGE_WAIT)의 까닭 — `issue_session.wait_reason` 에 저장하고 알림 첫 줄·화면·재촉이 다시 쓴다(정한 것 (a))
-export const REASON_NO_REVIEW = 'CI 통과 — 리뷰 미구현, 사람 확인';
 /** CI 는 통과했고 리뷰 수준이 꺼져 있다(설정 → 이슈 자동화). */
 export const REASON_REVIEW_OFF = 'CI 통과 — 리뷰 꺼짐, 사람 확인';
 export const REASON_NO_CHECKS = '기계로 확인할 수 없음(CI 도 검사 명령도 없음)';
 export const REASON_NO_RUN = 'CI 가 돌지 않음(10분 안에 체크가 생기지 않음)';
 export const REASON_DIRTY = '충돌 — 기준 브랜치와 겹칩니다. GitHub 에서 풀어 주세요(봇의 충돌 해결은 다음 판)';
 export const REASON_AUTOMATION_OFF = 'PR 뒤 자동화 꺼짐';
-export const REASON_LOCAL_PASS = '검사 명령 통과(CI 없음) — 리뷰 미구현, 사람 확인';
 export const REASON_LOCAL_REVIEW_OFF = '검사 명령 통과(CI 없음) — 리뷰 꺼짐, 사람 확인';
 /** CI 와 리뷰가 모두 통과했다 — 병합은 사람이 한다(자동 병합은 다음 판). */
 export const REASON_REVIEW_PASSED = 'CI·리뷰 통과 — 자동 병합 미구현, 사람 확인';
@@ -481,7 +479,6 @@ export function isCancelledReason(reason: string | null | undefined): boolean {
 
 /** 「통과」로 알린 까닭들 — 그 뒤 같은 head 의 CI 가 실패·도는 중으로 뒤집히면 고쳐 쓴다(리뷰 통과로 알린 것도). */
 const PASSED_REASONS: readonly string[] = [
-  REASON_NO_REVIEW,
   REASON_REVIEW_OFF,
   REASON_LOCAL_REVIEW_OFF,
   REASON_REVIEW_PASSED,

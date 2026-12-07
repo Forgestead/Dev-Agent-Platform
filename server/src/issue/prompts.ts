@@ -1,3 +1,4 @@
+import type { PrReviewFindingView } from '../api/agent.ts';
 import type { IssueConfig } from '../config/issue.ts';
 import type { Issue } from './github-client.ts';
 import type { IssueSession } from './session.ts';
@@ -78,6 +79,33 @@ export class IssuePrompts {
     );
   }
 
+  /**
+   * 리뷰 지적 수정(PR_FIXING, 같은 수정 세션을 잇는다 — 3.6.0). 이 PR 이 바꾼 범위의 important 만 「고칠 지적」이고,
+   * 범위 안의 nit·pre_existing 은 참고로 싣는다. 범위 밖 지적은 싣지 않는다. 지적 글은 리뷰 세션이 쓴 것이라 길이를 자른다.
+   */
+  reviewFixPrompt(
+    s: Pick<IssueSession, 'prNumber' | 'branchName' | 'baseBranch' | 'defaultBranch'>,
+    findings: readonly PrReviewFindingView[],
+    round: number,
+    max: number,
+  ): string {
+    const inRange = findings.filter((f) => f.inRange);
+    const must = inRange.filter((f) => f.severity === 'important');
+    const notes = inRange.filter((f) => f.severity !== 'important');
+    const line = (f: PrReviewFindingView): string =>
+      `- ${f.file}${f.line === null ? '' : `:${f.line}`} — ${oneLine(f.summary, 600)}` + (f.scenario === null || f.scenario.trim() === '' ? '' : ` — 실패하는 경우: ${oneLine(f.scenario, 400)}`);
+    return (
+      `PR #${s.prNumber}(${s.branchName} → ${s.baseBranch ?? s.defaultBranch})을 리뷰한 결과 고쳐야 할 지적이 있습니다. 자동 수정 ${round}/${max}회차입니다.\n` +
+      '아래 「고칠 지적」을 하나씩 코드에서 확인하고, 맞으면 고치세요.\n' +
+      '- 지적이 틀렸거나 의도된 동작이면 코드를 바꾸지 말고 `## 반박` 절에 지적마다 근거(파일:줄)를 적으세요.\n' +
+      '- 지적과 무관한 리팩터링은 하지 마세요. 테스트를 지우거나 건너뛰게 하지 마세요.\n' +
+      '- git 으로 커밋/브랜치/푸시를 하지 마세요. 커밋은 봇이 처리합니다.\n\n' +
+      `--- 고칠 지적(${must.length}건) ---\n${must.map(line).join('\n')}\n` +
+      (notes.length === 0 ? '' : `\n--- 참고(고치지 않아도 됩니다) ---\n${notes.map(line).join('\n')}\n`) +
+      `\n${PR_FIX_FORMAT}`
+    );
+  }
+
   /** 병합 대기에서 사람이 준 피드백(PR_FIXING). */
   prFeedbackPrompt(s: Pick<IssueSession, 'prNumber' | 'branchName'>, feedback: string): string {
     return (
@@ -101,6 +129,11 @@ export class IssuePrompts {
   prChecksPrompt(report: string): string {
     return `방금 고친 코드로 봇 검사를 돌렸더니 실패했습니다. 아래 결과를 보고 고치세요.\n\n${report}\n\n- git 으로 커밋/브랜치/푸시를 하지 마세요.\n\n${PR_FIX_FORMAT}`;
   }
+}
+
+/** 여러 줄 글을 한 줄로(공백으로 잇고 `max` 자에서 자른다) — 목록 한 줄에 싣는다. */
+function oneLine(text: string, max: number): string {
+  return abbreviate(text.replace(/\s+/g, ' ').trim(), max);
 }
 
 /** PR 수정의 출력 틀. `## 반박` 은 `texts.ts` 의 `rebuttalOf` 가 읽는다(계약). 커밋 메시지는 봇이 정하므로 묻지 않는다. */

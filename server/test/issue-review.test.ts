@@ -103,6 +103,16 @@ describe('리뷰 판정(judgeReview)', () => {
     expect(judgeReview([pass({ findings: outside.slice(0, 1) }), rules], RANGE, { rulesExpected: true })).toMatchObject({ verdict: 'pass' });
   });
 
+  test('터무니없이 많거나 긴 결과는 잘라 받는다(기록·세션 상세가 커지지 않게)', () => {
+    const many = Array.from({ length: 80 }, (_, n) => finding({ line: n, summary: 's'.repeat(5000), scenario: 'c'.repeat(5000) }));
+    const j = judgeReview([pass({ findings: many, raw: 'r'.repeat(300_000) })], RANGE);
+    expect(j.findings).toHaveLength(50);
+    expect(j.important).toBe(50);
+    expect(j.findings[0]!.summary).toHaveLength(4001);
+    expect(j.findings[0]!.scenario).toHaveLength(4001);
+    expect(j.raw).toHaveLength(200_001);
+  });
+
   test('권한 거부·도구 오류는 판정을 무르지 않고 덧붙임에만 남는다', () => {
     expect(judgeReview([pass({ findings: [], denials: 1 })], RANGE)).toMatchObject({ verdict: 'pass', ranOk: true, why: '권한 거부·도구 오류 1건' });
     expect(judgeReview([pass({ findings: [finding({ file: 'x.js' })], denials: 2 })], RANGE).why).toBe('범위 밖 지적 1건(세지 않음) · 권한 거부·도구 오류 2건');
