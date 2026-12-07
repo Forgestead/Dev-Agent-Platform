@@ -226,7 +226,7 @@ export interface PrReviewView {
   readonly rebuttal: string | null;
   /** 리뷰 원문 — 화면에서만 보인다(PR 코멘트에 싣지 않는다). 글로만 그린다 */
   readonly raw: string | null;
-  /** 그 회차의 권한 거부·도구 오류 수(3.7.0 — 0 이 아닌 통과는 자동 병합 관문에서 걸린다) */
+  /** 그 회차의 권한 거부 수(3.7.0 — 0 이 아닌 통과는 자동 병합 관문에서 걸린다. 3.7.1 부터 거부만 센다 — 도구 오류는 `why` 에) */
   readonly denials: number;
   readonly createdAt: string;
 }

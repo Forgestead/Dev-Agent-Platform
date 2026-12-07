@@ -154,7 +154,7 @@ export const prReview = sqliteTable(
     verdict: text('verdict').notNull(),
     /** 리뷰 지적 수정 세션의 반박 글 */
     rebuttal: text('rebuttal'),
-    /** 그 회차의 권한 거부·도구 오류 수(3.7.0 — 자동 병합 관문이 읽는다) */
+    /** 그 회차의 권한 거부 수(3.7.0 — 자동 병합 관문이 읽는다. 3.7.1 부터 거부만, 3.7.0 이 적은 행은 도구 오류도 셌다) */
     denials: integer('denials').notNull().default(0),
     createdAt: createdAt(),
   },

@@ -428,6 +428,37 @@ describe('내장 리뷰어·규칙 차례', () => {
     expect(detectDiffReview(deniedInResult, 'builtin', context)).toMatchObject({ ran: true, denials: 1, toolErrors: 0 });
   });
 
+  test('규칙 거부는 거부다 — Read 규칙은 system 메시지 없이 result 에만 오고, 기록이 아예 없어도 글로 알아본다(실측 2.1.337)', () => {
+    // 실측: Read(~/<폴더>/**) 금지에 걸린 Read 는 permission_denied 를 내지 않고 result 의 permission_denials 에만 남는다
+    const readDenied = (parent: string | null): StreamMessage[] => [
+      { type: 'assistant', parent_tool_use_id: parent, message: { content: [{ type: 'tool_use', id: 'd1', name: 'Read', input: { file_path: '/home/u/.ssh/id_ed25519' } }] } },
+      {
+        type: 'user',
+        parent_tool_use_id: parent,
+        message: { content: [{ type: 'tool_result', tool_use_id: 'd1', content: '<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>', is_error: true }] },
+      },
+    ];
+    const base = stream();
+    const inResult: StreamMessage[] = [
+      ...base.slice(0, 1),
+      ...readDenied(null),
+      ...base.slice(1, -1),
+      { ...base.at(-1)!, permission_denials: [{ tool_name: 'Read', tool_use_id: 'd1', tool_input: {} }] },
+    ];
+    expect(detectDiffReview(inResult, 'builtin', context)).toMatchObject({ ran: true, denials: 1, toolErrors: 0 });
+    // 포크 안의 규칙 거부가 바깥 result 에 오지 않는 경우(재지 않았다)에도 글로 거부로 센다 — 닫힌 쪽
+    const noRecord = [...base.slice(0, 1), ...readDenied('sk'), ...base.slice(1)];
+    expect(detectDiffReview(noRecord, 'builtin', context)).toMatchObject({ ran: true, denials: 1, toolErrors: 0 });
+    // Bash 규칙 거부의 글(system 메시지가 있다 — 여기서는 글만으로)
+    const bashText: StreamMessage[] = [
+      ...base.slice(0, 1),
+      { type: 'assistant', parent_tool_use_id: 'sk', message: { content: [{ type: 'tool_use', id: 'g1', name: 'Bash', input: { command: 'gh api user' } }] } },
+      { type: 'user', parent_tool_use_id: 'sk', message: { content: [{ type: 'tool_result', tool_use_id: 'g1', content: 'Permission to use Bash with command gh api user has been denied.', is_error: true }] } },
+      ...base.slice(1),
+    ];
+    expect(detectDiffReview(bashText, 'builtin', context)).toMatchObject({ ran: true, denials: 1, toolErrors: 0 });
+  });
+
   test('오류로 끝났거나 결과가 없으면 온전하지 않다', () => {
     const failed = detectDiffReview(stream({ error: true }), 'builtin', context);
     expect(failed.ran).toBe(false);
