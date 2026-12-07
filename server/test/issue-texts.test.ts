@@ -8,6 +8,7 @@ import {
   COMMENT_SUMMARY_MAX,
   commentPath,
   commentSafe,
+  maskSecrets,
   isReviewConfigPath,
   isTestPath,
   REASON_CI_PASSED,
@@ -541,6 +542,81 @@ describe('PR 리뷰의 글(3.6.0)', () => {
     expect(commentPath('/Users/me/work/src/a.js', 3, roots)).toBe('`…/work/src/a.js:3`');
     expect(commentPath('src\\a`b|c.js', null)).toBe('`src/ab\\|c.js`');
     expect(codeSpan('  ')).toBe('');
+  });
+
+  test('PR 코멘트에 싣는 글: 비밀 꼴을 가린다(토큰·키·긴 16진/base64 덩어리) — 보통 글·경로는 그대로', () => {
+    // 시험 글의 토큰 꼴은 이어 붙여 만든다(저장소의 비밀 검사가 이 파일을 막지 않게)
+    const mixed = 'a1B2c3D4e5'.repeat(4);
+    const ghp = `gh${'p_'}${mixed}`;
+    expect(commentSafe(`토큰 ${ghp} 이 설정에 남아 있다.`)).toBe('토큰 [가림] 이 설정에 남아 있다.');
+    expect(maskSecrets(`A ${ghp} B`)).toBe('A [가림] B');
+    const shaped = [
+      `gh${'o_'}${mixed}`,
+      `gh${'u_'}${mixed}`,
+      `gh${'s_'}${mixed}`,
+      `gh${'r_'}${mixed}`,
+      `github${'_pat_'}11ABCDEFG0abcdefghij_${'xYz9'.repeat(10)}`,
+      `sk${'-ant-'}api03-${'aB3_-'.repeat(12)}`,
+      `sk${'-'}${'proj1234'.repeat(5)}`,
+      `xox${'b-'}1234567890-abcdefghij`,
+      `xox${'p-'}1234567890-abcdefghij`,
+      `AK${'IA'}IOSFODNN7EXAMPLE`,
+    ];
+    for (const secret of shaped) {
+      expect([secret, maskSecrets(`값은 ${secret} 이다`)]).toEqual([secret, '값은 [가림] 이다']);
+      expect([secret, maskSecrets(`KEY=${secret}`)]).toEqual([secret, 'KEY=[가림]']);
+    }
+    // 긴 16진 덩어리(40자 git SHA 포함)·base32·base64 — 앞에 이름이 붙어 있어도
+    const hex32 = 'd41d8cd98f00b204e9800998ecf8427e';
+    const sha40 = '3f2a9c8e7b6d5a4f3e2d1c0b9a8f7e6d5c4b3a29';
+    const base64 = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYzX9q+Lm2Tk';
+    const base64url = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9';
+    expect(maskSecrets(`해시 ${hex32} 와 ${sha40}`)).toBe('해시 [가림] 와 [가림]');
+    expect(maskSecrets(`token_${sha40}`)).toBe('[가림]');
+    expect(maskSecrets(`비밀 키 ${base64} 가 보인다`)).toBe('비밀 키 [가림] 가 보인다');
+    expect(maskSecrets(`${'QUJD'.repeat(3)}${base64}==`)).toBe('[가림]');
+    expect(maskSecrets(`JWT ${base64url}.${base64url}x.sig`)).toBe('JWT [가림].[가림].sig');
+    expect(maskSecrets(`MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43UOV3HO6DZPI`)).toBe('[가림]');
+    // 개인 키 블록은 끝 표시까지, 끝 표시가 없으면 글 끝까지
+    const pem = `-----BEGIN OPENSSH ${'PRIVATE KEY'}----- b3BlbnNzaC1r ZXktdjE= -----END OPENSSH ${'PRIVATE KEY'}-----`;
+    expect(maskSecrets(`키: ${pem} 뒤`)).toBe('키: [가림] 뒤');
+    expect(maskSecrets(`키: -----BEGIN RSA ${'PRIVATE KEY'}----- MIIEow IBAAK`)).toBe('키: [가림]');
+    // 자르기 전에 가린다 — 잘린 토큰의 앞부분이 남지 않는다. 주소 안의 토큰도
+    expect(commentSafe(`${'가'.repeat(150)} ${ghp}`)).toBe(`${'가'.repeat(150)} [가림]`);
+    expect(commentSafe(`https://x-access-token:${ghp}@github.com/acme/shop.git 에서 받는다`)).not.toContain(mixed.slice(0, 12));
+    // 경로 칸도 가린다(범위 밖 지적의 경로는 모델이 쓴 그대로다)
+    expect(commentPath(ghp, null)).toBe('`[가림]`');
+    expect(commentPath(`conf/${sha40}.pem`, 3)).toBe('`[가림].pem:3`');
+    // 보통 글·식별자·경로·짧은 SHA 는 그대로
+    for (const plain of [
+      '널 확인이 빠져 로그인 요청이 500 으로 끝난다',
+      'src/test/java/com/acme/shop/order/OAuth2LoginControllerIntegrationTest.java 의 단정이 틀렸다',
+      'server/src/agent/claude/review-parse-helpers-for-range-detection.ts',
+      'handleUserAuthenticationTokenRefreshAndRetryWithBackoff2 가 두 번 불린다',
+      'convert_snake_case_identifier_to_camel_case_and_back_again 은 느리다',
+      'task-force-management-committee-report 와 risk-assessment-of-everything-else',
+      '커밋 abc1234 와 0123456789ab 에서 바뀌었다',
+      'AKIA 로 시작하는 낱말 AKIABC 는 그대로',
+    ]) {
+      expect(maskSecrets(plain)).toBe(plain);
+    }
+  });
+
+  test('비밀 꼴 가리기는 긴 줄에서도 금방 끝난다(되짚기가 길이에 비례)', () => {
+    const started = performance.now();
+    for (const long of [
+      'a'.repeat(200_000),
+      `${'a1'.repeat(100_000)}!`,
+      `${'-----BEGIN PRIVATE KEY----'.repeat(8_000)}`,
+      `${'sk-'.repeat(60_000)}`,
+      `${'gh'.repeat(100_000)}p_`,
+      `${'aB3/'.repeat(50_000)}`,
+      `${'= '.repeat(100_000)}`,
+    ]) {
+      maskSecrets(long);
+      commentSafe(long);
+    }
+    expect(performance.now() - started).toBeLessThan(1500);
   });
 
   test('리뷰에서 나온 병합 대기 까닭', () => {

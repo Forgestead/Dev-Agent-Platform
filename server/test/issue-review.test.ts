@@ -267,6 +267,30 @@ describe('PR 리뷰 코멘트', () => {
     expect(body.split('\n').filter((l) => l.startsWith('|'))).toHaveLength(4);
   });
 
+  test('비밀 꼴은 요약·경로·덧붙임 어디에 있어도 코멘트에 싣지 않는다 — 사람 확인 없이 공개되는 글이다', () => {
+    // 토큰 꼴은 이어 붙여 만든다(저장소의 비밀 검사가 이 파일을 막지 않게)
+    const token = `gh${'p_'}${'a1B2c3D4e5'.repeat(4)}`;
+    const key = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYzX9q+Lm2Tk';
+    const body = reviewCommentBody({
+      ...base,
+      verdict: 'fail',
+      why: `규칙 검토 메모 ${token}`,
+      findings: [
+        view({ summary: `설정에 토큰 ${token} 이 남아 있다. 둘째 문장` }),
+        view({ line: 20, summary: `${'가'.repeat(150)} ${token}` }), // 자르는 자리에 걸친 토큰
+        view({ inRange: false, file: `conf/${token}`, line: null, summary: '범위 밖' }),
+        view({ line: 30, severity: 'nit', summary: `키 ${key} 를 로그에 찍는다` }),
+      ],
+    });
+    expect(body).not.toContain('a1B2c3D4e5');
+    expect(body).not.toContain(key);
+    expect(body).not.toContain('K7MDENG');
+    expect(body).toContain('| `src/stats.js:10` | important | 설정에 토큰 [가림] 이 남아 있다. |');
+    expect(body).toContain('| `conf/[가림]` | important | 범위 밖 — 세지 않음 |');
+    expect(body).toContain('| `src/stats.js:30` | nit | 키 [가림] 를 로그에 찍는다 |');
+    expect(body).toContain('_규칙 검토 메모 [가림]_');
+  });
+
   test('길면 뒤의 줄을 빼고 줄였다고 적는다', () => {
     const many = Array.from({ length: 800 }, (_, n) => view({ file: `src/${'d'.repeat(60)}/file${n}.js`, summary: '가'.repeat(150) }));
     const body = reviewCommentBody({ ...base, verdict: 'fail', why: null, findings: many });
