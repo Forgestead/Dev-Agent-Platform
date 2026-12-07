@@ -146,7 +146,7 @@ describe('medium·내장·규칙: JSON 배열', () => {
 
   test('`file` 칸에 줄까지 적은 것은 경로와 줄로 나눠 담는다(그대로 두면 부르는 쪽이 범위 밖 파일로 읽는다)', () => {
     const item = (file: string, line: unknown = null): string => JSON.stringify([{ file, line, summary: 's', severity: 'important' }]);
-    const found = (file: string, line: number | null): unknown => [{ file, line, severity: 'important', summary: 's', scenario: null }];
+    const found = (file: string, line: number | null) => [{ file, line, severity: 'important' as const, summary: 's', scenario: null }];
     expect(parseFindings(item('stats.js:10'), CWD)).toEqual(found('stats.js', 10));
     expect(parseFindings(item('src/a.ts:10-14'), CWD)).toEqual(found('src/a.ts', 10));
     expect(parseFindings(item('`./src/a.ts:7`'), CWD)).toEqual(found('src/a.ts', 7));
