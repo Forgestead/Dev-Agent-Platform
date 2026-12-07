@@ -103,6 +103,7 @@ const pass = (over: Partial<ReviewPass> = {}): ReviewPass => ({
   findings: [],
   capped: false,
   denials: 0,
+  toolErrors: 0,
   ...over,
 });
 
@@ -729,6 +730,15 @@ describe('자동 병합 관문: 항목', () => {
     await reviewAndGate(h2, null, { engine: 'builtin' });
     expect(h2.session(1).waitReason).toBe(reasonGateHeld(['리뷰 통과']));
     expect(itemOf(h2, 'review').detail).toBe('내장 리뷰어의 통과');
+  });
+
+  test('리뷰: 거부가 아닌 도구 오류(돌았다가 실패한 명령)는 관문을 막지 않는다 — 덧붙임에만 남는다', async () => {
+    // 실제 GitHub 실측(2026-12-07): low /code-review 의 pathspec 오류를 거부로 세어 늘 보류했다
+    const h = setup('on');
+    await reviewAndGate(h, null, { toolErrors: 1 });
+    expect(h.session(1)).toMatchObject({ state: 'DONE', mergeKind: 'auto' });
+    expect(itemOf(h, 'review')).toMatchObject({ ok: true, detail: 'code-review/low · 거부 0' });
+    expect(h.reviews.listFor(1)[0]).toMatchObject({ denials: 0, why: '도구 오류 1건' });
   });
 
   test('위험 규칙: 이진·서브모듈·한 줄짜리 큰 파일·줄 수 상한·사용자 위험 경로·범위를 읽지 못함', async () => {

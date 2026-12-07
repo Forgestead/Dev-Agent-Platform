@@ -105,7 +105,12 @@ export function judgeReview(passes: readonly ReviewPass[], rangeFiles: readonly 
     }
   }
   const denials = passes.reduce((n, p) => n + p.denials, 0);
-  const notes = [...(outside > 0 ? [`범위 밖 지적 ${outside}건(세지 않음)`] : []), ...(denials > 0 ? [`권한 거부·도구 오류 ${denials}건`] : [])];
+  const toolErrors = passes.reduce((n, p) => n + p.toolErrors, 0);
+  const notes = [
+    ...(outside > 0 ? [`범위 밖 지적 ${outside}건(세지 않음)`] : []),
+    ...(denials > 0 ? [`권한 거부 ${denials}건`] : []),
+    ...(toolErrors > 0 ? [`도구 오류 ${toolErrors}건`] : []),
+  ];
   return { verdict: important > 0 ? 'fail' : 'pass', engine, ranOk: true, why: notes.length === 0 ? null : notes.join(' · '), findings, raw, important };
 }
 

@@ -76,7 +76,7 @@ describe('/code-review 차례: 실제로 뜬 스트림', () => {
     const f = load('medium-stat-and-main');
     expect(bashUses(f.messages).map((c) => c.input.command)).toContain(`git diff main...HEAD; echo "---"; git diff ${f.base}...HEAD --stat`);
     const p = detect(f);
-    expect(p).toMatchObject({ ran: true, why: null, denials: 1 });
+    expect(p).toMatchObject({ ran: true, why: null, denials: 1, toolErrors: 0 });
     expect(p.findings!.length).toBeGreaterThan(0);
   });
 
@@ -91,14 +91,15 @@ describe('/code-review 차례: 실제로 뜬 스트림', () => {
     const f = load('medium-big');
     expect(JSON.stringify(f.messages)).toContain('<persisted-output>');
     const p = detect(f);
-    expect(p).toMatchObject({ ran: true, why: null, capped: false, denials: 1 });
+    expect(p).toMatchObject({ ran: true, why: null, capped: false, denials: 1, toolErrors: 0 });
     expect(p.findings).toHaveLength(4);
   });
 
   test('슬래시 명령을 끈 세션 — Skill 도구가 없다', () => {
     const f = load('skill-off');
     const p = detect(f);
-    expect(p).toMatchObject({ engine: 'code-review', ran: false, why: 'Skill 도구가 없습니다(슬래시 명령 꺼짐)', findings: null, capped: false, denials: 1 });
+    // 그 세션의 오류 하나는 거부가 아니라 도구 오류다(거부 기록이 없다)
+    expect(p).toMatchObject({ engine: 'code-review', ran: false, why: 'Skill 도구가 없습니다(슬래시 명령 꺼짐)', findings: null, capped: false, denials: 0, toolErrors: 1 });
     // 원문 자리에는 세션의 마지막 답을 남긴다(사람이 까닭을 본다)
     expect(p.raw).toContain("didn't run");
     expect(codeReviewAvailable(f.messages)).toBe(false);
@@ -107,7 +108,7 @@ describe('/code-review 차례: 실제로 뜬 스트림', () => {
   test('diff 명령이 거부돼 파일 내용으로 리뷰한 것은 온전하지 않다(지적이 읽혀도)', () => {
     const f = load('no-range-diff');
     const p = detect(f, 'high' as ReviewLevel);
-    expect(p).toMatchObject({ ran: false, why: '리뷰가 이 PR 범위의 diff 를 읽지 않았습니다', denials: 1 });
+    expect(p).toMatchObject({ ran: false, why: '리뷰가 이 PR 범위의 diff 를 읽지 않았습니다', denials: 1, toolErrors: 0 });
     // 원문과 푼 지적은 남긴다(화면에서 본다)
     expect(p.findings).toHaveLength(3);
     expect(p.raw).toContain('I could not run the required');
@@ -370,6 +371,7 @@ describe('내장 리뷰어·규칙 차례', () => {
       findings: [{ file: 'stats.js', line: 10, severity: 'important', summary: 'off-by-one', scenario: 'mean([1]) → NaN' }],
       capped: false,
       denials: 0,
+      toolErrors: 0,
     });
     expect(detectDiffReview(stream({ answer: '[]' }), 'rules', context)).toMatchObject({ engine: 'rules', ran: true, findings: [] });
   });
@@ -400,10 +402,30 @@ describe('내장 리뷰어·규칙 차례', () => {
     const mixed: StreamMessage[] = [
       ...withReports.slice(0, -1),
       { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id: 'w1', name: 'WebFetch', input: {} }] } },
+      { type: 'system', subtype: 'permission_denied', tool_use_id: 'w1', tool_name: 'WebFetch' },
       { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'w1', content: '거부됨', is_error: true }] } },
       withReports.at(-1)!,
     ];
-    expect(detectDiffReview(mixed, 'builtin', context)).toMatchObject({ ran: true, denials: 1 });
+    expect(detectDiffReview(mixed, 'builtin', context)).toMatchObject({ ran: true, denials: 1, toolErrors: 0 });
+  });
+
+  test('거부 기록 없이 실패한 명령은 거부가 아니라 도구 오류다(low 의 pathspec 오류 — 실제 GitHub 실측)', () => {
+    // low /code-review 가 시험 경로를 빼는 pathspec 으로 먼저 읽다가 git 이 거부하고, 다른 꼴로 다시 읽는다(2026-12-07)
+    const failed: StreamMessage[] = [
+      { type: 'assistant', parent_tool_use_id: 'sk', message: { content: [{ type: 'tool_use', id: 'p1', name: 'Bash', input: { command: `git diff ${BASE}...HEAD -- . ':!__tests__'` } }] } },
+      { type: 'user', parent_tool_use_id: 'sk', message: { content: [{ type: 'tool_result', tool_use_id: 'p1', content: "Exit code 128\nfatal: Unimplemented pathspec magic '_' in ':!__tests__'", is_error: true }] } },
+    ];
+    const base = stream();
+    const run = [...base.slice(0, 1), ...failed, ...base.slice(1)];
+    expect(detectDiffReview(run, 'builtin', context)).toMatchObject({ ran: true, denials: 0, toolErrors: 1 });
+    // 거부 기록이 result 에만 있어도 거부다(도구 오류로 두 번 세지 않는다)
+    const deniedInResult: StreamMessage[] = [
+      ...base.slice(0, 1),
+      ...failed,
+      ...base.slice(1, -1),
+      { ...base.at(-1)!, permission_denials: [{ tool_name: 'Bash', tool_use_id: 'p1', tool_input: {} }] },
+    ];
+    expect(detectDiffReview(deniedInResult, 'builtin', context)).toMatchObject({ ran: true, denials: 1, toolErrors: 0 });
   });
 
   test('오류로 끝났거나 결과가 없으면 온전하지 않다', () => {

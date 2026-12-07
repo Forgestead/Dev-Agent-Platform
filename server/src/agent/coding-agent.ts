@@ -206,8 +206,10 @@ export interface ReviewPass {
   readonly findings: readonly ReviewFinding[] | null;
   /** 지적 수가 그 수준의 출력 상한에 닿았다(더 있었을 수 있다). */
   readonly capped: boolean;
-  /** 실행 중의 권한 거부·도구 오류 수(기록용 — `ran` 을 무르지 않는다). */
+  /** 실행 중의 권한 거부 수(`ran` 을 무르지 않는다 — 0 이 아닌 통과는 자동 병합 관문에서 걸린다). */
   readonly denials: number;
+  /** 거부가 아닌 도구 오류 수(명령이 돌았다가 실패한 것 — 덧붙임에만 남고 관문은 보지 않는다). */
+  readonly toolErrors: number;
 }
 
 export interface ReviewRun {
