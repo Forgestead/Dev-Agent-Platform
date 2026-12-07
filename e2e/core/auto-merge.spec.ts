@@ -150,7 +150,7 @@ test('TC-052 이슈 자동화의 자동 병합 절: 모드(켬은 확인)·숫�
   await sec.locator('#amMaxFiles').fill('30'); // back to the saved value (nothing to send for it later)
 
   // Risk paths: the fixed list is folded and read-only; a refused text stays with the server's answer (line number) under it.
-  await expect(sec.locator('#amRisk')).toContainText('!·?·{} 는 쓸 수 없음');
+  await expect(sec.locator('#amRisk')).toContainText('?·+·[]·{}·\\ 는 쓸 수 없음');
   const builtin = sec.locator('#amRiskBuiltin');
   await expect(builtin.locator('summary')).toHaveText('고정 목록 6줄 — 지울 수 없음');
   await expect(builtin.locator('pre')).toBeHidden();

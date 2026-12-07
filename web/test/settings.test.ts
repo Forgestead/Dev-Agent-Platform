@@ -265,7 +265,7 @@ describe('이슈 자동화의 자동 병합 절(3.7.0)', () => {
     expect(RISK_GUIDE).toContain('한 줄에 하나');
     expect(RISK_GUIDE).toContain('/ 로 시작하면 저장소 루트 기준');
     expect(RISK_GUIDE).toContain('폴더째는 끝에 /');
-    expect(RISK_GUIDE).toContain('!·?·{} 는 쓸 수 없음');
+    expect(RISK_GUIDE).toContain('?·+·[]·{}·\\ 는 쓸 수 없음');
   });
 
   const STATS: IssueAutomationStats = {
