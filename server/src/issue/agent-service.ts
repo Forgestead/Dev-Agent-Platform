@@ -3396,7 +3396,9 @@ export class IssueAgentService {
   #announceMergeWait(s: IssueSession, note: string | null = null): void {
     const detail = parseCiDetail(s.ciDetail);
     const mergeState = detail !== null && detail.headSha === s.headSha ? detail.mergeState : null; // 다른 head 의 값은 쓰지 않는다(I2)
-    const gate = parseMergeGate(s.mergeGate);
+    // 이 head 의 관문 평가를 까닭이 통과 계열일 때만 싣는다 — CI 가 늦게 실패해 다시 알릴 때 「자동이었다면 병합」이 함께 나가지 않게
+    const evaluated = parseMergeGate(s.mergeGate);
+    const gate = evaluated !== null && evaluated.headSha === s.headSha && isPassedReason(s.waitReason) ? evaluated : null;
     this.#notifyWait(
       s,
       PFX +
@@ -3410,7 +3412,7 @@ export class IssueAgentService {
           mergeState,
           ci: ciLine(detail, s.headSha),
           note,
-          gate: gate !== null && gate.headSha === s.headSha ? gateLines(gate) : null, // 이 head 의 관문 평가만(둘째 줄부터 — 첫 줄은 수준을 정한다)
+          gate: gate === null ? null : gateLines(gate), // 둘째 줄부터(첫 줄은 수준을 정한다)
           port: this.#d.port,
           sessionId: s.id,
         }),
