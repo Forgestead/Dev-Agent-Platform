@@ -57,6 +57,21 @@ describe('리뷰 판정(judgeReview)', () => {
     expect(j.important).toBe(2);
   });
 
+  test('diff 머리의 `a/`·`b/` 나 앞의 `/` 가 붙은 경로도 범위 파일과 맞으면 그 파일의 지적으로 센다 — 범위 밖으로 빠져 통과가 되지 않는다', () => {
+    const range = ['stats.js', 'src/util.js'];
+    for (const file of ['b/stats.js', 'a/stats.js', '/stats.js', '/b/stats.js', './b/stats.js', 'b/src/util.js', '/src/util.js']) {
+      const j = judgeReview([pass({ findings: [finding({ file })] })], range);
+      expect([file, j.verdict, j.important, j.why]).toEqual([file, 'fail', 1, null]);
+      expect(j.findings[0]).toMatchObject({ file: file.includes('util') ? 'src/util.js' : 'stats.js', inRange: true });
+    }
+    // 그대로 맞는 것이 먼저다 — `b/` 폴더의 파일이 범위에 있으면 그 파일
+    expect(judgeReview([pass({ findings: [finding({ file: 'b/stats.js' })] })], ['stats.js', 'b/stats.js']).findings[0]).toMatchObject({ file: 'b/stats.js', inRange: true });
+    // 벗겨도 범위에 없으면 범위 밖 그대로(경로도 그대로 적는다)
+    const out = judgeReview([pass({ findings: [finding({ file: 'b/median.js' }), finding({ file: '/etc/hosts' }), finding({ file: 'c/stats.js' })] })], range);
+    expect(out).toMatchObject({ verdict: 'pass', important: 0, why: '범위 밖 지적 3건(세지 않음)' });
+    expect(out.findings.map((f) => f.file)).toEqual(['b/median.js', '/etc/hosts', 'c/stats.js']);
+  });
+
   test('주 차례가 온전하지 않으면 판정 없음 — 까닭을 그대로 싣는다', () => {
     expect(judgeReview([pass({ ran: false, why: '리뷰가 이 PR 범위의 diff 를 읽지 않았습니다', findings: null })], RANGE)).toMatchObject({
       verdict: 'none',

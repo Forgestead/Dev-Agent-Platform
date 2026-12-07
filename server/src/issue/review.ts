@@ -41,8 +41,20 @@ function normalizePath(path: string): string {
 }
 
 /**
+ * 지적의 경로를 범위 파일과 맞춘다. 그대로 맞지 않으면 모델이 흔히 내는 꼴 — 저장소 기준인데 `/` 로 시작한 `/stats.js`, diff 머리의
+ * `a/stats.js`·`b/stats.js` — 을 벗겨 다시 맞춰 본다. 맞으면 그 범위 파일의 경로, 아니면 null(범위 밖).
+ * 그대로 맞는 것이 먼저다(`b/` 폴더의 파일이 범위에 있으면 그것). 벗겨서 맞춘 것이 실은 다른 파일이었어도 범위 안으로 더 셀 뿐이다 —
+ * 읽지 못한 경로의 important 를 「범위 밖」으로 빼 통과로 만드는 것보다 안전하다.
+ */
+function rangePathOf(file: string, range: ReadonlySet<string>): string | null {
+  const rooted = file.replace(/^\/+/, '');
+  const candidates = [file, rooted, file.replace(/^[ab]\//, ''), rooted.replace(/^[ab]\//, '')];
+  return candidates.find((c) => c !== '' && range.has(c)) ?? null;
+}
+
+/**
  * 리뷰 결과를 판정한다. `rangeFiles` 는 이 PR 이 바꾼 파일(작업트리 기준 상대 경로) — 그 밖의 파일을 가리킨 지적은 세지 않는다
- * (medium 은 기본 브랜치와의 차이도 읽어 범위 밖 지적이 섞인다 — 실측).
+ * (medium 은 기본 브랜치와의 차이도 읽어 범위 밖 지적이 섞인다 — 실측). 경로는 `rangePathOf` 로 맞춘다(기록의 `file` 도 맞은 범위 파일의 경로).
  * - 주 차례가 온전하지 않으면(`ran=false`·지적을 읽지 못함) `none`.
  * - 규칙을 줬는데(`rulesExpected`) 규칙 차례가 없거나 온전하지 않으면 `none`.
  * - 어느 차례든 범위 밖 지적이 있고 출력 상한에 닿았으면(`capped`) `none` — 범위 안 지적이 상한에 밀려났을 수 있다.
@@ -55,7 +67,9 @@ export function judgeReview(passes: readonly ReviewPass[], rangeFiles: readonly 
   const findings: PrReviewFindingView[] = [];
   for (const pass of [main, rules]) {
     for (const f of (pass?.findings ?? []).slice(0, PASS_FINDINGS_MAX)) {
-      const file = normalizePath(f.file);
+      const given = normalizePath(f.file);
+      const matched = rangePathOf(given, range);
+      const file = matched ?? given;
       findings.push({
         source: pass!.engine,
         file,
@@ -63,7 +77,7 @@ export function judgeReview(passes: readonly ReviewPass[], rangeFiles: readonly 
         severity: f.severity,
         summary: abbreviate(f.summary, FINDING_TEXT_MAX),
         scenario: f.scenario === null ? null : abbreviate(f.scenario, FINDING_TEXT_MAX),
-        inRange: range.has(file),
+        inRange: matched !== null,
         disposition: null,
       });
     }
