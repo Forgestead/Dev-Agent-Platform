@@ -516,7 +516,7 @@ function ActionCard({ s, overview, ready, actions }: { readonly s: IssueSessionV
         <b>변경 내용을 확인해 주세요.</b> 「진행」이면 이슈 브랜치(<code>fix/이슈번호</code> 등)로 커밋·푸시하고{' '}
         {/* 세션의 prAutomation 은 PUSHING 에서 떠 두므로 리뷰 확인에서는 지금 설정을 본다(§7) */}
         {overview?.prAutomation
-          ? 'PR 을 올린 뒤 CI 와 리뷰를 지켜봅니다(통과하면 병합 대기로 알립니다 — 병합은 사람이 합니다).'
+          ? 'PR 을 올린 뒤 CI 와 리뷰를 지켜봅니다(통과하면 병합 대기로 알립니다 — 자동 병합을 켰으면 조건을 모두 지난 PR 은 봇이 병합합니다).'
           : 'Draft PR을 만듭니다.'}{' '}
         입력칸에 글을 쓴 채 「진행」을 누르면 푸시하지 않고 그 내용부터 반영합니다. 피드백을 보내면 추가 수정하고, 「검증」「재검증」이라고만 보내면 수정 없이 검증만 다시 돌립니다.
       </>
@@ -531,20 +531,25 @@ function ActionCard({ s, overview, ready, actions }: { readonly s: IssueSessionV
         <span className="aci" id="aCi">
           {mc.ci}
         </span>
+        {mc.gate !== null ? (
+          <span className="agate" id="aGate">
+            {mc.gate}
+          </span>
+        ) : null}
       </>
     );
   } else if (s.state === 'CI_WAIT') {
     q = (
       <>
         <b>CI 확인 중</b> — 1분마다 PR 의 CI 를 봅니다{prFixes ? `(자동 수정 ${prFixes}회 함)` : ''}. 실패하면 같은 수정 세션이 고쳐 커밋을 더하고, 통과하면
-        리뷰(리뷰 수준이 「끔」이면 건너뜁니다)를 거쳐 병합 대기로 알립니다. 「PR」 탭에서 체크와 리뷰 기록을 볼 수 있습니다.
+        리뷰(리뷰 수준이 「끔」이면 건너뜁니다)와 병합 관문을 거쳐 병합 대기로 알리거나 자동 병합합니다. 「PR」 탭에서 체크·리뷰 기록·병합 관문을 볼 수 있습니다.
       </>
     );
   } else if (s.state === 'PR_REVIEWING') {
     q = (
       <>
         <b>PR 리뷰 중</b> — CI 가 통과해 이 PR 의 변경을 리뷰하고 있습니다. 병합을 막는 지적이 있으면 같은 수정 세션이 고쳐 커밋을 더하고(다시 CI → 리뷰), 없으면 병합
-        대기로 알립니다. 끝나면 「PR」 탭에 리뷰 기록이 남습니다.
+        관문을 보고 병합 대기로 알리거나 자동 병합합니다. 끝나면 「PR」 탭에 리뷰 기록과 병합 관문이 남습니다.
       </>
     );
   } else if (s.state === 'PR_FIXING') {
@@ -556,7 +561,8 @@ function ActionCard({ s, overview, ready, actions }: { readonly s: IssueSessionV
   } else if (s.state === 'MERGING') {
     q = (
       <>
-        <b>병합 중</b> — GitHub 에 병합을 요청했습니다. 끝나면 이슈를 닫고 브랜치·작업트리를 정리합니다.
+        <b>{s.mergeAttemptKind === 'auto' ? '자동 병합 중' : '병합 중'}</b> — GitHub 에 병합을 요청했습니다{s.mergeAttemptKind === 'auto' ? '(병합 관문을 모두 지나 봇이 요청)' : ''}. 끝나면
+        이슈를 닫고 브랜치·작업트리를 정리합니다.
       </>
     );
   } else if (s.state === 'NEW') {

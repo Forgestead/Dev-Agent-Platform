@@ -1,4 +1,4 @@
-import type { IssueSessionView, PrReviewFindingView, PrReviewView } from '@api/agent.ts';
+import type { IssueSessionView, MergeGateItemView, MergeGateView, PrReviewFindingView, PrReviewView } from '@api/agent.ts';
 import type { IssueEventView } from '@api/common.ts';
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -15,6 +15,7 @@ import {
   diffHeadView,
   filterChoices,
   fontIndex,
+  GATE_ITEM_NAMES,
   hashSession,
   incrementalVerdict,
   initialRepo,
@@ -22,8 +23,11 @@ import {
   issueAction,
   mergeCardView,
   mergeConfirm,
+  mergeGateSummary,
+  mergeGateView,
   mergeSession,
   parseCiDetail,
+  parseMergeGate,
   parseHash,
   prView,
   refSession,
@@ -1019,6 +1023,7 @@ describe('PR 뒤 자동화(3.5.0)', () => {
       dirty: false,
       prUrl: 'https://github.com/acme/shop/pull/34',
       ci: 'CI 통과 · 체크 2/2 통과',
+      gate: null, // 관문 평가가 없는 세션(자동 병합 끔·옛 행)
     });
     // 실패한 체크: 필수는 「필수」를 달아 필수가 아닌 실패와 달리 읽힌다
     expect(mergeCardView(failing()).ci).toBe('CI 실패 · 체크 1/2 통과 · 실패: test(필수)');
@@ -1057,5 +1062,137 @@ describe('PR 뒤 자동화(3.5.0)', () => {
       note: '메신저 자기방에서는 「병합」「중단」「diff」「피드백: …」 만 인정됩니다(「진행」은 병합이 아닙니다)',
     });
     expect(actionView(pr(), { activeIds: [2, 1], busyIds: [] }).note).toContain('병합 shop#12');
+  });
+
+  describe('PR 탭의 병합 관문 절(3.7.0)', () => {
+    const NEXT = 'ddddddd' + '1'.repeat(33);
+    const PREV = 'bbbbbbb' + '2'.repeat(33);
+    const item = (key: MergeGateItemView['key'], ok: boolean, detail: string | null = null, name?: string): MergeGateItemView => ({
+      key,
+      name: name ?? GATE_ITEM_NAMES[key],
+      ok,
+      detail,
+    });
+    const passAll = (): MergeGateItemView[] => [
+      item('target', true, 'develop ← fix/12'),
+      item('same', true, 'abc1234'),
+      item('ci', true, '필수 체크 1개 통과'),
+      item('review', true, 'code-review/low · 거부 0'),
+      item('risk', true, '3파일 · 42줄'),
+      item('state', true, 'CLEAN'),
+      item('brake', true, '오늘 1/10'),
+    ];
+    const gate = (over: Partial<MergeGateView> = {}): string =>
+      JSON.stringify({ headSha: SHA, mode: 'observe', wouldMerge: true, items: passAll(), at: iso(T0), ...over } satisfies MergeGateView);
+    /** 위험 규칙·병합 가능 상태에 걸린 평가 */
+    const held = (over: Partial<MergeGateView> = {}): string =>
+      gate({
+        wouldMerge: false,
+        items: passAll().map((x) => (x.key === 'risk' ? item('risk', false, '위험 경로: .github/workflows/ci.yml') : x.key === 'state' ? item('state', false, 'BEHIND') : x)),
+        ...over,
+      });
+
+    test('관찰 모드: 「자동이었다면 병합/보류」 머리, 항목마다 통과·걸림과 근거, 걸린 항목 이름', () => {
+      const v = mergeGateView(pr({ mergeGate: gate() }))!;
+      expect(v).toMatchObject({ title: '관찰 모드 — 자동이었다면 병합', cls: 'ok', mode: 'observe', wouldMerge: true, sha7: 'abc1234', current: true, ciChanged: false, note: null, first: null, held: [] });
+      expect(v.rows.map((r) => [r.key, r.name, r.badge, r.cls, r.detail])).toEqual([
+        ['target', '자동 병합 대상', '통과', 'ok', 'develop ← fix/12'],
+        ['same', '같은 변경', '통과', 'ok', 'abc1234'],
+        ['ci', 'CI 통과', '통과', 'ok', '필수 체크 1개 통과'],
+        ['review', '리뷰 통과', '통과', 'ok', 'code-review/low · 거부 0'],
+        ['risk', '위험 규칙', '통과', 'ok', '3파일 · 42줄'],
+        ['state', '병합 가능 상태', '통과', 'ok', 'CLEAN'],
+        ['brake', '브레이크', '통과', 'ok', '오늘 1/10'],
+      ]);
+      const h = mergeGateView(pr({ mergeGate: held() }))!;
+      expect(h).toMatchObject({ title: '관찰 모드 — 자동이었다면 보류', cls: 'wait', held: ['위험 규칙', '병합 가능 상태'] });
+      expect(h.rows.filter((r) => !r.ok).map((r) => [r.badge, r.cls, r.detail])).toEqual([
+        ['걸림', 'wait', '위험 경로: .github/workflows/ci.yml'],
+        ['걸림', 'wait', 'BEHIND'],
+      ]);
+    });
+
+    test('켬: 「자동 병합 조건 통과/보류」, 자동 병합으로 끝났으면 「자동 병합함」, 병합 기록은 「자동 병합」', () => {
+      expect(mergeGateView(pr({ mergeGate: held({ mode: 'on' }) }))?.title).toBe('자동 병합 보류');
+      expect(mergeGateView(pr({ mergeGate: gate({ mode: 'on' }) }))?.title).toBe('자동 병합 조건 통과');
+      const done = pr({ state: 'DONE', mergeGate: gate({ mode: 'on' }), mergeKind: 'auto', mergeSha: 'f'.repeat(40), mergedAt: null });
+      expect(mergeGateView(done)?.title).toBe('자동 병합 조건 통과 · 자동 병합함');
+      expect(prView(done, T0)?.merged).toBe('자동 병합 · fffffff');
+      // 관찰 모드로 평가한 세션을 사람이 병합했으면 「자동 병합함」을 붙이지 않는다
+      expect(mergeGateView(pr({ state: 'DONE', mergeGate: gate(), mergeKind: 'human_button' }))?.title).toBe('관찰 모드 — 자동이었다면 병합');
+    });
+
+    test('앞 커밋의 평가, 평가 뒤 CI 가 바뀜, 첫 평가가 다르면 그 한 줄', () => {
+      // 평가 뒤 다른 커밋이 들어왔다: 지금 head 는 관문을 지나지 않았다
+      const old = mergeGateView(pr({ headSha: NEXT, ciState: null, mergeGate: gate() }))!;
+      expect(old).toMatchObject({ current: false, ciChanged: false, sha7: 'abc1234' });
+      expect(old.note).toBe('이 평가는 앞 커밋(abc1234)의 것입니다 — 지금 head ddddddd 는 관문을 지나지 않았습니다.');
+      // 같은 head 인데 CI 가 통과가 아니게 됐다(늦게 끝난 작업이 실패): 표의 CI 판정은 평가 때의 것
+      const ci = mergeGateView(pr({ ciState: 'failure', ciDetail: failedDetail(), mergeGate: gate() }))!;
+      expect(ci).toMatchObject({ current: true, ciChanged: true });
+      expect(ci.note).toBe('평가한 뒤 CI 가 바뀌었습니다(지금: CI 실패) — 표의 CI 판정은 평가 때의 것입니다.');
+      expect(mergeGateView(pr({ ciState: 'local_success', mergeGate: gate() }))?.ciChanged).toBe(false); // 검사 명령의 통과도 통과
+      expect(mergeGateView(pr({ ciState: null, mergeGate: gate() }))?.note).toContain('지금: CI 확인 전');
+      // 첫 평가: 같은 head·같은 결론이면 줄이 없다, 다르면 한 줄
+      expect(mergeGateView(pr({ mergeGate: gate({ first: { headSha: SHA, wouldMerge: true, at: iso(T0) } }) }))?.first).toBeNull();
+      const first = mergeGateView(pr({ mergeGate: held({ first: { headSha: PREV, wouldMerge: true, at: iso(T0) } }) }))!;
+      expect(first.first).toStartWith('처음 평가: bbbbbbb · 조건 모두 통과');
+      expect(mergeGateView(pr({ mergeGate: gate({ first: { headSha: SHA, wouldMerge: false, at: '' } }) }))?.first).toBe('처음 평가: abc1234 · 보류');
+    });
+
+    test('깨진 JSON·모양이 다른 값이면 절을 숨기고(null), 항목의 모르는 값은 걸린 것으로 읽는다', () => {
+      expect(parseMergeGate(null)).toBeNull();
+      expect(parseMergeGate('')).toBeNull();
+      expect(parseMergeGate('{')).toBeNull();
+      expect(parseMergeGate('[]')).toBeNull();
+      expect(parseMergeGate('null')).toBeNull();
+      expect(parseMergeGate(JSON.stringify({ headSha: SHA, mode: 'off', wouldMerge: true, items: [], at: '' }))).toBeNull(); // off 는 평가하지 않는다
+      expect(parseMergeGate(JSON.stringify({ headSha: SHA, mode: 'on', wouldMerge: 'yes', items: [], at: '' }))).toBeNull();
+      expect(parseMergeGate(JSON.stringify({ headSha: SHA, mode: 'on', wouldMerge: true, items: {}, at: '' }))).toBeNull();
+      expect(mergeGateView(pr({ mergeGate: 'not json' }))).toBeNull();
+      expect(mergeGateView(pr())).toBeNull(); // 평가 없음(목록·자동 병합 끔)
+      const odd = JSON.stringify({
+        headSha: SHA,
+        mode: 'on',
+        wouldMerge: false,
+        items: [null, { key: 'brake', ok: 'true', detail: 7 }, { key: 'zzz', name: '', ok: true, detail: '' }],
+        at: '',
+        first: 'x',
+      });
+      const v = mergeGateView(pr({ mergeGate: odd }))!;
+      expect(v.rows.map((r) => [r.key, r.name, r.ok, r.detail])).toEqual([
+        ['brake', '브레이크', false, null], // ok 가 참(true)이 아니면 걸림, 글이 아닌 근거는 없음
+        ['zzz', 'zzz', true, null], // 이름이 없으면 key
+      ]);
+      expect(v).toMatchObject({ first: null, at: '' });
+    });
+
+    test('근거는 서버가 만든 글 그대로(HTML 을 만들지 않는다) — 태그·속성을 끼워 넣지 못한다', () => {
+      const xss = '<img src=x onerror="window.__pwned=1"><script>window.__pwned=1</script>';
+      const v = mergeGateView(pr({ mergeGate: held({ items: [item('risk', false, `위험 경로: ${xss}`, `위험 ${xss}`)] }) }))!;
+      expect(v.rows[0]).toMatchObject({ name: `위험 ${xss}`, detail: `위험 경로: ${xss}` });
+      expect(v.held).toEqual([`위험 ${xss}`]);
+      const src = readFileSync(join(import.meta.dir, '../src/screens/agent/PrPane.tsx'), 'utf8');
+      expect(src.replace(/^\s*(\/?\*|\/\/).*$/gm, '')).not.toContain('dangerouslySetInnerHTML');
+    });
+
+    test('병합 대기 카드의 관문 한 줄: 결론과 걸린 항목 이름, 앞 커밋의 평가면 그렇다고', () => {
+      expect(mergeCardView(pr({ mergeGate: held() })).gate).toBe('병합 관문: 관찰 모드 — 자동이었다면 보류(위험 규칙, 병합 가능 상태)');
+      expect(mergeCardView(pr({ mergeGate: held({ mode: 'on' }) })).gate).toBe('병합 관문: 자동 병합 보류(위험 규칙, 병합 가능 상태)');
+      expect(mergeCardView(pr({ mergeGate: gate() })).gate).toBe('병합 관문: 관찰 모드 — 자동이었다면 병합');
+      expect(mergeCardView(pr({ headSha: NEXT, mergeGate: held() })).gate).toBe('병합 관문: 앞 커밋(abc1234) 평가 · 관찰 모드 — 자동이었다면 보류(위험 규칙, 병합 가능 상태)');
+      expect(mergeGateSummary(pr({ mergeGate: '{' }))).toBeNull();
+    });
+
+    test('자동 병합을 시도했으나 결과를 모름: 지금 head 그대로인 병합 대기·CI 확인에만 안내', () => {
+      const tried = { mergeAttemptKind: 'auto', mergeAttemptSha: SHA, mergeAttemptAt: iso(T0) } as const;
+      expect(prView(pr(tried), T0)?.autoAttempt).toStartWith('자동 병합을 시도했으나 결과를 확인하지 못했습니다(head abc1234');
+      expect(prView(pr({ ...tried, state: 'CI_WAIT' }), T0)?.autoAttempt).not.toBeNull();
+      expect(prView(pr({ ...tried, mergeAttemptKind: 'human' }), T0)?.autoAttempt).toBeNull(); // 사람의 「병합」
+      expect(prView(pr({ ...tried, mergeAttemptKind: null }), T0)?.autoAttempt).toBeNull(); // 옛 행은 사람
+      expect(prView(pr({ ...tried, headSha: NEXT }), T0)?.autoAttempt).toBeNull(); // 그 뒤 다른 커밋
+      expect(prView(pr({ ...tried, state: 'MERGING' }), T0)?.autoAttempt).toBeNull(); // 병합 중은 따로 보인다
+      expect(prView(pr({ ...tried, state: 'DONE' }), T0)?.autoAttempt).toBeNull();
+    });
   });
 });

@@ -346,3 +346,15 @@
 .scr-agent .rvround .rvlbl { font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
 .scr-agent .rvround .rvraw { margin-top: 10px; }
 .scr-agent .rvround pre { margin: 0; }
+/* 병합 관문(3.7.0): 결론 배지·평가한 head·항목 표. 근거 칸은 경로·체크 이름이 끊을 곳 없이 길 수 있다 — 근거 칸만 어디서든 끊고, 이름·결과 칸은 한 줄로 */
+.scr-agent .prgate { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.scr-agent .prgate > h3 { margin: 6px 0 0; font-size: 14px; }
+.scr-agent .prgate .pghead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.scr-agent .prgate .pgmeta { color: var(--muted); font-size: 12.5px; }
+.scr-agent .pgitems { width: 100%; border-collapse: collapse; font-size: 13px; }
+.scr-agent .pgitems th, .scr-agent .pgitems td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.scr-agent .pgitems th:not(:last-child), .scr-agent .pgitems td:not(:last-child) { white-space: nowrap; width: 1%; }
+.scr-agent .pgitems td.pgdetail { overflow-wrap: anywhere; white-space: pre-wrap; color: var(--text2); }
+.scr-agent .pgitems tr.held td:first-child { font-weight: 600; }
+/* 병합 대기 카드의 관문 한 줄 */
+.scr-agent .act .q .agate { display: block; margin-top: 4px; font-size: 12.5px; color: var(--text2); overflow-wrap: anywhere; }
