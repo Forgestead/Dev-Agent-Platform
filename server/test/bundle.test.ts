@@ -130,6 +130,67 @@ describe('구성 묶음', () => {
     expect(h.skills.list().map((s) => s.name)).toEqual(['good-one']);
   });
 
+  test('에이전트 설정 여덟 칸: 리뷰 모델·노력도 싣고 가져온다', async () => {
+    const a = setup();
+    a.agent.setModels({ designModel: 'opus', designEffort: 'high', devModel: 'sonnet', devEffort: 'low', verifyModel: 'haiku', verifyEffort: 'low', reviewModel: 'fable', reviewEffort: 'medium' });
+    const json = JSON.parse(JSON.stringify(exportBundle(a.deps)));
+    expect(json.settings).toMatchObject({
+      designModel: 'opus',
+      designEffort: 'high',
+      devModel: 'sonnet',
+      devEffort: 'low',
+      verifyModel: 'haiku',
+      verifyEffort: 'low',
+      reviewModel: 'fable',
+      reviewEffort: 'medium',
+    });
+    database.close();
+    rmSync(tmp, { recursive: true, force: true });
+
+    const b = setup();
+    expect((await importBundle(b.deps, json)).ok).toBe(true);
+    expect(b.agent.models()).toEqual({ designModel: 'opus', designEffort: 'high', devModel: 'sonnet', devEffort: 'low', verifyModel: 'haiku', verifyEffort: 'low', reviewModel: 'fable', reviewEffort: 'medium' });
+  });
+
+  test('리뷰를 정하지 않은 설치에서 내보낸 묶음은 그때의 리뷰 값(= 테스트 값)을 싣는다', async () => {
+    const a = setup();
+    a.agent.setModels({ designModel: 'opus', designEffort: 'high', devModel: 'opus', devEffort: 'high', verifyModel: 'haiku', verifyEffort: 'low' });
+    expect(exportBundle(a.deps).settings).toMatchObject({ reviewModel: 'haiku', reviewEffort: 'low' });
+  });
+
+  test('옛 묶음(여섯 칸 — 리뷰 칸 없음)을 가져오면 리뷰 값은 그대로다', async () => {
+    const h = setup();
+    h.agent.setModels({ designModel: 'sonnet', designEffort: 'medium', devModel: 'sonnet', devEffort: 'medium', verifyModel: 'sonnet', verifyEffort: 'medium', reviewModel: 'fable', reviewEffort: 'high' });
+    const old = { format: FORMAT, settings: { designModel: 'opus', designEffort: 'high', devModel: 'opus', devEffort: 'high', verifyModel: 'haiku', verifyEffort: 'low' } };
+    expect(await importBundle(h.deps, old)).toEqual({ ok: true, result: '가져오기 완료 — 스킬 0 · MCP 서버 0 · 루틴 0 · 에이전트 설정', errors: [] });
+    expect(h.agent.models()).toEqual({ designModel: 'opus', designEffort: 'high', devModel: 'opus', devEffort: 'high', verifyModel: 'haiku', verifyEffort: 'low', reviewModel: 'fable', reviewEffort: 'high' });
+
+    // 리뷰를 정한 적 없는 설치면 가져온 테스트 값을 계속 따른다(리뷰 값을 굳혀 저장하지 않는다)
+    database.close();
+    rmSync(tmp, { recursive: true, force: true });
+    const fresh = setup();
+    await importBundle(fresh.deps, old);
+    expect(fresh.agent.models()).toMatchObject({ verifyModel: 'haiku', verifyEffort: 'low', reviewModel: 'haiku', reviewEffort: 'low' });
+    fresh.agent.setModels({ designModel: 'opus', designEffort: 'high', devModel: 'opus', devEffort: 'high', verifyModel: 'sonnet', verifyEffort: 'medium' });
+    expect(fresh.agent.models()).toMatchObject({ reviewModel: 'sonnet', reviewEffort: 'medium' });
+  });
+
+  test('리뷰 값이 틀린 묶음은 설정을 하나도 바꾸지 않는다', async () => {
+    const h = setup();
+    const before = h.agent.models();
+    for (const settings of [
+      { devModel: 'opus', reviewModel: 'gpt' },
+      { devModel: 'opus', reviewModel: 'haiku', reviewEffort: 'max' },
+    ]) {
+      const r = await importBundle(h.deps, { format: FORMAT, settings: { ...settings, subagents: false } });
+      expect(r.ok).toBe(false);
+      expect(r.errors).toHaveLength(1);
+      expect(r.errors[0]).toStartWith('설정: ');
+      expect(h.agent.models()).toEqual(before);
+      expect(h.agent.subagents()).toBe(true);
+    }
+  });
+
   test('묶음 안에 같은 이름의 루틴이 둘이면 뒤의 것이 앞의 것을 덮어쓴다', async () => {
     const h = setup();
     const r = await importBundle(h.deps, {

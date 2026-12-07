@@ -249,6 +249,29 @@ export function parseResult(result: StreamMessage, toolCalls: number, elapsedMs:
   };
 }
 
+/**
+ * 토큰 수를 result 의 `modelUsage`(모델별 합 — 포크·서브 에이전트의 호출까지 든다) 합계로 바꾼다. 없으면 그대로.
+ * result 의 `usage` 는 본 실행의 호출만 센다(SDK 문서: "MAIN AGENT LOOP ONLY") — PR 리뷰는 일의 거의 전부가 `/code-review` 의 포크 안에서
+ * 돌아서, `usage` 로는 리뷰 한 번이 수백 토큰으로 적힌다(실측: usage 출력 258 · modelUsage 출력 984).
+ */
+export function withModelUsage(parsed: RunResult, result: StreamMessage): RunResult {
+  if (!isRecord(result.modelUsage)) {
+    return parsed;
+  }
+  const models = Object.values(result.modelUsage).filter(isRecord);
+  if (models.length === 0) {
+    return parsed;
+  }
+  const sum = (key: string) => models.reduce((total, m) => total + num(m[key]), 0);
+  return {
+    ...parsed,
+    inputTokens: sum('inputTokens'),
+    outputTokens: sum('outputTokens'),
+    cacheReadTokens: sum('cacheReadInputTokens'),
+    cacheCreateTokens: sum('cacheCreationInputTokens'),
+  };
+}
+
 /** 도구 호출 한 줄 요약: `Read src/main/A.java`, `Bash gradlew test`, `Grep /pattern/ in src`. */
 export function describeTool(name: string, input: Record<string, unknown>, cwd: string | readonly string[]): string {
   const optPath = str(input.path).trim() === '' ? '' : ` in ${rel(str(input.path), cwd)}`;

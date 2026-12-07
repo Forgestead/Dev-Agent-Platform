@@ -1,188 +1,16 @@
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { EventEmitter } from 'node:events';
-import { PassThrough } from 'node:stream';
 
-import { AgentError, AgentTimeoutError, type RunRequest, UsageLimitError } from '../src/agent/coding-agent.ts';
-import { type ClaudeAgentDeps, ClaudeSdkAgent, expectedClaudeCodeVersion, isModelUnavailable, type McpSelection, SDK_VERSION } from '../src/agent/claude/sdk-agent.ts';
+import { AgentError, AgentTimeoutError, UsageLimitError } from '../src/agent/coding-agent.ts';
+import { expectedClaudeCodeVersion, isModelUnavailable, type McpSelection, SDK_VERSION } from '../src/agent/claude/sdk-agent.ts';
 import type { AgentConfig } from '../src/config/config.ts';
-import { type AppDatabase, openMemoryDatabase } from '../src/db/database.ts';
-import { claudeUsage } from '../src/db/schema.ts';
-import { agentSettings } from '../src/setting/agent-settings.ts';
-import { Settings } from '../src/setting/settings.ts';
-import { UsageLog } from '../src/usage/usage-log.ts';
+import { ABORTED, CONFIG, closeEngines, engine, init, type Message, ok, rate, request, result, type Script, SESSION, text, toolResult, toolUse, wait } from './support/engine-harness.ts';
 
 /**
- * 엔진의 실행 흐름. Claude Code 를 띄우지 않고, SDK 의 `query` 자리에 메시지를 정해진 대로 내는 가짜를 끼운다.
- * 메시지와 끝나는 모양(오류 결과 뒤의 예외, 종료 코드, stderr)은 SDK 0.3.336 · Claude Code 2.1.336 에서 실측한 것이다.
+ * 엔진의 실행 흐름. 가짜 SDK(`support/engine-harness.ts`)로 돌린다.
  */
 
-const CONFIG: AgentConfig = {
-  exeCommand: null,
-  cliCommand: 'claude',
-  model: 'sonnet',
-  effort: 'high',
-  verifyModel: 'haiku',
-  verifyEffort: 'medium',
-  timeoutMs: 3_600_000,
-  maxTurns: 80,
-  fixTimeoutMs: 14_400_000,
-  fixMaxTurns: 600,
-  reviewerTimeoutMs: 1_800_000,
-  idleTimeoutMs: 2_700_000,
-};
-
-const SESSION = '11111111-2222-4333-8444-555555555555';
-const ABORTED = 'Claude Code process aborted by user';
-
-type Message = Record<string, unknown>;
-
-class FakeChild extends EventEmitter {
-  readonly stdin = new PassThrough();
-  readonly stdout = new PassThrough();
-  readonly stderr = new PassThrough();
-  killed = false;
-  exitCode: number | null = null;
-
-  constructor(readonly pid: number | undefined) {
-    super();
-  }
-
-  kill(): boolean {
-    this.killed = true;
-    return true;
-  }
-
-  exit(code: number | null, signal: string | null = null): void {
-    this.exitCode = code;
-    this.emit('exit', code, signal);
-  }
-}
-
-interface Call {
-  readonly prompt: string;
-  readonly options: Options;
-  /** 프로세스를 띄운다(SDK 가 하는 일). */
-  spawn(pid?: number | null): FakeChild;
-  /** 중단될 때까지 기다리다 SDK 처럼 예외로 끝난다. */
-  untilAborted(): Promise<never>;
-  /** `interrupt()` 가 불릴 때까지 기다린다. */
-  interrupted: Promise<void>;
-}
-
-type Script = (call: Call) => AsyncGenerator<Message>;
-
-const databases: AppDatabase[] = [];
-afterEach(() => {
-  for (const d of databases.splice(0)) {
-    d.close();
-  }
-});
-
-function engine(scripts: Script | Script[], extra: Partial<ClaudeAgentDeps> & { config?: AgentConfig } = {}) {
-  const list = Array.isArray(scripts) ? scripts : [scripts];
-  const database = openMemoryDatabase();
-  databases.push(database);
-  const config = extra.config ?? CONFIG;
-  const settings = new Settings(database.db);
-  const usage = new UsageLog(database.db);
-  const calls: Call[] = [];
-  const children: FakeChild[] = [];
-  const killed: number[] = [];
-  const orphansOf: number[] = [];
-  let nextPid = 1000;
-
-  const agent = new ClaudeSdkAgent({
-    config,
-    settings: agentSettings(settings, config),
-    usage,
-    port: 8777,
-    executable: () => '/fake/claude',
-    osEnv: { PATH: '/bin', GITHUB_TOKEN: 'secret', GRADLE_OPTS: '-Xmx1g' },
-    timing: { tickMs: 5, killGraceMs: 40, stopGraceMs: 60, resultGraceMs: 40 },
-    spawn: () => {
-      const child = new FakeChild(nextPid === 0 ? undefined : ++nextPid);
-      children.push(child);
-      return child as never;
-    },
-    killTree: async (pid) => {
-      killed.push(pid);
-      children.find((c) => c.pid === pid)?.exit(null, 'SIGKILL');
-    },
-    killOrphansOf: async (pid) => {
-      orphansOf.push(pid);
-    },
-    query: ({ prompt, options }) => {
-      const script = list[Math.min(calls.length, list.length - 1)]!;
-      const interrupted = Promise.withResolvers<void>();
-      const signal = options.abortController!.signal;
-      const call: Call = {
-        prompt,
-        options,
-        spawn: (pid) => {
-          if (pid === null) {
-            nextPid = 0;
-          }
-          return options.spawnClaudeCodeProcess!({ command: '/fake/claude', args: [], env: {}, signal }) as unknown as FakeChild;
-        },
-        untilAborted: () =>
-          new Promise<never>((_, reject) => {
-            const fail = () => reject(new Error(ABORTED));
-            if (signal.aborted) {
-              fail();
-            } else {
-              signal.addEventListener('abort', fail);
-            }
-          }),
-        interrupted: interrupted.promise,
-      };
-      calls.push(call);
-      return Object.assign(script(call), { interrupt: async () => interrupted.resolve() });
-    },
-    ...extra,
-  });
-  const rows = () => database.db.select().from(claudeUsage).all();
-  return { agent, calls, children, killed, orphansOf, usage, settings, rows };
-}
-
-function request(extra: Partial<RunRequest> = {}): RunRequest {
-  return { cwd: '/work/repos/shop', sessionId: SESSION, resume: false, prompt: '고쳐 줘', ...extra };
-}
-
-// ── 메시지 ─────────────────────────────
-
-const init = (): Message => ({ type: 'system', subtype: 'init', session_id: SESSION, claude_code_version: '2.1.336' });
-const text = (t: string, error?: string): Message => ({ type: 'assistant', message: { content: [{ type: 'text', text: t }] }, ...(error ? { error } : {}) });
-const toolUse = (id: string, name: string, input: Message): Message => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
-const toolResult = (id: string, content: unknown, isError = false): Message => ({
-  type: 'user',
-  message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: isError }] },
-});
-const rate = (status: string, resetsAt?: number): Message => ({ type: 'rate_limit_event', rate_limit_info: { status, resetsAt, rateLimitType: 'five_hour' } });
-const result = (extra: Message = {}): Message => ({
-  type: 'result',
-  subtype: 'success',
-  is_error: false,
-  result: '끝났습니다.',
-  session_id: SESSION,
-  num_turns: 2,
-  total_cost_usd: 0.01,
-  usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30, cache_creation_input_tokens: 40 },
-  ...extra,
-});
-
-/** 정상 실행: 프로세스를 띄우고, 메시지를 내고, 0 으로 끝난다. */
-const ok =
-  (...messages: Message[]): Script =>
-  async function* (call) {
-    const child = call.spawn();
-    yield init();
-    yield* messages;
-    yield result();
-    child.exit(0);
-  };
-
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+afterEach(closeEngines);
 
 // ── 실행 구성 ─────────────────────────────
 
@@ -1095,14 +923,27 @@ describe('연동 상태', () => {
       provider: 'claude-agent-sdk',
       status: 'ok',
       summary: '대기(아직 실행 없음)',
-      details: { cli: '/fake/claude', running: 0, sdk: SDK_VERSION },
+      // expectedCliVersion: 이 SDK 가 짝으로 삼는 Claude Code 버전(설치 점검의 PR 리뷰 항목이 실제 버전과 견준다)
+      details: { cli: '/fake/claude', running: 0, sdk: SDK_VERSION, expectedCliVersion: expectedClaudeCodeVersion() },
     });
     await e.agent.run(request());
     const h = e.agent.health();
     expect(h).toMatchObject({ status: 'ok', summary: '대기(최근 실행 정상)' });
-    expect(Object.keys(h.details)).toEqual(['lastOkAt', 'lastElapsedMs', 'cli', 'running', 'sdk', 'cliVersion']);
+    expect(Object.keys(h.details)).toEqual(['lastOkAt', 'lastElapsedMs', 'cli', 'running', 'sdk', 'expectedCliVersion', 'cliVersion']);
     // 실제로 실행된 Claude Code 의 버전
     expect(h.details.cliVersion).toBe('2.1.336');
+  });
+
+  test('토큰 없는 확인(--version)이 답한 버전도 부가 정보에 남는다(세션을 돌리기 전에도 안다)', async () => {
+    // 이 런타임(bun)을 버전을 답하는 실행 파일로 쓴다
+    const e = engine(ok(), { executable: () => process.execPath });
+    expect(e.agent.health().details.cliVersion).toBeUndefined();
+    expect((await e.agent.selfTest()).ok).toBe(true);
+    expect(e.agent.health().details.cliVersion).toBe(Bun.version);
+    // 실행하지 못하면 앞 값을 둔다
+    const missing = engine(ok(), { executable: () => '/no/such/claude-binary' });
+    expect((await missing.agent.selfTest()).ok).toBe(false);
+    expect(missing.agent.health().details.cliVersion).toBeUndefined();
   });
 
   test('SDK 버전은 정확한 번호로 고정하고, 짝이 되는 Claude Code 버전을 내놓는다', async () => {

@@ -1,0 +1,160 @@
+{
+ "note": "low: 시험 파일만 바뀐 범위 — 시험 파일을 빼고 읽어 diff 가 비었다(범위를 읽지 않음). 원문은 (none) + 산문",
+ "cwd": "/tmp/review-fixture/work",
+ "level": "low",
+ "base": "aaf1a4ff7a81a2e21ebf19cb9641ac85ea1dcea5",
+ "messages": [
+  {
+   "type": "system",
+   "subtype": "init",
+   "cwd": "/tmp/review-fixture/work",
+   "session_id": "00000000-0000-4000-8000-000000000001",
+   "tools": [
+    "Bash",
+    "Glob",
+    "Grep",
+    "ListAgents",
+    "McpTaskCheck",
+    "Monitor",
+    "Read",
+    "ReportFindings",
+    "Skill",
+    "TaskStop",
+    "ToolSearch"
+   ],
+   "mcp_servers": [],
+   "model": "claude-haiku-5-5",
+   "permissionMode": "dontAsk",
+   "slash_commands": [
+    "code-review",
+    "simplify",
+    "compact",
+    "init",
+    "security-review"
+   ],
+   "apiKeySource": "none",
+   "claude_code_version": "2.1.337"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "content": [
+     {
+      "type": "tool_use",
+      "id": "toolu_0181hZUEJgxPnevrQs22w7CN",
+      "name": "Skill",
+      "input": {
+       "skill": "code-review",
+       "args": "low aaf1a4ff7a81a2e21ebf19cb9641ac85ea1dcea5...HEAD"
+      }
+     }
+    ]
+   },
+   "parent_tool_use_id": null
+  },
+  {
+   "type": "system",
+   "subtype": "task_started",
+   "tool_use_id": "toolu_0181hZUEJgxPnevrQs22w7CN",
+   "description": "/code-review",
+   "task_type": "local_agent",
+   "prompt": "Review target: `aaf1a4ff7a81a2e21ebf19cb9641ac85ea1dcea5...HEAD`\n\n`low effort → 1 diff pass (bugs) → no verify → ≤4 findings`\n\n## Turn 1 — read\n\nOne tool call: …(줄임)"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "content": [
+     {
+      "type": "tool_use",
+      "id": "toolu_01CrbWG2oKY7DMPoeRZ8rB5i",
+      "name": "Bash",
+      "input": {
+       "command": "git diff aaf1a4ff7a81a2e21ebf19cb9641ac85ea1dcea5...HEAD -- . ':(exclude)test/*' ':(exclude)spec/*' ':(exclude)__tests__/*' ':(exclude)*_test.*' ':(exclude)*.test.*' ':(exclude)fixtures/*' ':(exclude)testdata/*'; git diff HEAD -- . ':(exclude)test/*' ':(exclude)spec/*' ':(exclude)__tests__/*' ':(exclude)*_test.*' ':(exclude)*.test.*' ':(exclude)fixtures/*' ':(exclude)testdata/*'",
+       "description": "Show diff of committed and uncommitted changes excluding test files"
+      }
+     }
+    ]
+   },
+   "parent_tool_use_id": "toolu_0181hZUEJgxPnevrQs22w7CN"
+  },
+  {
+   "type": "user",
+   "message": {
+    "content": [
+     {
+      "type": "tool_result",
+      "tool_use_id": "toolu_01CrbWG2oKY7DMPoeRZ8rB5i",
+      "content": "(Bash completed with no output)",
+      "is_error": false
+     }
+    ]
+   },
+   "parent_tool_use_id": "toolu_0181hZUEJgxPnevrQs22w7CN"
+  },
+  {
+   "type": "system",
+   "subtype": "task_notification",
+   "tool_use_id": "toolu_0181hZUEJgxPnevrQs22w7CN",
+   "status": "completed",
+   "summary": "/code-review"
+  },
+  {
+   "type": "user",
+   "message": {
+    "content": [
+     {
+      "type": "tool_result",
+      "tool_use_id": "toolu_0181hZUEJgxPnevrQs22w7CN",
+      "content": "<tools-used-before-summary>Bash</tools-used-before-summary>\nSkill \"code-review\" completed (forked execution).\n\nResult:\n(none)\n\nThe diff for `aaf1a4ff...HEAD` plus the uncommitted changes is empty once test, spec, fixture, and testdata paths are excluded, so there is no non-test hunk to review. The b…(줄임)"
+     }
+    ]
+   },
+   "parent_tool_use_id": null,
+   "tool_use_result": {
+    "success": true,
+    "commandName": "code-review",
+    "status": "forked",
+    "result": "(none)\n\nThe diff for `aaf1a4ff...HEAD` plus the uncommitted changes is empty once test, spec, fixture, and testdata paths are excluded, so there is no non-test hunk to review. The branch's only commit after `init` is `c6d88e2 test: add sum test`, which is consistent with that.",
+    "toolsUsedLine": "<tools-used-before-summary>Bash</tools-used-before-summary>"
+   }
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "content": [
+     {
+      "type": "text",
+      "text": "The diff for `aaf1a4ff...HEAD` plus the uncommitted changes is empty once test, spec, fixture, and testdata paths are excluded, so there is no non-test hunk to review. The branch's only commit after `init` is `c6d88e2 test: add sum test`, which is consistent with that."
+     }
+    ]
+   },
+   "parent_tool_use_id": null
+  },
+  {
+   "type": "result",
+   "subtype": "success",
+   "is_error": false,
+   "num_turns": 2,
+   "result": "The diff for `aaf1a4ff...HEAD` plus the uncommitted changes is empty once test, spec, fixture, and testdata paths are excluded, so there is no non-test hunk to review. The branch's only commit after `init` is `c6d88e2 test: add sum test`, which is consistent with that.",
+   "session_id": "00000000-0000-4000-8000-000000000001",
+   "total_cost_usd": 0.00274243,
+   "usage": {
+    "input_tokens": 4,
+    "output_tokens": 213,
+    "cache_read_input_tokens": 19613,
+    "cache_creation_input_tokens": 1936
+   },
+   "modelUsage": {
+    "claude-haiku-5-5": {
+     "inputTokens": 1261,
+     "outputTokens": 797,
+     "cacheReadInputTokens": 31338,
+     "cacheCreationInputTokens": 14074,
+     "costUSD": 0.00274243
+    }
+   },
+   "permission_denials": [],
+   "terminal_reason": "completed"
+  }
+ ]
+}

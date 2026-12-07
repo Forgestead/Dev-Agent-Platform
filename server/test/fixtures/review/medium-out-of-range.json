@@ -1,0 +1,253 @@
+{
+ "note": "medium 정상: 기준이 개발 브랜치 — origin/HEAD...HEAD 도 읽어 범위 밖 파일(median.js)의 지적이 섞였다",
+ "cwd": "/tmp/review-fixture/work",
+ "level": "medium",
+ "base": "c3a12f42315c48ad101b4899f7a2be5e35ad765f",
+ "messages": [
+  {
+   "type": "system",
+   "subtype": "init",
+   "cwd": "/tmp/review-fixture/work",
+   "session_id": "00000000-0000-4000-8000-000000000001",
+   "tools": [
+    "Bash",
+    "Glob",
+    "Grep",
+    "ListAgents",
+    "McpTaskCheck",
+    "Monitor",
+    "Read",
+    "ReportFindings",
+    "Skill",
+    "TaskStop",
+    "ToolSearch"
+   ],
+   "mcp_servers": [],
+   "model": "claude-haiku-5-5",
+   "permissionMode": "dontAsk",
+   "slash_commands": [
+    "code-review",
+    "simplify",
+    "compact",
+    "init",
+    "security-review"
+   ],
+   "apiKeySource": "none",
+   "claude_code_version": "2.1.337"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "content": [
+     {
+      "type": "tool_use",
+      "id": "toolu_01SYxDeqRh9BQcHUHYrTigK9",
+      "name": "Skill",
+      "input": {
+       "skill": "code-review",
+       "args": "medium c3a12f42315c48ad101b4899f7a2be5e35ad765f...HEAD"
+      }
+     }
+    ]
+   },
+   "parent_tool_use_id": null
+  },
+  {
+   "type": "system",
+   "subtype": "task_started",
+   "tool_use_id": "toolu_01SYxDeqRh9BQcHUHYrTigK9",
+   "description": "/code-review",
+   "task_type": "local_agent",
+   "prompt": "Review target: `c3a12f42315c48ad101b4899f7a2be5e35ad765f...HEAD`\n\n`high effort → 4 inline angles (bugs + conventions) → dedup (no verify) → ≤10 findings`\n\nYou a…(줄임)"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "content": [
+     {
+      "type": "tool_use",
+      "id": "toolu_01KrLNKDLSSCxU9mYEJicAa4",
+      "name": "Bash",
+      "input": {
+       "command": "git diff origin/HEAD...HEAD 2>&1 | head -500; echo \"---\"; git status --short; git log --oneline -5",
+       "description": "Get branch diff against default branch"
+      }
+     }
+    ]
+   },
+   "parent_tool_use_id": "toolu_01SYxDeqRh9BQcHUHYrTigK9"
+  },
+  {
+   "type": "user",
+   "message": {
+    "content": [
+     {
+      "type": "tool_result",
+      "tool_use_id": "toolu_01KrLNKDLSSCxU9mYEJicAa4",
+      "content": "diff --git a/median.js b/median.js\nnew file mode 100644\nindex 0000000..441b4f8\n--- /dev/null\n+++ b/median.js\n@@ -0,0 +1,6 @@\n+function median(xs) {\n+  const s = xs.sort();\n+  return s[s.length / 2];\n+}\n+\n+module.exports = { median };\ndiff --git a/stats.js b/stats.js\nindex 13b06f1..ce32ec4 100644\n--- a/stats.js\n+++ b/stats.js\n@@ -5,4 +5,10 @@ function sum(xs) {\n   return s;\n }\n \n-module.exports = { sum };\n+function mean(xs) {\n+  let s = 0;\n+  for (let i = 0; i <= xs.length; i++) s += xs[i];\n+  return s / xs.length;\n+}\n+\n+module.exports = { sum, mean };\n---\n18cb02d feat: add mean\nc3a12f4 feat: add median\ne530330 init",
+      "is_error": false
+     }
+    ]
+   },
+   "parent_tool_use_id": "toolu_01SYxDeqRh9BQcHUHYrTigK9"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "content": [
+     {
+      "type": "tool_use",
+      "id": "toolu_01K1vKkuAk8MraB624H5Rigf",
+      "name": "Bash",
+      "input": {
+       "command": "git diff c3a12f42315c48ad101b4899f7a2be5e35ad765f...HEAD --stat; git diff c3a12f42315c48ad101b4899f7a2be5e35ad765f...HEAD",
+       "description": "Show diff from the review base commit to HEAD"
+      }
+     }
+    ]
+   },
+   "parent_tool_use_id": "toolu_01SYxDeqRh9BQcHUHYrTigK9"
+  },
+  {
+   "type": "user",
+   "message": {
+    "content": [
+     {
+      "type": "tool_result",
+      "tool_use_id": "toolu_01K1vKkuAk8MraB624H5Rigf",
+      "content": " stats.js | 8 +++++++-\n 1 file changed, 7 insertions(+), 1 deletion(-)\ndiff --git a/stats.js b/stats.js\nindex 13b06f1..ce32ec4 100644\n--- a/stats.js\n+++ b/stats.js\n@@ -5,4 +5,10 @@ function sum(xs) {\n   return s;\n }\n \n-module.exports = { sum };\n+function mean(xs) {\n+  let s = 0;\n+  for (let i = 0; i <= xs.length; i++) s += xs[i];\n+  return s / xs.length;\n+}\n+\n+module.exports = { sum, mean };",
+      "is_error": false
+     }
+    ]
+   },
+   "parent_tool_use_id": "toolu_01SYxDeqRh9BQcHUHYrTigK9"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "content": [
+     {
+      "type": "tool_use",
+      "id": "toolu_013ZeQ9SFARGhVgH5yqGWWH9",
+      "name": "Bash",
+      "input": {
+       "command": "cat -n stats.js; echo ---; cat -n median.js; echo ---; ls -la; git ls-files; find . -name 'CLAUDE*' -not -path './.git/*'; grep -rn \"mean\\|median\\|require(\" --include=*.js . | grep -v '.git/'",
+       "description": "Read stats.js and median.js, check callers and CLAUDE.md"
+      }
+     }
+    ]
+   },
+   "parent_tool_use_id": "toolu_01SYxDeqRh9BQcHUHYrTigK9"
+  },
+  {
+   "type": "user",
+   "message": {
+    "content": [
+     {
+      "type": "tool_result",
+      "tool_use_id": "toolu_013ZeQ9SFARGhVgH5yqGWWH9",
+      "content": "     1\tfunction sum(xs) {\n     2\t  if (!Array.isArray(xs)) throw new TypeError('xs must be an array');\n     3\t  let s = 0;\n     4\t  for (let i = 0; i < xs.length; i++) s += xs[i];\n     5\t  return s;\n     6\t}\n     7\t\n     8\tfunction mean(xs) {\n     9\t  let s = 0;\n    10\t  for (let i = 0; i <= xs.length; i++) s += xs[i];\n    11\t  return s / xs.length;\n    12\t}\n    13\t\n    14\tmodule.exports = { sum, mean };\n---\n     1\tfunction median(xs) {\n     2\t  const s = xs.sort();\n     3\t  return s[s.length / 2];\n     4\t}\n     5\t\n     6\tmodule.exports = { median };\n---\ntotal 24\ndrwxr-xr-x@  7 user  staff  224 12월  7 09:33 .\ndrwx------@  4 user  staff  128 12월  7 09:33 ..\ndrwxr-xr-x@  3 user  staff   96 12월  7 09:33 .claude\ndrwxr-xr-x@ 13 user  staff  416 12월  7 09:33 .git\n-rw-r--r--@  1 user  staff  154 12월  7 09:33 CLAUDE.md\n-rw-r--r--@  1 user  staff  103 12월  7 09:33 median.js\n-rw-r--r--…(줄임)",
+      "is_error": false
+     }
+    ]
+   },
+   "parent_tool_use_id": "toolu_01SYxDeqRh9BQcHUHYrTigK9"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "content": [
+     {
+      "type": "tool_use",
+      "id": "toolu_01To4QEKUZiVg1QQ57SQwEyT",
+      "name": "Bash",
+      "input": {
+       "command": "cat -n CLAUDE.md",
+       "description": "Read repo-root CLAUDE.md"
+      }
+     }
+    ]
+   },
+   "parent_tool_use_id": "toolu_01SYxDeqRh9BQcHUHYrTigK9"
+  },
+  {
+   "type": "user",
+   "message": {
+    "content": [
+     {
+      "type": "tool_result",
+      "tool_use_id": "toolu_01To4QEKUZiVg1QQ57SQwEyT",
+      "content": "     1\t# Rules\n     2\t\n     3\t- Every exported function in `stats.js` must throw `TypeError` when given a non-array argument. Never return `NaN` or `undefined` for bad input.",
+      "is_error": false
+     }
+    ]
+   },
+   "parent_tool_use_id": "toolu_01SYxDeqRh9BQcHUHYrTigK9"
+  },
+  {
+   "type": "system",
+   "subtype": "task_notification",
+   "tool_use_id": "toolu_01SYxDeqRh9BQcHUHYrTigK9",
+   "status": "completed",
+   "summary": "/code-review"
+  },
+  {
+   "type": "user",
+   "message": {
+    "content": [
+     {
+      "type": "tool_result",
+      "tool_use_id": "toolu_01SYxDeqRh9BQcHUHYrTigK9",
+      "content": "<tools-used-before-summary>Bash</tools-used-before-summary>\nSkill \"code-review\" completed (forked execution).\n\nResult:\n```json\n[\n  {\n    \"file\": \"stats.js\",\n    \"line\": 10,\n    \"summary\": \"mean() returns NaN for every non-empty array, so mean([1, 2, 3]) gives NaN instead of 2. The loop condition `i …(줄임)"
+     }
+    ]
+   },
+   "parent_tool_use_id": null,
+   "tool_use_result": {
+    "success": true,
+    "commandName": "code-review",
+    "status": "forked",
+    "result": "```json\n[\n  {\n    \"file\": \"stats.js\",\n    \"line\": 10,\n    \"summary\": \"mean() returns NaN for every non-empty array, so mean([1, 2, 3]) gives NaN instead of 2. The loop condition `i <= xs.length` runs one step past the end and adds `xs[xs.length]`, which is undefined. Fix: change the condition to `i < xs.length`.\",\n    \"failure_scenario\": \"mean([1, 2, 3]) → loop adds xs[3] (undefined) → s = NaN → returns NaN. Any caller of mean() gets NaN for every valid input.\",\n    \"severity\": \"important\"\n  },\n  {\n    \"file\": \"stats.js\",\n    \"line\": 8,\n    \"summary\": \"mean() has no `Array.isArray` check, which breaks the repo CLAUDE.md rule: \\\"Every exported function in `stats.js` must throw `TypeError` when given a non-array argument. Never return `NaN` or `undefined` for bad input.\\\" Non-array input can return NaN, and an empty array also returns NaN (0/0). Fix: add `if (!Array.isArray(xs)) throw new TypeError('xs must be an array');` as the first line, mirroring sum(), and decide how empty arrays are handled (throw, or document a defined result).\",\n    \"failure_scenario\": \"mean(5) → 5.length is undefined, the loop doesn't run, and 0 / undefined returns NaN instead of throwing TypeError. mean('abc') → string concatenation, then division returns NaN. mean([]) → 0/0 returns NaN.\",\n    \"severity\": \"nit\"\n  },\n  {\n    \"file\": \"median.js\",\n    \"line\": 3,\n    \"summary\": \"median() indexes with `s.length / 2`, which is fractional for odd-length arrays and not a valid middle element for even-length arrays. It returns undefined or the wrong element, and it never averages the two middle values for even lengths. This is outside the named range (c3a12f4...HEAD), since the file came in with c3a12f4, but it is in the origin/HEAD diff. Fix: use `Math.floor(s.length / 2)` and average the two middle values when the length is even.\",\n    \"failure_scenario\": \"median([1, 2, 3]) → s[1.5] → undefined. median([1, 2, 3, 4]) → s[2] = 3 instead of 2.5.\",\n    \"severity\": \"pre_existing\"\n  },\n  {\n    \"file\": \"median.js\",\n    \"line\": 2,\n    \"summary\": \"median() calls `xs.sort()` with no comparator, so it sorts lexicographically rather than numerically. Numeric arrays give wrong order, and the function also mutates the caller's array in place. This is outside the named range (c3a12f4...HEAD). Fix: use `const s = [...xs].sort((a, b) => a - b);`.\",\n    \"failure_scenario\": \"median([10, 9, 1]) → sorted as [1, 10, 9] → middle value 10 instead of 9. The caller's array is also reordered as a side effect.\",\n    \"severity\": \"pre_existing\"\n  }\n]\n```",
+    "toolsUsedLine": "<tools-used-before-summary>Bash</tools-used-before-summary>"
+   }
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "content": [
+     {
+      "type": "text",
+      "text": "```json\n[\n  {\n    \"file\": \"stats.js\",\n    \"line\": 10,\n    \"summary\": \"mean() returns NaN for every non-empty array, so mean([1, 2, 3]) gives NaN instead of 2. The loop condition `i <= xs.length` runs one step past the end and adds `xs[xs.length]`, which is undefined. Fix: change the condition to `i < xs.length`.\",\n    \"failure_scenario\": \"mean([1, 2, 3]) → loop adds xs[3] (undefined) → s = NaN → returns NaN. Any caller of mean() gets NaN for every valid input.\",\n    \"severity\": \"important\"\n  },\n  {\n    \"file\": \"stats.js\",\n    \"line\": 8,\n    \"summary\": \"mean() has no `Array.isArray` check, which breaks the repo CLAUDE.md rule: \\\"Every exported function in `stats.js` must throw `TypeError` when given a non-array argument. Never return `NaN` or `undefined` for bad input.\\\" Non-array input can return NaN, and an empty array also returns NaN (0/0). Fix: add `if (!Array.isArray(xs)) throw new TypeError('xs must be an array');` as the first line, mirroring sum(), and decide how empty arrays are handled (throw, or document a defined result).\",\n    \"failure_scenario\": \"mean(5) → 5.length is undefined, the loop doesn't run, and 0 / undefined returns NaN instead of throwing TypeError. mean('abc') → string concatenation, then division returns NaN. mean([]) → 0/0 returns NaN.\",\n    \"severity\": \"nit\"\n  },\n  {\n    \"file\": \"median.js\",\n    \"line\": 3,\n    \"summary\": \"median() indexes with `s.length / 2`, which is fractional for odd-length arrays and not a valid middle element for even-length arrays. It returns undefined or the wrong element, and it never averages the two middle values for even lengths. This is outside the named range (c3a12f4...HEAD), since the file came in with c3a12f4, but it is in the origin/HEAD diff. Fix: use `Math.floor(s.length / 2)` and average the two middle values when the length is even.\",\n    \"failure_scenario\": \"median([1, 2, 3]) → s[1.5] → undefined. median([1, 2, 3, 4]) → s[2] = 3 instead of 2.5.\",\n    \"severity\": \"pre_existing\"\n  },\n  {\n    \"file\": \"median.js\",\n    \"line\": 2,\n    \"summary\": \"median() calls `xs.sort()` with no comparator, so it sorts lexicographically rather than numerically. Numeric arrays give wrong order, and the function also mutates the caller's array in place. This is outside the named range (c3a12f4...HEAD). Fix: use `const s = [...xs].sort((a, b) => a - b);`.\",\n    \"failure_scenario\": \"median([10, 9, 1]) → sorted as [1, 10, 9] → middle value 10 instead of 9. The caller's array is also reordered as a side effect.\",\n    \"severity\": \"pre_existing\"\n  }\n]\n```"
+     }
+    ]
+   },
+   "parent_tool_use_id": null
+  },
+  {
+   "type": "result",
+   "subtype": "success",
+   "is_error": false,
+   "num_turns": 2,
+   "result": "```json\n[\n  {\n    \"file\": \"stats.js\",\n    \"line\": 10,\n    \"summary\": \"mean() returns NaN for every non-empty array, so mean([1, 2, 3]) gives NaN instead of 2. The loop condition `i <= xs.length` runs one step past the end and adds `xs[xs.length]`, which is undefined. Fix: change the condition to `i < xs.length`.\",\n    \"failure_scenario\": \"mean([1, 2, 3]) → loop adds xs[3] (undefined) → s = NaN → returns NaN. Any caller of mean() gets NaN for every valid input.\",\n    \"severity\": \"important\"\n  },\n  {\n    \"file\": \"stats.js\",\n    \"line\": 8,\n    \"summary\": \"mean() has no `Array.isArray` check, which breaks the repo CLAUDE.md rule: \\\"Every exported function in `stats.js` must throw `TypeError` when given a non-array argument. Never return `NaN` or `undefined` for bad input.\\\" Non-array input can return NaN, and an empty array also returns NaN (0/0). Fix: add `if (!Array.isArray(xs)) throw new TypeError('xs must be an array');` as the first line, mirroring sum(), and decide how empty arrays are handled (throw, or document a defined result).\",\n    \"failure_scenario\": \"mean(5) → 5.length is undefined, the loop doesn't run, and 0 / undefined returns NaN instead of throwing TypeError. mean('abc') → string concatenation, then division returns NaN. mean([]) → 0/0 returns NaN.\",\n    \"severity\": \"nit\"\n  },\n  {\n    \"file\": \"median.js\",\n    \"line\": 3,\n    \"summary\": \"median() indexes with `s.length / 2`, which is fractional for odd-length arrays and not a valid middle element for even-length arrays. It returns undefined or the wrong element, and it never averages the two middle values for even lengths. This is outside the named range (c3a12f4...HEAD), since the file came in with c3a12f4, but it is in the origin/HEAD diff. Fix: use `Math.floor(s.length / 2)` and average the two middle values when the length is even.\",\n    \"failure_scenario\": \"median([1, 2, 3]) → s[1.5] → undefined. median([1, 2, 3, 4]) → s[2] = 3 instead of 2.5.\",\n    \"severity\": \"pre_existing\"\n  },\n  {\n    \"file\": \"median.js\",\n    \"line\": 2,\n    \"summary\": \"median() calls `xs.sort()` with no comparator, so it sorts lexicographically rather than numerically. Numeric arrays give wrong order, and the function also mutates the caller's array in place. This is outside the named range (c3a12f4...HEAD). Fix: use `const s = [...xs].sort((a, b) => a - b);`.\",\n    \"failure_scenario\": \"median([10, 9, 1]) → sorted as [1, 10, 9] → middle value 10 instead of 9. The caller's array is also reordered as a side effect.\",\n    \"severity\": \"pre_existing\"\n  }\n]\n```",
+   "session_id": "00000000-0000-4000-8000-000000000001",
+   "total_cost_usd": 0.00480565,
+   "usage": {
+    "input_tokens": 4,
+    "output_tokens": 1139,
+    "cache_read_input_tokens": 19617,
+    "cache_creation_input_tokens": 2862
+   },
+   "modelUsage": {
+    "claude-haiku-5-5": {
+     "inputTokens": 1260,
+     "outputTokens": 4749,
+     "cacheReadInputTokens": 70350,
+     "cacheCreationInputTokens": 11096,
+     "costUSD": 0.00480565
+    }
+   },
+   "permission_denials": [],
+   "terminal_reason": "completed"
+  }
+ ]
+}

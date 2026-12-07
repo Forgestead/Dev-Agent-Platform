@@ -1,5 +1,7 @@
 import { type Options, query as sdkQuery, type SpawnedProcess, type SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 import { spawn as nodeSpawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { basename } from 'node:path';
 
 import pkg from '../../../package.json' with { type: 'json' };
@@ -8,6 +10,7 @@ import type { EnvMap } from '../../config/env.ts';
 import { log } from '../../log.ts';
 import { cleanEnv } from '../../platform/child-env.ts';
 import { emptyGhConfigDir } from '../../platform/credential-block.ts';
+import { deadline } from '../../platform/deadline.ts';
 import { CallStats, type PortHealth, type TestResult } from '../../platform/port-health.ts';
 import { killOrphansOf, killTree } from '../../platform/process-tree.ts';
 import type { AgentSettings } from '../../setting/agent-settings.ts';
@@ -29,10 +32,11 @@ import {
   UsageLimitError,
 } from '../coding-agent.ts';
 import { findClaude } from './locator.ts';
-import { probeVersion } from './probe.ts';
+import { parseVersion, probeVersion } from './probe.ts';
+import { type LimitSignal, type PassRun, runReview } from './review.ts';
 import { sessionEnv } from './session-env.ts';
-import { parseResult, RunStream, type StreamMessage } from './stream.ts';
-import { ASK_INTERNAL_TOOLS, allowList, askFreeNames, disallowedTools, permissionMode, skillStageKey, stageNote } from './tools.ts';
+import { parseResult, RunStream, type StreamMessage, withModelUsage } from './stream.ts';
+import { ASK_INTERNAL_TOOLS, allowList, askFreeNames, disallowedTools, permissionMode, REVIEW_TOOLS, skillStageKey, stageNote } from './tools.ts';
 
 /**
  * Claude Agent SDK 로 만든 코딩 에이전트. 세션은 **사용자가 설치한 Claude Code** 를 띄워 돌린다
@@ -72,8 +76,11 @@ export interface McpSelection {
 /** SDK `query` 중 엔진이 쓰는 부분. */
 export interface QueryHandle extends AsyncIterable<unknown> {
   interrupt?: () => Promise<unknown>;
+  /** 이 세션에서 쓸 수 있는 슬래시 명령(`reviewSupport` 가 묻는다). `builtin` 은 Claude Code 자신의 명령일 때만 true. */
+  supportedCommands?: () => Promise<readonly { readonly name: string; readonly builtin?: boolean }[]>;
 }
-export type QueryFn = (params: { prompt: string; options: Options }) => QueryHandle;
+/** `prompt` 가 글이면 그 한 번의 실행, 스트림이면 입력을 기다리는 세션(`reviewSupport` 는 아무것도 보내지 않는 스트림을 준다). */
+export type QueryFn = (params: { prompt: string | AsyncIterable<never>; options: Options }) => QueryHandle;
 export type SpawnFn = (options: SpawnOptions) => SpawnedProcess & { readonly pid?: number; readonly stderr?: NodeJS.ReadableStream | null };
 
 export interface Timing {
@@ -88,6 +95,11 @@ export interface Timing {
 }
 
 const DEFAULT_TIMING: Timing = { tickMs: 1000, killGraceMs: 5000, stopGraceMs: 10_000, resultGraceMs: 30_000 };
+
+/** `/code-review` 가 있는지 묻는 상한(실측: 0.4초에 답한다). 넘으면 모르는 것으로 본다. */
+const SUPPORT_TIMEOUT_MS = 15_000;
+/** Claude Code 의 내장 리뷰 명령. */
+const REVIEW_COMMAND = 'code-review';
 
 export interface ClaudeAgentDeps {
   readonly config: AgentConfig;
@@ -108,6 +120,8 @@ export interface ClaudeAgentDeps {
   readonly timing?: Partial<Timing>;
   readonly killTree?: (pid: number) => Promise<void>;
   readonly killOrphansOf?: (pid: number, startedAt: number) => Promise<unknown>;
+  /** `reviewSupport()` 가 답을 기다리는 상한. */
+  readonly supportTimeoutMs?: number;
 }
 
 /** 실행 한 건(대체 실행까지 포함)의 상태. */
@@ -130,6 +144,28 @@ interface ChildState {
   onExit: (() => void) | null;
 }
 
+/** `#runOnce` 한 번. */
+interface Once {
+  readonly request: RunRequest;
+  readonly run: ActiveRun;
+  readonly stage: Stage;
+  readonly resume: boolean;
+  readonly model: string;
+  readonly effort: string;
+  /**
+   * PR 리뷰의 한 차례(REVIEW 단계)일 때만. 스트림 메시지를 모으고(감지기가 본다), 한도를 예외로 던지지 않고 돌려주고,
+   * 토큰을 포크 안의 호출까지 합쳐 센다. `skill` 이면 `/code-review` 를 부를 수 있게 `Skill` 도구를 켠다.
+   */
+  readonly review?: { readonly skill: boolean; readonly messages: StreamMessage[] };
+}
+
+interface OnceOutcome {
+  readonly result: RunResult;
+  readonly modelMissing: boolean;
+  /** 한도 신호를 봤으면(리뷰 차례만 — 다른 실행은 예외로 던진다). */
+  readonly limit: LimitSignal | null;
+}
+
 const STDERR_KEEP = 16_000;
 const MCP_NOTE = '\nMCP 도구는 원인 확인·재현·검증에만 쓰고, 조회 실패가 작업을 막지 않게 하세요.';
 
@@ -143,6 +179,9 @@ export class ClaudeSdkAgent implements CodingAgent {
   readonly #stats: CallStats;
   readonly #active = new Map<string, ActiveRun>();
   #cliVersion: string | null = null;
+  /** `/code-review` 를 쓸 수 있는가 — 답을 얻은 값만 기억한다(모르는 것은 다음에 다시 묻는다). */
+  #reviewSupport: boolean | null = null;
+  #supportProbe: Promise<boolean | null> | null = null;
 
   constructor(deps: ClaudeAgentDeps) {
     this.#deps = deps;
@@ -160,14 +199,24 @@ export class ClaudeSdkAgent implements CodingAgent {
     const summary = running > 0 ? `세션 ${running}개 실행 중` : this.#stats.everCalled() ? '대기(최근 실행 정상)' : '대기(아직 실행 없음)';
     const health = this.#stats.health(PROVIDER, 'ok', summary);
     const details: Record<string, unknown> = { ...health.details, cli: this.#executable(), running, sdk: SDK_VERSION };
+    // 이 SDK 가 짝으로 삼는 Claude Code 버전(리뷰 감지기도 그 버전의 스트림 기준이다) — 설치 점검이 실제 버전과 견준다
+    const expected = expectedClaudeCodeVersion();
+    if (expected !== null) {
+      details.expectedCliVersion = expected;
+    }
     if (this.#cliVersion !== null) {
       details.cliVersion = this.#cliVersion;
     }
     return { ...health, details };
   }
 
-  selfTest(): Promise<TestResult> {
-    return probeVersion(this.#executable());
+  async selfTest(): Promise<TestResult> {
+    const result = await probeVersion(this.#executable());
+    if (result.ok) {
+      // 세션을 돌리기 전에도 실행 파일의 버전을 안다
+      this.#cliVersion = parseVersion(result.message) ?? this.#cliVersion;
+    }
+    return result;
   }
 
   kill(sessionId: string): boolean {
@@ -185,13 +234,134 @@ export class ClaudeSdkAgent implements CodingAgent {
     return sessionId === null ? null : (this.#active.get(sessionId)?.info ?? null);
   }
 
-  /** PR 리뷰 — 3.6.0 에서 채운다(`agent/claude/review.ts`). */
-  async review(_request: ReviewRequest): Promise<ReviewRun> {
-    throw new AgentError('claude(agent) 리뷰 미구현');
+  /**
+   * PR 리뷰. 차례를 잇고 결과를 가리는 일은 `review.ts`(`runReview`)가 하고, 여기는 세션을 돌리는 손(`ReviewHost`)을 준다.
+   * 요청의 `sessionId` 하나로 모든 차례를 묶는다 — `kill`·`runInfo` 가 지금 도는 차례에 닿는다.
+   */
+  async review(request: ReviewRequest): Promise<ReviewRun> {
+    if (this.#active.has(request.sessionId)) {
+      throw new AgentError('claude(agent) 실행 실패: 같은 세션의 실행이 아직 끝나지 않았습니다.');
+    }
+    const started = this.#now();
+    const reviewModel = this.#stageModel('REVIEW');
+    // 차례 사이에도 실행 중으로 보이게 처음부터 정보를 둔다(차례가 돌 때는 그 차례의 모델로 바뀐다)
+    const run: ActiveRun = { killed: false, info: { ...reviewModel, stage: 'REVIEW', startedAt: started }, stop: null };
+    this.#active.set(request.sessionId, run);
+    try {
+      const reviewed = await runReview(
+        {
+          pass: async (spec): Promise<PassRun> => {
+            const messages: StreamMessage[] = [];
+            const outcome = await this.#runOnce({
+              request: { cwd: request.cwd, sessionId: spec.sessionId, resume: false, prompt: spec.prompt, listener: request.listener ?? null, stage: 'REVIEW' },
+              run,
+              stage: 'REVIEW',
+              resume: false,
+              model: spec.model,
+              effort: spec.effort,
+              review: { skill: spec.skill, messages },
+            });
+            return { result: outcome.result, messages, modelMissing: outcome.modelMissing, limit: outcome.limit };
+          },
+          support: () => this.reviewSupport(),
+          models: () => reviewModel,
+          fallbackModel: FALLBACK_MODEL,
+          modelUnavailable: isModelUnavailable,
+          noteLimit: (limit) => this.#noteLimit(limit),
+          killed: () => run.killed,
+          newId: randomUUID,
+        },
+        request,
+      );
+      this.#stats.ok(this.#now() - started);
+      return reviewed;
+    } catch (e) {
+      // 사용자 중단과 사용량 한도는 연동의 "실패"가 아니다
+      if (!run.killed && !(e instanceof UsageLimitError)) {
+        this.#stats.error(e);
+      }
+      throw e;
+    } finally {
+      this.#active.delete(request.sessionId);
+    }
   }
 
+  /**
+   * `/code-review`(Claude Code 자신의 명령)를 쓸 수 있는가. 토큰을 쓰지 않는다: 아무 입력도 보내지 않는 세션을 띄워 명령 목록만 묻고 끊는다
+   * (실측: 0.4초에 답, assistant·result 메시지 없음). 답을 얻은 값만 기억한다 — 못 얻었으면(Claude Code 를 못 띄움·상한) null 이고 다음에 다시 묻는다.
+   * 같은 때 들어온 물음은 하나로 합친다.
+   */
   async reviewSupport(): Promise<boolean | null> {
-    return null;
+    if (this.#reviewSupport !== null) {
+      return this.#reviewSupport;
+    }
+    this.#supportProbe ??= this.#probeSupport().finally(() => {
+      this.#supportProbe = null;
+    });
+    const answer = await this.#supportProbe;
+    if (answer !== null) {
+      this.#reviewSupport = answer;
+    }
+    return answer;
+  }
+
+  async #probeSupport(): Promise<boolean | null> {
+    const limit = deadline(this.#deps.supportTimeoutMs ?? SUPPORT_TIMEOUT_MS);
+    const controller = new AbortController();
+    const child: ChildState = { pid: undefined, spawned: false, spawnedAt: 0, stderr: '', exited: false, exitCode: null, signal: null, onExit: null };
+    // 아무것도 내지 않는 입력 — 끊을 때 풀어 준다
+    const release = Promise.withResolvers<void>();
+    const silent = (async function* (): AsyncGenerator<never> {
+      await release.promise;
+    })();
+    let drained: Promise<void> = Promise.resolve();
+    try {
+      // 리뷰 세션과 같은 옵션·환경으로 묻는다(다른 설정으로 물으면 답이 달라질 수 있다 — 슬래시 명령을 끄면 명령이 없다)
+      const options: Options = {
+        ...this.#reviewIsolation(true),
+        cwd: tmpdir(),
+        pathToClaudeCodeExecutable: this.#executable(),
+        env: sessionEnv(cleanEnv(this.#deps.osEnv ?? process.env), { port: this.#deps.port, teams: false, timeoutMs: 0, blockCredentials: emptyGhConfigDir() }),
+        abortController: controller,
+        spawnClaudeCodeProcess: (spawnOptions) => this.#track(child, Date.now(), this.#spawn(spawnOptions)),
+        strictMcpConfig: true,
+        disallowedTools: disallowedTools('REVIEW', false, false, false),
+        allowedTools: [...REVIEW_TOOLS],
+        permissionMode: permissionMode(null, 'REVIEW', false),
+      };
+      const handle = this.#query({ prompt: silent, options });
+      // 메시지를 읽어 주지 않으면 SDK 가 답을 내지 못한다. 끊으면 스트림이 예외로 끝난다(`Operation aborted`) — 삼킨다
+      drained = (async () => {
+        try {
+          for await (const _ of handle) {
+            // 입력을 보내지 않으니 init 말고는 올 것이 없다
+          }
+        } catch {
+          // 끊겨서 끝난 것
+        }
+      })();
+      const ask = handle.supportedCommands?.bind(handle);
+      if (ask === undefined) {
+        return null;
+      }
+      const expired = new Promise<null>((resolve) => limit.signal.addEventListener('abort', () => resolve(null)));
+      const commands = await Promise.race([ask(), expired]);
+      return commands === null ? null : commands.some((c) => c.name === REVIEW_COMMAND && c.builtin === true);
+    } catch (e) {
+      log.warn(`claude(agent) /code-review 확인 실패: ${e instanceof Error ? e.name : typeof e}`);
+      return null;
+    } finally {
+      limit.clear();
+      release.resolve();
+      controller.abort();
+      const gave = Promise.withResolvers<void>();
+      const timer = setTimeout(() => gave.resolve(), this.#timing.stopGraceMs);
+      await Promise.race([drained, gave.promise]);
+      clearTimeout(timer);
+      if (child.pid !== undefined && !child.exited) {
+        await (this.#deps.killTree ?? killTree)(child.pid);
+      }
+    }
   }
 
   async run(request: RunRequest): Promise<RunResult> {
@@ -228,9 +398,7 @@ export class ClaudeSdkAgent implements CodingAgent {
   /** 단계의 모델로 실행하고, 그 모델을 쓸 수 없으면 같은 세션을 이어 대체 모델로 한 번 더 실행한다. */
   async #withFallback(request: RunRequest, run: ActiveRun): Promise<RunResult> {
     const stage = request.stage ?? 'ANALYZE';
-    const models = this.#deps.settings.models();
-    let model = stage === 'VERIFY' ? models.verifyModel : stage === 'ANALYZE' ? models.designModel : models.devModel;
-    let effort = stage === 'VERIFY' ? models.verifyEffort : stage === 'ANALYZE' ? models.designEffort : models.devEffort;
+    let { model, effort } = this.#stageModel(stage);
     const overrides = request.overrides ?? null;
     if (!blank(overrides?.model)) {
       model = overrides!.model!.trim();
@@ -239,24 +407,53 @@ export class ClaudeSdkAgent implements CodingAgent {
       effort = overrides!.effort!.trim();
     }
 
-    const first = await this.#runOnce(request, run, stage, request.resume, model, effort);
+    const first = await this.#runOnce({ request, run, stage, resume: request.resume, model, effort });
     const unavailable = first.modelMissing || isModelUnavailable(first.result.text);
     if (!first.result.error || !unavailable || model.toLowerCase() === FALLBACK_MODEL) {
       return first.result;
     }
     emit(request.listener, 'ERROR', `⚠ 모델 '${model}' 사용 불가(권한 없음 또는 미지원) → '${FALLBACK_MODEL}' 로 대체 실행`, first.result.text);
     // 거부된 실행도 세션 파일은 만든다. 같은 id 로 새로 시작하면 "already in use" 로 거부되므로 이어서 실행한다(실측)
-    return (await this.#runOnce(request, run, stage, true, FALLBACK_MODEL, effort)).result;
+    return (await this.#runOnce({ request, run, stage, resume: true, model: FALLBACK_MODEL, effort })).result;
   }
 
-  async #runOnce(
-    request: RunRequest,
-    run: ActiveRun,
-    stage: Stage,
-    resume: boolean,
-    model: string,
-    effort: string,
-  ): Promise<{ result: RunResult; modelMissing: boolean }> {
+  /** 단계의 모델·노력(설정 탭 「에이전트」). */
+  #stageModel(stage: Stage): { model: string; effort: string } {
+    const m = this.#deps.settings.models();
+    switch (stage) {
+      case 'REVIEW':
+        return { model: m.reviewModel, effort: m.reviewEffort };
+      case 'VERIFY':
+        return { model: m.verifyModel, effort: m.verifyEffort };
+      case 'ANALYZE':
+        return { model: m.designModel, effort: m.designEffort };
+      default:
+        return { model: m.devModel, effort: m.devEffort };
+    }
+  }
+
+  /**
+   * PR 리뷰 세션을 사용자·프로젝트 설정에서 떼어 놓는 SDK 옵션(다른 단계와 다른 것만). Claude Code 2.1.337 실측:
+   * - `settingSources: []` — 사용자·프로젝트의 settings.json(훅·allow 규칙·플러그인 스킬)과 CLAUDE.md 를 싣지 않는다. `['user']` 만 줘도
+   *   사용자 설정의 allow 규칙이 `dontAsk` 에서 통해 허용 목록에 없는 `git add -A` 가 돌았다. `[]` 여도 구독 로그인과 내장 명령은 그대로다.
+   * - `autoMemoryEnabled: false` — 자동 메모리(작업트리는 기준 저장소의 메모리 폴더를 함께 쓴다)를 읽지도 쓰지도 않는다.
+   * - `/code-review` 를 부르는 차례만 슬래시 명령을 켠다: `--disable-slash-commands` 가 있으면 `Skill` 도구가 없다. `skills` 로 그 스킬 하나만 연다.
+   */
+  #reviewIsolation(skill: boolean): Partial<Options> {
+    return {
+      settingSources: [],
+      settings: { autoMemoryEnabled: false },
+      ...(skill ? { skills: [REVIEW_COMMAND] } : { extraArgs: { 'disable-slash-commands': null } }),
+    };
+  }
+
+  /** 한도에 걸렸음을 적고 리셋 시각을 돌려준다(리셋 시각을 모르면 안내 글에서 읽는다). */
+  #noteLimit(limit: LimitSignal): Date {
+    return this.#deps.usage.noteLimit(limit.until ?? parseReset(limit.text, new Date(this.#now())), limit.text);
+  }
+
+  async #runOnce(once: Once): Promise<OnceOutcome> {
+    const { request, run, stage, resume, model, effort } = once;
     if (run.killed) {
       throw new AgentError('claude(agent) 실패 (exit=중단): 시작하기 전에 중단을 요청받았습니다.');
     }
@@ -264,19 +461,24 @@ export class ClaudeSdkAgent implements CodingAgent {
     const overrides = request.overrides ?? null;
     const source = blank(overrides?.source) ? 'agent' : overrides!.source!.trim();
     const maintain = source === 'maintain';
-    const access = overrides?.access ?? null;
+    // PR 리뷰: 사용자 설정·MCP·스킬 안내를 싣지 않고, 허용 목록은 요청과 무관하게 정해진 것만 쓴다
+    const review = stage === 'REVIEW';
+    const access = review ? null : (overrides?.access ?? null);
     const permission = access?.permission ?? null;
     const ask = permission?.mode === 'ask' ? permission.decide : null;
 
     const timeoutMs = positive(overrides?.timeoutMs) ?? stageTimeout(config, stage);
     const maxTurns = positive(overrides?.maxTurns) ?? (stage === 'FIX' && config.fixMaxTurns > 0 ? config.fixMaxTurns : config.maxTurns);
     const idleMs = config.idleTimeoutMs;
-    const teams = settings.teams();
-    // 플랫폼 관리 세션에는 사용자 MCP 를 싣지 않는다
-    const mcp = maintain ? null : (this.#deps.mcpFor?.(access?.mcpServers ?? null) ?? null);
+    // 리뷰는 설정과 무관하게 팀 에이전트를 쓰지 않는다
+    const teams = review ? false : settings.teams();
+    // 플랫폼 관리 세션에는 사용자 MCP 를 싣지 않는다. 판정을 내는 세션(검증 리뷰어·PR 리뷰)에도 싣지 않는다 —
+    // 판정이 바깥 서버의 답에 흔들리지 않게, 리뷰가 MCP 로 밖에 쓰지 못하게
+    const mcp = maintain || review || stage === 'VERIFY' ? null : (this.#deps.mcpFor?.(access?.mcpServers ?? null) ?? null);
     const system = [
       (request.systemAppend ?? '').trim(),
-      this.#deps.skillNote?.(skillStageKey(stage, source), access?.skills ?? []) ?? '',
+      // 리뷰 세션에는 스킬 안내를 싣지 않는다(맞춤 규칙은 규칙 차례의 프롬프트로만 간다)
+      review ? '' : (this.#deps.skillNote?.(skillStageKey(stage, source), access?.skills ?? []) ?? ''),
       stageNote(stage),
       mcp === null ? '' : mcp.usageHint + (source === 'workspace' ? '' : MCP_NOTE),
     ]
@@ -304,10 +506,10 @@ export class ClaudeSdkAgent implements CodingAgent {
       spawnClaudeCodeProcess: (spawnOptions) => this.#track(child, Date.now(), this.#spawn(spawnOptions)),
       // 사용자·프로젝트의 MCP 설정과 claude.ai 커넥터를 싣지 않는다(주는 서버만)
       strictMcpConfig: true,
-      // 네이티브 스킬·슬래시 명령을 끈다(스킬은 플랫폼 스킬로 싣는다)
-      extraArgs: { 'disable-slash-commands': null },
+      // 네이티브 스킬·슬래시 명령을 끈다(스킬은 플랫폼 스킬로 싣는다). 예외는 `/code-review` 를 부르는 리뷰 차례뿐이다
+      ...(review ? this.#reviewIsolation(once.review?.skill === true) : { extraArgs: { 'disable-slash-commands': null } }),
       disallowedTools: disallowedTools(stage, maintain, settings.subagents(), teams),
-      allowedTools: allowList(request.allowedTools, mcp?.tools, ask !== null),
+      allowedTools: review ? [...REVIEW_TOOLS] : allowList(request.allowedTools, mcp?.tools, ask !== null),
       permissionMode: permissionMode(permission, stage, maintain),
       // snapshot: false — 이어 쓴 세션에도 지금의 덧붙임(스킬·MCP 안내)이 반영된다. 기본값이면 처음 것을 계속 쓴다(실측)
       systemPrompt: { type: 'preset', preset: 'claude_code', snapshot: false, ...(system === '' ? {} : { append: system }) },
@@ -388,7 +590,9 @@ export class ClaudeSdkAgent implements CodingAgent {
         void forceStop();
       }
     }, this.#timing.tickMs);
-    run.info = { model, effort, stage, startedAt: started };
+    // 리뷰는 요청 전체(여러 차례)의 정보를 이미 두었다 — 차례가 끝나면 그것으로 되돌린다
+    const outerInfo = run.info;
+    run.info = { model, effort, stage, startedAt: outerInfo?.startedAt ?? started };
 
     let streamError: unknown = null;
     try {
@@ -396,6 +600,7 @@ export class ClaudeSdkAgent implements CodingAgent {
         try {
           handle = this.#query({ prompt: request.prompt, options });
           for await (const message of handle) {
+            once.review?.messages.push(message as StreamMessage);
             stream.handle(message as StreamMessage);
           }
         } catch (e) {
@@ -410,7 +615,7 @@ export class ClaudeSdkAgent implements CodingAgent {
       clearInterval(watchdog);
       timers.forEach(clearTimeout);
       run.stop = null;
-      run.info = null;
+      run.info = outerInfo;
       if (stream.cliVersion !== null) {
         this.#cliVersion = stream.cliVersion;
       }
@@ -439,7 +644,9 @@ export class ClaudeSdkAgent implements CodingAgent {
       throw failure(child, null, stream.lastMessage, errorsOf(raw));
     }
 
-    const result = parseResult(raw, stream.toolCalls, elapsed);
+    const parsed = parseResult(raw, stream.toolCalls, elapsed);
+    // 리뷰는 일의 거의 전부가 포크 안에서 돈다 — 포크의 호출까지 합친 토큰 수를 쓴다
+    const result = once.review === undefined ? parsed : withModelUsage(parsed, raw);
     const limit = stream.sawLimit || isLimitText(result.text);
     const ref = basename(request.cwd);
     this.#deps.usage.record({
@@ -456,12 +663,17 @@ export class ClaudeSdkAgent implements CodingAgent {
     log.info(
       `claude(agent) 완료 cwd=${ref} resume=${resume} turns=${result.turns} tools=${result.toolCalls} ${tokensText(result)} ${elapsed}ms error=${result.error} limit=${limit}`,
     );
-    if (limit && (result.error || result.text.trim() === '' || result.turns === 0)) {
-      const text = stream.limitText ?? (result.text.trim() === '' ? 'Claude 구독 사용량 한도' : result.text);
-      const until = this.#deps.usage.noteLimit(stream.limitUntil ?? parseReset(text, new Date(this.#now())), text);
-      throw new UsageLimitError(text, until, stream.toolCalls);
+    const signal: LimitSignal | null = limit
+      ? { text: stream.limitText ?? (result.text.trim() === '' ? 'Claude 구독 사용량 한도' : result.text), until: stream.limitUntil }
+      : null;
+    if (once.review !== undefined) {
+      // 리뷰 차례는 한도를 던지지 않는다 — 그 차례가 온전했는지를 보고 `review.ts` 가 정한다
+      return { result, modelMissing: stream.modelMissing, limit: signal };
     }
-    return { result, modelMissing: stream.modelMissing };
+    if (signal !== null && (result.error || result.text.trim() === '' || result.turns === 0)) {
+      throw new UsageLimitError(signal.text, this.#noteLimit(signal), stream.toolCalls);
+    }
+    return { result, modelMissing: stream.modelMissing, limit: null };
   }
 
   /**
@@ -552,7 +764,8 @@ function stageTimeout(config: AgentConfig, stage: Stage): number {
   if (stage === 'FIX' && config.fixTimeoutMs > 0) {
     return config.fixTimeoutMs;
   }
-  if (stage === 'VERIFY' && config.reviewerTimeoutMs > 0) {
+  // PR 리뷰도 독립 리뷰어의 상한을 쓴다(차례마다)
+  if ((stage === 'VERIFY' || stage === 'REVIEW') && config.reviewerTimeoutMs > 0) {
     return config.reviewerTimeoutMs;
   }
   return config.timeoutMs;

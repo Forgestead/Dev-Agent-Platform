@@ -91,7 +91,29 @@ const OUT_OF_SCOPE_TOOLS: readonly string[] = [
   'AskUserQuestion',
 ];
 
+/**
+ * PR 리뷰(REVIEW) 세션의 허용 목록 — 이것이 전부다. 이 상태에서 `cat`·`ls`·`wc`·`git branch -a`·`git ls-files`·`… | sort | uniq -c` 는
+ * Claude Code 가 읽기 전용으로 통과시킨다(허용 불필요, 2.1.337 실측). `Bash(sort:*)`·`Bash(git branch:*)` 를 더하면
+ * `sort -o 파일`·`git branch -m` 이 열리니 더하지 않는다.
+ */
+export const REVIEW_TOOLS: readonly string[] = [
+  'Read',
+  'Grep',
+  'Glob',
+  'Bash(git diff:*)',
+  'Bash(git log:*)',
+  'Bash(git show:*)',
+  'Bash(git merge-base:*)',
+  'Bash(git rev-parse:*)',
+  'Bash(git blame:*)',
+  'Bash(git status:*)',
+];
+
+/** PR 리뷰 세션에만 더 금지하는 것: 밖으로 나가는 길(웹·gh·원격 git). 리뷰는 이 PC 의 작업트리만 읽는다. */
+const REVIEW_DENIED: readonly string[] = ['WebFetch', 'WebSearch', 'Bash(gh:*)', 'Bash(git push:*)', 'Bash(git fetch:*)', 'Bash(git pull:*)'];
+
 export function disallowedTools(stage: Stage, maintain: boolean, subagents: boolean, teams: boolean): string[] {
+  const review = stage === 'REVIEW';
   // PowerShell: Bash 권한 패턴을 우회하는 도구(허용 목록에 없어도 실행된 실측)
   const deny: string[] = ['PowerShell', 'Read(./.env)', 'Read(**/.env)', 'Read(//**/.env)'];
   for (const command of ENV_READ_COMMANDS) {
@@ -109,11 +131,15 @@ export function disallowedTools(stage: Stage, maintain: boolean, subagents: bool
     // 로컬 API 는 플랫폼 관리 세션만 부른다
     deny.push('Bash(curl:*)', 'Bash(wget:*)');
   }
-  if (!subagents) {
+  if (review) {
+    deny.push(...REVIEW_DENIED);
+  }
+  // PR 리뷰는 설정 토글과 무관하게 서브·팀 에이전트를 쓰지 않는다(리뷰 한 번이 에이전트 여럿으로 불어나지 않게)
+  if (!subagents || review) {
     // Workflow 는 에이전트 여럿을 띄운다
     deny.push('Agent', 'Task', 'Workflow');
   }
-  if (!teams) {
+  if (!teams || review) {
     // 환경변수만으로는 팀 도구가 사라지지 않는다(사용자 settings.json 이 우선) — 도구 금지가 실제 효과다
     deny.push('SendMessage', 'TeamCreate', 'TeamDelete');
   }
@@ -141,7 +167,7 @@ export type SdkPermissionMode = 'bypassPermissions' | 'default' | 'acceptEdits' 
  * - 「확인 후 실행」: `default` — 허용되지 않은 호출이 확인 콜백으로 간다. `acceptEdits` 를 쓰면 편집이 묻지 않고 돈다.
  * - 그 밖의 수정 세션(수정 단계·플랫폼 관리): `acceptEdits` — 편집과 작업 폴더 안의 파일 명령(touch·mv·rm 등)은 그냥 돌고,
  *   나머지는 허용 목록에 있어야 한다.
- * - 읽기 전용 세션(분석·검증·질의): `dontAsk` — 허용 목록 밖은 모두 거부한다. `acceptEdits` 면 편집 도구를 금지해도
+ * - 읽기 전용 세션(분석·검증·질의·PR 리뷰): `dontAsk` — 허용 목록 밖은 모두 거부한다. `acceptEdits` 면 편집 도구를 금지해도
  *   `touch`·`rm` 같은 파일 명령이 허용 목록 없이 돈다(실측).
  */
 export function permissionMode(permission: Permission | null | undefined, stage: Stage, maintain: boolean): SdkPermissionMode {
@@ -164,7 +190,7 @@ export function stageNote(stage: Stage): string {
   return stage === 'VERIFY' ? '당신은 수정 세션과 분리된 독립 리뷰어입니다. 파일을 수정하지 말고 읽기·실행·확인만 하세요.' : '';
 }
 
-/** 스킬을 고를 때 쓰는 단계 키. */
+/** 스킬을 고를 때 쓰는 단계 키. REVIEW 는 `review` 지만 리뷰 세션에는 스킬 안내를 싣지 않는다(맞춤 규칙은 규칙 차례의 프롬프트로만 간다). */
 export function skillStageKey(stage: Stage, source: string): string {
   if (source === 'maintain' || source === 'workspace' || source === 'research') {
     return source;

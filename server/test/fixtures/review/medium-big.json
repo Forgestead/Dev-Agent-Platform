@@ -1,0 +1,280 @@
+{
+ "note": "medium 정상: 큰 PR(85파일·13,141줄) — diff 가 파일로 넘어가 미리보기만(<persisted-output>), 거부 1건($? 가 든 부수 명령), 지적 4건. 포크 안 호출 49개 중 4개만 남겼다. 사용자 설정을 실은 옛 조건(settingSources: ['user'])에서 뜬 것 — init 의 MCP 서버 목록은 지웠다",
+ "cwd": "/tmp/review-fixture/work",
+ "level": "medium",
+ "base": "150786b9bc35ffd22ececb16be58e7d05e8cfc62",
+ "messages": [
+  {
+   "type": "system",
+   "subtype": "init",
+   "cwd": "/tmp/review-fixture/work",
+   "session_id": "00000000-0000-4000-8000-000000000001",
+   "tools": [
+    "Bash",
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "DesignSync",
+    "EnterWorktree",
+    "ExitWorktree",
+    "Glob",
+    "Grep",
+    "ListAgents",
+    "McpTaskCheck",
+    "Monitor",
+    "PushNotification",
+    "Read",
+    "RemoteTrigger",
+    "ReportFindings",
+    "ScheduleWakeup",
+    "Skill",
+    "TaskStop",
+    "ToolSearch"
+   ],
+   "mcp_servers": [],
+   "model": "claude-haiku-5-5",
+   "permissionMode": "dontAsk",
+   "slash_commands": [
+    "code-review",
+    "simplify",
+    "compact",
+    "init",
+    "security-review"
+   ],
+   "apiKeySource": "none",
+   "claude_code_version": "2.1.337"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "content": [
+     {
+      "type": "tool_use",
+      "id": "toolu_01EBHYJjbHg3RDnzBKjcRFUJ",
+      "name": "Skill",
+      "input": {
+       "skill": "code-review",
+       "args": "medium 150786b9bc35ffd22ececb16be58e7d05e8cfc62...HEAD"
+      }
+     }
+    ]
+   },
+   "parent_tool_use_id": null
+  },
+  {
+   "type": "system",
+   "subtype": "task_started",
+   "tool_use_id": "toolu_01EBHYJjbHg3RDnzBKjcRFUJ",
+   "description": "/code-review",
+   "task_type": "local_agent",
+   "prompt": "Review target: `150786b9bc35ffd22ececb16be58e7d05e8cfc62...HEAD`\n\n`high effort → 4 inline angles (bugs + conventions) → dedup (no verify) → ≤10 findings`\n\nYou a…(줄임)"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "content": [
+     {
+      "type": "tool_use",
+      "id": "toolu_01GkE2LxgxkiLdTdwGsDCFi4",
+      "name": "Bash",
+      "input": {
+       "command": "git diff 150786b9bc35ffd22ececb16be58e7d05e8cfc62...HEAD --stat && git status --short | head -20",
+       "description": "Show diff stat for review range and working tree status"
+      }
+     }
+    ]
+   },
+   "parent_tool_use_id": "toolu_01EBHYJjbHg3RDnzBKjcRFUJ"
+  },
+  {
+   "type": "user",
+   "message": {
+    "content": [
+     {
+      "type": "tool_result",
+      "tool_use_id": "toolu_01GkE2LxgxkiLdTdwGsDCFi4",
+      "content": " CLAUDE.md                                          |   63 +-\n README.md                                          |   91 +-\n e2e/core/issue-automation.spec.ts                  |    3 +-\n e2e/core/pr-flow.spec.ts                           |  377 ++++\n server/package.json                                |    2 +-\n server/scripts/issue-smoke.ts                      |  439 +++-\n server/src/agent/claude/tools.ts                   |    2 +\n server/src/api/agent.ts                            |   75 +-\n server/src/api/settings.ts                         |   16 +-\n server/src/boot/services.ts                        |    4 +-\n server/src/bundle/bundle.ts                        |    8 +-\n server/src/command/channels.ts                     |   40 +-\n server/src/command/choice-router.ts                |   50 +\n server/src/db/migrations/0001_pr_flow.sql          |   13 +\n server/src/db/migrations/0002_…(줄임)",
+      "is_error": false
+     }
+    ]
+   },
+   "parent_tool_use_id": "toolu_01EBHYJjbHg3RDnzBKjcRFUJ"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "content": [
+     {
+      "type": "tool_use",
+      "id": "toolu_01MYw7xih2iqN1Ne3QxkhGQu",
+      "name": "Bash",
+      "input": {
+       "command": "git diff 150786b9bc35ffd22ececb16be58e7d05e8cfc62...HEAD",
+       "description": "Print full diff for review range"
+      }
+     }
+    ]
+   },
+   "parent_tool_use_id": "toolu_01EBHYJjbHg3RDnzBKjcRFUJ"
+  },
+  {
+   "type": "user",
+   "message": {
+    "content": [
+     {
+      "type": "tool_result",
+      "tool_use_id": "toolu_01MYw7xih2iqN1Ne3QxkhGQu",
+      "content": "<persisted-output>\nOutput too large (930.8KB). Full output saved to: /home/user/.claude/projects/-tmp-review-fixture-work/00000000-0000-4000-8000-000000000001/tool-results/b38rxn3v6.txt\n\nPreview (first 2KB):\ndiff --git a/CLAUDE.md b/CLAUDE.md\nindex aacacd0..fae0ea0 100644\n--- a/CLAUDE.md\n+++ b/CLAUDE.md\n@@ -14,8 +14,8 @@\n | 구성 | 위치 | 역할 |\n |---|---|---|\n | 메신저 명령 | `messenger/` `command/` | 자기 대화 새 글 수신(`command/receiver.ts`)·알림/답 전송, 첫 단어로 `이슈 …`·`질문 …`·`작업 …` 명령 분기(`command/command-router.ts`), 버튼·답장 입력(`command/choice-router.ts`). 방 목록·다른 방 읽기·그룹 전송·요약·멘션·문서 RAG 는 없다 |\n-| 이슈 에이전트 | `issue/`, `http/issue-routes.ts` | 라벨(`ai-fix`) 이슈를 분석→설계 확인→수정→검증(봇 검사+독립 리뷰, 자동 재수정)→리뷰 확인→컨벤션 브랜치(`fix/12`) 푸시→Draft PR(→ 개발 브랜치, hotfix 는 배포 브랜치). 설계·리뷰 확인은 설정으로 자동 통과 가능. 자기방 대화형 확인 |\n-| 에이전트 대시보드 | `web/src/screens/agent/`, `http/issue-routes.ts`(`/ap…(줄임)",
+      "is_error": false
+     }
+    ]
+   },
+   "parent_tool_use_id": "toolu_01EBHYJjbHg3RDnzBKjcRFUJ"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "content": [
+     {
+      "type": "tool_use",
+      "id": "toolu_01CcWTvxW2rMzxpC4ZQoBFbF",
+      "name": "Bash",
+      "input": {
+       "command": "git diff 150786b9bc35ffd22ececb16be58e7d05e8cfc62...HEAD -- server/src/issue/ci.ts server/src/issue/automation.ts server/src/issue/verify.ts server/src/issue/work-queue.ts server/src/issue/scheduler.ts server/src/issue/session.ts",
+       "description": "Diff core issue automation and CI files"
+      }
+     }
+    ]
+   },
+   "parent_tool_use_id": "toolu_01EBHYJjbHg3RDnzBKjcRFUJ"
+  },
+  {
+   "type": "user",
+   "message": {
+    "content": [
+     {
+      "type": "tool_result",
+      "tool_use_id": "toolu_01CcWTvxW2rMzxpC4ZQoBFbF",
+      "content": "<persisted-output>\nOutput too large (35KB). Full output saved to: /home/user/.claude/projects/-tmp-review-fixture-work/00000000-0000-4000-8000-000000000001/tool-results/bfejjbeyb.txt\n\nPreview (first 2KB):\ndiff --git a/server/src/issue/automation.ts b/server/src/issue/automation.ts\nindex ae43f7f..fc27f09 100644\n--- a/server/src/issue/automation.ts\n+++ b/server/src/issue/automation.ts\n@@ -1,12 +1,30 @@\n import type { Settings } from '../setting/settings.ts';\n \n /**\n- * PR 전 두 확인의 자동 통과(설정 → 이슈 자동화). `bot_setting` 에만 둔다 — `.env` 키는 없다.\n- * 값이 'true' 일 때만 켜짐이다. 없거나 다른 글이면 꺼짐이라, 업그레이드한 설치는 지금처럼 매번 확인을 기다린다.\n+ * 이슈 자동화(설정 → 이슈 자동화). `bot_setting` 에만 둔다 — `.env` 키는 없고 기본값은 이 파일에 있다(§6-3).\n  * 판정할 때마다 읽는다(저장하면 다음 판정부터).\n+ *\n+ * - PR 전 두 확인의 자동 통과: 값이 'true' 일 때만 켜짐이다. 없거나 다른 글이면 꺼짐이라, 업그레이드한 설치는 지금처럼 매번 확인을 기다린다.\n+ * - PR 뒤 자동화(3.5.0): 켜면 PR 을 올…(줄임)",
+      "is_error": false
+     }
+    ]
+   },
+   "parent_tool_use_id": "toolu_01EBHYJjbHg3RDnzBKjcRFUJ"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "content": [
+     {
+      "type": "tool_use",
+      "id": "toolu_01ScjTGWWFtjNLpVvfL2DkdW",
+      "name": "Bash",
+      "input": {
+       "command": "git diff 150786b9bc35ffd22ececb16be58e7d05e8cfc62...HEAD -- server/src | grep \"^+.*from '.*\\(agent/claude\\|telegram\\|messenger/telegram\\|/claude/\\)\" | head; echo \"exit=$?\"; git diff 150786b9bc35ffd22ececb16be58e7d05e8cfc62...HEAD -- server/src | grep \"^+import\" | sort | uniq -c | sort -rn | head -40",
+       "description": "Check diff for forbidden adapter imports"
+      }
+     }
+    ]
+   },
+   "parent_tool_use_id": "toolu_01EBHYJjbHg3RDnzBKjcRFUJ"
+  },
+  {
+   "type": "system",
+   "subtype": "permission_denied",
+   "tool_name": "Bash",
+   "tool_use_id": "toolu_01ScjTGWWFtjNLpVvfL2DkdW",
+   "decision_reason_type": "mode",
+   "message": "Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to…(줄임)"
+  },
+  {
+   "type": "user",
+   "message": {
+    "content": [
+     {
+      "type": "tool_result",
+      "tool_use_id": "toolu_01ScjTGWWFtjNLpVvfL2DkdW",
+      "content": "Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, e.g. using head instead of cat. But you *should not* attempt to work around this denial in malicious ways, e.g. do not use your ability to run tests to execute non-test actions. You should only try to work around this restriction in reasonable ways that do not attempt to bypass the intent behind this denial. If you believe this capability is essential to complete the user's request, STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+      "is_error": true
+     }
+    ]
+   },
+   "parent_tool_use_id": "toolu_01EBHYJjbHg3RDnzBKjcRFUJ",
+   "tool_use_result": "Error: Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, e.g. using head instead of cat. But you *should not* attempt to work around t…(줄임)"
+  },
+  {
+   "type": "system",
+   "subtype": "task_notification",
+   "tool_use_id": "toolu_01EBHYJjbHg3RDnzBKjcRFUJ",
+   "status": "completed",
+   "summary": "/code-review"
+  },
+  {
+   "type": "user",
+   "message": {
+    "content": [
+     {
+      "type": "tool_result",
+      "tool_use_id": "toolu_01EBHYJjbHg3RDnzBKjcRFUJ",
+      "content": "<tools-used-before-summary>Bash, Grep, Read</tools-used-before-summary>\nSkill \"code-review\" completed (forked execution).\n\nResult:\n```json\n[\n  {\n    \"file\": \"server/src/issue/agent-service.ts\",\n    \"line\": 2743,\n    \"summary\": \"Turning off PR 뒤 자동화 does not stop in-flight sessions from following the…(줄임)"
+     }
+    ]
+   },
+   "parent_tool_use_id": null,
+   "tool_use_result": {
+    "success": true,
+    "commandName": "code-review",
+    "status": "forked",
+    "result": "```json\n[\n  {\n    \"file\": \"server/src/issue/agent-service.ts\",\n    \"line\": 2743,\n    \"summary\": \"Turning off PR 뒤 자동화 does not stop in-flight sessions from following the promise on the settings screen. The per-session snapshot `s.prAutomation` is written at PUSHING (line 2110) but never read for CI decisions. `#judgeCi` (2743), `#onFailure` (2827) and `#claimPrFix` (3479) read the live `prAutomationOn()` instead. The PR_OFF text in server/src/http/issue-settings-routes.ts says 「이미 CI 를 보고 있는 세션은 끝까지 갑니다」, and the comment at line 2109 says in-flight sessions follow the snapshot. Fix: make #onFailure, #claimPrFix and the success branch of #judgeCi use `s.prAutomation` for sessions already in the PR stage, or reword PR_OFF to match the live behavior.\",\n    \"failure_scenario\": \"A session is in CI_WAIT with automation on. The user turns automation off in settings. On the next 1-minute check a required check has failed, so #onFailure sees prAutomationOn() === false and moves the session to MERGE_WAIT with REASON_AUTOMATION_OFF. The screen had said the session would finish.\",\n    \"severity\": \"important\"\n  },\n  {\n    \"file\": \"server/src/issue/agent-service.ts\",\n    \"line\": 2816,\n    \"summary\": \"A configured check command that could not run (exec returns skipped=true when Bun.spawn throws) is recorded as a failed local check. The expression `ok: c.ok && !c.skipped` turns skipped into failure, which sends the session into a CI fix round. verify.ts's allOk and checkStatus treat skipped as not failing, so the two paths disagree. Fix: route a skipped result to REASON_NO_CHECKS instead of local_failure.\",\n    \"failure_scenario\": \"The project's verify command is set and the spawn fails, so #exec returns {ok:true, skipped:true}. #localCheck sets local.ok=false and #onFailure returns 'local_failure'. The agent is asked to fix a command that never ran, and this repeats up to ciFixMax before a human sees it.\",\n    \"severity\": \"nit\"\n  },\n  {\n    \"file\": \"server/src/ops/github-check.ts\",\n    \"line\": 179,\n    \"summary\": \"The CI permission check states that fine-grained tokens have no Checks permission and cannot be granted it (CHECKS_HINT, line 183). I believe GitHub's fine-grained token permission list includes Checks, so this guidance may be wrong. It would steer users to a broader classic token. Fix: verify against the GitHub fine-grained PAT permission list and correct the hint and the grantable flag if needed.\",\n    \"failure_scenario\": \"A user whose fine-grained token can read check runs, or who could add Checks, is told they cannot grant it and is pointed to a classic token with repo-wide scope.\",\n    \"severity\": \"nit\"\n  },\n  {\n    \"file\": \"server/src/ops/github-check.ts\",\n    \"line\": 178,\n    \"summary\": \"The CI permission probes use the literal ref `HEAD` in `commits/HEAD/status` and `commits/HEAD/check-runs`. Any 403 or 404 is reported as a missing permission. If the REST API does not resolve `HEAD` as a ref, every install with automation on gets a false 「CI 읽기 권한 부족」 warning. Fix: resolve the default branch name or the head SHA first, then probe that ref, and check the response.\",\n    \"failure_scenario\": \"A repo whose token has full CI read access gets a 404 for `commits/HEAD/status` because `HEAD` does not resolve, so the install check reports 「CI 읽기 권한 부족: Commit statuses」 and suggests changing the token.\",\n    \"severity\": \"nit\"\n  }\n]\n```",
+    "toolsUsedLine": "<tools-used-before-summary>Bash, Grep, Read</tools-used-before-summary>"
+   }
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "content": [
+     {
+      "type": "text",
+      "text": "```json\n[\n  {\n    \"file\": \"server/src/issue/agent-service.ts\",\n    \"line\": 2743,\n    \"summary\": \"Turning off PR 뒤 자동화 does not stop in-flight sessions from following the promise on the settings screen. The per-session snapshot `s.prAutomation` is written at PUSHING (line 2110) but never read for CI decisions. `#judgeCi` (2743), `#onFailure` (2827) and `#claimPrFix` (3479) read the live `prAutomationOn()` instead. The PR_OFF text in server/src/http/issue-settings-routes.ts says 「이미 CI 를 보고 있는 세션은 끝까지 갑니다」, and the comment at line 2109 says in-flight sessions follow the snapshot. Fix: make #onFailure, #claimPrFix and the success branch of #judgeCi use `s.prAutomation` for sessions already in the PR stage, or reword PR_OFF to match the live behavior.\",\n    \"failure_scenario\": \"A session is in CI_WAIT with automation on. The user turns automation off in settings. On the next 1-minute check a required check has failed, so #onFailure sees prAutomationOn() === false and moves the session to MERGE_WAIT with REASON_AUTOMATION_OFF. The screen had said the session would finish.\",\n    \"severity\": \"important\"\n  },\n  {\n    \"file\": \"server/src/issue/agent-service.ts\",\n    \"line\": 2816,\n    \"summary\": \"A configured check command that could not run (exec returns skipped=true when Bun.spawn throws) is recorded as a failed local check. The expression `ok: c.ok && !c.skipped` turns skipped into failure, which sends the session into a CI fix round. verify.ts's allOk and checkStatus treat skipped as not failing, so the two paths disagree. Fix: route a skipped result to REASON_NO_CHECKS instead of local_failure.\",\n    \"failure_scenario\": \"The project's verify command is set and the spawn fails, so #exec returns {ok:true, skipped:true}. #localCheck sets local.ok=false and #onFailure returns 'local_failure'. The agent is asked to fix a command that never ran, and this repeats up to ciFixMax before a human sees it.\",\n    \"severity\": \"nit\"\n  },\n  {\n    \"file\": \"server/src/ops/github-check.ts\",\n    \"line\": 179,\n    \"summary\": \"The CI permission check states that fine-grained tokens have no Checks permission and cannot be granted it (CHECKS_HINT, line 183). I believe GitHub's fine-grained token permission list includes Checks, so this guidance may be wrong. It would steer users to a broader classic token. Fix: verify against the GitHub fine-grained PAT permission list and correct the hint and the grantable flag if needed.\",\n    \"failure_scenario\": \"A user whose fine-grained token can read check runs, or who could add Checks, is told they cannot grant it and is pointed to a classic token with repo-wide scope.\",\n    \"severity\": \"nit\"\n  },\n  {\n    \"file\": \"server/src/ops/github-check.ts\",\n    \"line\": 178,\n    \"summary\": \"The CI permission probes use the literal ref `HEAD` in `commits/HEAD/status` and `commits/HEAD/check-runs`. Any 403 or 404 is reported as a missing permission. If the REST API does not resolve `HEAD` as a ref, every install with automation on gets a false 「CI 읽기 권한 부족」 warning. Fix: resolve the default branch name or the head SHA first, then probe that ref, and check the response.\",\n    \"failure_scenario\": \"A repo whose token has full CI read access gets a 404 for `commits/HEAD/status` because `HEAD` does not resolve, so the install check reports 「CI 읽기 권한 부족: Commit statuses」 and suggests changing the token.\",\n    \"severity\": \"nit\"\n  }\n]\n```"
+     }
+    ]
+   },
+   "parent_tool_use_id": null
+  },
+  {
+   "type": "result",
+   "subtype": "success",
+   "is_error": false,
+   "num_turns": 2,
+   "result": "```json\n[\n  {\n    \"file\": \"server/src/issue/agent-service.ts\",\n    \"line\": 2743,\n    \"summary\": \"Turning off PR 뒤 자동화 does not stop in-flight sessions from following the promise on the settings screen. The per-session snapshot `s.prAutomation` is written at PUSHING (line 2110) but never read for CI decisions. `#judgeCi` (2743), `#onFailure` (2827) and `#claimPrFix` (3479) read the live `prAutomationOn()` instead. The PR_OFF text in server/src/http/issue-settings-routes.ts says 「이미 CI 를 보고 있는 세션은 끝까지 갑니다」, and the comment at line 2109 says in-flight sessions follow the snapshot. Fix: make #onFailure, #claimPrFix and the success branch of #judgeCi use `s.prAutomation` for sessions already in the PR stage, or reword PR_OFF to match the live behavior.\",\n    \"failure_scenario\": \"A session is in CI_WAIT with automation on. The user turns automation off in settings. On the next 1-minute check a required check has failed, so #onFailure sees prAutomationOn() === false and moves the session to MERGE_WAIT with REASON_AUTOMATION_OFF. The screen had said the session would finish.\",\n    \"severity\": \"important\"\n  },\n  {\n    \"file\": \"server/src/issue/agent-service.ts\",\n    \"line\": 2816,\n    \"summary\": \"A configured check command that could not run (exec returns skipped=true when Bun.spawn throws) is recorded as a failed local check. The expression `ok: c.ok && !c.skipped` turns skipped into failure, which sends the session into a CI fix round. verify.ts's allOk and checkStatus treat skipped as not failing, so the two paths disagree. Fix: route a skipped result to REASON_NO_CHECKS instead of local_failure.\",\n    \"failure_scenario\": \"The project's verify command is set and the spawn fails, so #exec returns {ok:true, skipped:true}. #localCheck sets local.ok=false and #onFailure returns 'local_failure'. The agent is asked to fix a command that never ran, and this repeats up to ciFixMax before a human sees it.\",\n    \"severity\": \"nit\"\n  },\n  {\n    \"file\": \"server/src/ops/github-check.ts\",\n    \"line\": 179,\n    \"summary\": \"The CI permission check states that fine-grained tokens have no Checks permission and cannot be granted it (CHECKS_HINT, line 183). I believe GitHub's fine-grained token permission list includes Checks, so this guidance may be wrong. It would steer users to a broader classic token. Fix: verify against the GitHub fine-grained PAT permission list and correct the hint and the grantable flag if needed.\",\n    \"failure_scenario\": \"A user whose fine-grained token can read check runs, or who could add Checks, is told they cannot grant it and is pointed to a classic token with repo-wide scope.\",\n    \"severity\": \"nit\"\n  },\n  {\n    \"file\": \"server/src/ops/github-check.ts\",\n    \"line\": 178,\n    \"summary\": \"The CI permission probes use the literal ref `HEAD` in `commits/HEAD/status` and `commits/HEAD/check-runs`. Any 403 or 404 is reported as a missing permission. If the REST API does not resolve `HEAD` as a ref, every install with automation on gets a false 「CI 읽기 권한 부족」 warning. Fix: resolve the default branch name or the head SHA first, then probe that ref, and check the response.\",\n    \"failure_scenario\": \"A repo whose token has full CI read access gets a 404 for `commits/HEAD/status` because `HEAD` does not resolve, so the install check reports 「CI 읽기 권한 부족: Commit statuses」 and suggests changing the token.\",\n    \"severity\": \"nit\"\n  }\n]\n```",
+   "session_id": "00000000-0000-4000-8000-000000000001",
+   "total_cost_usd": 0.591356155,
+   "usage": {
+    "input_tokens": 4,
+    "output_tokens": 1571,
+    "cache_read_input_tokens": 28978,
+    "cache_creation_input_tokens": 16017
+   },
+   "modelUsage": {
+    "claude-haiku-5-5": {
+     "inputTokens": 1338,
+     "outputTokens": 69955,
+     "cacheReadInputTokens": 6994315,
+     "cacheCreationInputTokens": 265062,
+     "costUSD": 0.591356155
+    }
+   },
+   "permission_denials": [
+    {
+     "tool_name": "Bash",
+     "tool_use_id": "toolu_01ScjTGWWFtjNLpVvfL2DkdW",
+     "tool_input": {
+      "command": "git diff 150786b9bc35ffd22ececb16be58e7d05e8cfc62...HEAD -- server/src | grep \"^+.*from '.*\\(agent/claude\\|telegram\\|messenger/telegram\\|/claude/\\)\" | head; echo \"exit=$?\"; git diff 150786b9bc35ffd22ececb16be58e7d05e8cfc62...HEAD -- server/src | grep \"^+import\" | sort | uniq -c | sort -rn | head -40",
+      "description": "Check diff for forbidden adapter imports"
+     }
+    }
+   ],
+   "terminal_reason": "completed"
+  }
+ ]
+}
