@@ -78,6 +78,7 @@ export const STATE_NAMES: Readonly<Record<string, string>> = {
   REVIEW_WAIT: '리뷰 확인 대기',
   PUSHING: '푸시 중',
   CI_WAIT: 'CI 확인 중',
+  PR_REVIEWING: 'PR 리뷰 중',
   PR_FIXING: 'PR 수정 중',
   MERGE_WAIT: '병합 대기',
   MERGING: '병합 중',

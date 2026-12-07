@@ -212,7 +212,7 @@ export function Agent({ hash }: ScreenProps) {
       }
       return;
     }
-    const merged = mergeSession(dataRef.current, id, d.session, d.events, fresh);
+    const merged = mergeSession(dataRef.current, id, d.session, d.events, fresh, d.reviews);
     putData(merged);
     if (swapDir.current !== 0) {
       setSwapN((n) => n + 1);
