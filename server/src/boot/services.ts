@@ -24,7 +24,7 @@ import { routineRoutes } from '../http/routine-routes.ts';
 import { skillRoutes } from '../http/skill-routes.ts';
 import { workspaceRoutes } from '../http/workspace-routes.ts';
 import { IssueAgentService } from '../issue/agent-service.ts';
-import { issueAutomation, prReviewWanted } from '../issue/automation.ts';
+import { issueAutomation, mergePolicyLog, prReviewWanted } from '../issue/automation.ts';
 import { IssueEventBus } from '../issue/event-bus.ts';
 import { GitRunner } from '../issue/git-runner.ts';
 import { GitHubClient } from '../issue/github-client.ts';
@@ -35,6 +35,7 @@ import { IssueReferences } from '../issue/references.ts';
 import { PrReviewStore } from '../issue/review-store.ts';
 import { IssueScheduler } from '../issue/scheduler.ts';
 import { IssueSessionStore } from '../issue/session-store.ts';
+import { automationStats } from '../issue/stats.ts';
 import { VerifyService } from '../issue/verify.ts';
 import { MaintainService } from '../maintain/service.ts';
 import { MaintainStore } from '../maintain/store.ts';
@@ -125,6 +126,10 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
   const notifier = new IssueNotifier({ issue: config.issue, notifications, alerts, usage, channel: issueChannel(messenger, choices) });
   // 설정 → 이슈 자동화(PR 전 두 확인의 자동 통과, PR 뒤 자동화, PR 리뷰 수준)
   const automation = issueAutomation(settings);
+  // 자동 병합 관문을 약하게 만든 변경(모드 → 켬·숫자 올림·위험 경로 뺌·재개·프로젝트의 브랜치/검사 명령/배포 자동 병합):
+  // 정책 시각을 올리고 알림함·메신저(시스템 알림)로 알린다. 프로젝트 설정은 어디서 바뀌든(화면·명령·구성 묶음·자동 감지) 여기로 온다
+  const mergePolicy = mergePolicyLog({ automation, notifications, sendSelf: systemSender(messenger) });
+  projects.setOnPolicyChange((changes, via) => mergePolicy.projectsChanged(changes, via));
   // PR 리뷰가 실제로 도는가: 이슈 에이전트를 켰고(ISSUE_ENABLED) PR 을 만들고(ISSUE_CREATE_PR) PR 뒤 자동화를 켰고 리뷰 수준이 off 가 아니다
   // — 설치 점검의 리뷰 항목이 읽는다
   const reviewWanted = (): boolean => prReviewWanted(config.issue, automation);
@@ -242,7 +247,15 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     routes: [
       issueRoutes({ service: issues, events, usage }),
       // 설정 → 대상 프로젝트의 프로젝트 설정 칸·「이슈 자동화」 구획(이슈 에이전트가 꺼져 있어도 저장은 된다)
-      issueSettingsRoutes({ projects, automation, verify: verifier, createPr: config.issue.createPr }),
+      issueSettingsRoutes({
+        projects,
+        automation,
+        verify: verifier,
+        enabled: config.issue.enabled,
+        createPr: config.issue.createPr,
+        policy: mergePolicy,
+        stats: (days) => automationStats(db, days, new Date()),
+      }),
       researchRoutes(research),
       routineRoutes(routines),
       workspaceRoutes(workspaces),
