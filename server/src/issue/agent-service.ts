@@ -3560,7 +3560,8 @@ export class IssueAgentService {
       this.#abortNotApplied(cur);
     }
     if (out.kind === 'UNKNOWN' || out.kind === 'HEAD_CHANGED') {
-      // head 가 바뀌었거나 결과를 모른다: CI 를 다시 본다 — 새 커밋이면 다음 확인이 「다른 커밋」으로 다시 묻고, 병합돼 있으면 끝맺는다
+      // head 가 바뀌었거나 결과를 모른다: CI 를 다시 본다 — 새 커밋이면 다음 확인이 「다른 커밋」으로 다시 묻고, 병합돼 있으면 끝맺는다.
+      // 결과를 모르는 채 같은 head 면 시도 기록이 남아 있어, CI 가 통과·실패 어느 쪽이든 리뷰·자동 수정 없이 병합 대기로 돌아온다(`#mergeTried`)
       if (out.kind === 'HEAD_CHANGED') {
         cur.mergeAttemptSha = null; // GitHub 이 거부했다 — 이 시도로는 병합되지 않는다
         cur.mergeAttemptAt = null;
