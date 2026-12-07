@@ -1091,7 +1091,7 @@ describe('PR 리뷰: 병합 대기의 CI 재확인(P5)', () => {
     expect(h.agent.reviewRequests).toHaveLength(1);
   });
 
-  test('리뷰 통과로 알린 뒤 늦게 끝난 작업이 실패하면 고쳐 쓰고 다시 알린다 — 다시 통과하면 「CI 통과(늦게 끝남)」, 리뷰는 다시 돌리지 않는다', async () => {
+  test('리뷰 통과로 알린 뒤 늦게 끝난 작업이 실패하면 고쳐 쓰고 다시 알린다 — 다시 통과하면 리뷰한 head 라 「CI·리뷰 통과」, 리뷰는 다시 돌리지 않는다', async () => {
     const h = setup();
     await toCiWait(h);
     h.agent.reviewScript.push(CLEAN());
@@ -1108,14 +1108,112 @@ describe('PR 리뷰: 병합 대기의 CI 재확인(P5)', () => {
     expect(h.service.replyFromChoice(passed.sessionId, passed.state, passed.generation, '병합', passed.sha ?? '')).not.toBeNull();
     await h.settle();
     expect(h.github.merges).toEqual([]);
-    // 사람이 다시 돌려 통과
+    // 사람이 다시 돌려 통과 — 이 head 는 리뷰가 통과시킨 커밋이다: 「CI 통과(늦게 끝남) — 리뷰 안 함」이 아니라 그 판정의 까닭으로 알린다
     h.github.setPr(1, { checks: [ciRun('test', 'SUCCESS'), ciRun('e2e', 'SUCCESS')] });
     h.clock.now += 11 * 60_000;
     await check(h);
-    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_CI_PASSED });
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_REVIEW_PASSED });
     expect(h.sent.length).toBe(sent + 2);
+    expect(lastSent(h).split('\n')[0]).toBe('[이슈] 병합 대기 acme/shop#1: CI·리뷰 통과 — 자동 병합 미구현, 사람 확인');
     expect(h.agent.reviewRequests).toHaveLength(1);
     expect(fixRuns(h)).toBe(1);
+    // 그 뒤의 확인은 통과 그대로 — 다시 쓰지도 알리지도 않는다
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1).waitReason).toBe(REASON_REVIEW_PASSED);
+    expect(h.sent.length).toBe(sent + 2);
+  });
+
+  test('리뷰한 적이 없는 head 가 병합 대기에서 늦게 통과하면 「리뷰 안 함」이라고 적는다 — 지적이 있던 head 면 그 판정대로', async () => {
+    // 리뷰 전에 넘어간 병합 대기(CI 시간 초과) → 늦게 통과
+    const h = setup();
+    h.automation.setCiTimeoutMin(30);
+    await toCiWait(h);
+    h.github.setPr(1, { checks: [ciRun('test', null)] });
+    h.clock.now += 31 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'timeout' });
+    h.github.setPr(1, { checks: [ciRun('test', 'SUCCESS')] });
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_CI_PASSED });
+    expect(lastSent(h).split('\n')[0]).toBe('[이슈] 병합 대기 acme/shop#1: CI 통과(늦게 끝남) — 리뷰 안 함, 사람 확인');
+    expect(h.agent.reviewRequests).toHaveLength(0);
+
+    // 지적이 있던 head(행 fail): 「병합」 응답을 못 받고 CI 가 오래 돌아 시간 초과 → 늦게 통과하면 「리뷰 지적 n건 — 이미 리뷰한 커밋」
+    const h2 = setup();
+    h2.automation.setReviewFixMax(0);
+    h2.automation.setCiTimeoutMin(30);
+    await toCiWait(h2);
+    h2.agent.reviewScript.push(reviewed([finding()]));
+    await passCi(h2);
+    expect(h2.session(1).state).toBe('MERGE_WAIT');
+    h2.github.mergeResults.push({ merged: false, status: -1, kind: 'UNKNOWN', message: 'GitHub 연결 실패' });
+    h2.service.mergeFromPage(1, SHA1);
+    await h2.settle();
+    h2.github.setPr(1, { checks: [ciRun('test', null)] });
+    h2.clock.now += 31 * 60_000;
+    await check(h2);
+    expect(h2.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'timeout', waitReason: 'CI 시간 초과(30분)' });
+    h2.github.setPr(1, { checks: [ciRun('test', 'SUCCESS')] });
+    h2.clock.now += 11 * 60_000;
+    await check(h2);
+    expect(h2.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: reasonReviewed(1) });
+    expect(h2.agent.reviewRequests).toHaveLength(1);
+  });
+
+  test('통과 상태로 리뷰 차례를 기다리다 「체크를 읽지 못함」으로 넘어온 병합 대기: 다시 읽혀 통과면 까닭을 고쳐 쓰고 알린다', async () => {
+    const h = setup();
+    await toCiWait(h);
+    h.usage.limited = true; // 한도 — 통과해도 리뷰로 집지 않는다
+    await passCi(h);
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', ciState: 'success' });
+    // 체크만 읽지 못하는 응답이 10분 넘게 이어진다
+    h.github.setPr(1, { checks: [], checksError: 'Resource not accessible by personal access token' });
+    await check(h);
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success' });
+    expect(h.session(1).waitReason).toStartWith('CI 결과를 읽지 못했습니다(토큰 권한을 확인하세요)');
+    const unread = h.sent.at(-1)!.wait!;
+    const sent = h.sent.length;
+    // 다시 읽힌다(한도도 풀렸다) — 「읽지 못했습니다」가 남지 않는다. 리뷰는 돌리지 않는다(사람이 불려 와 있다)
+    h.usage.limited = false;
+    h.github.setPr(1, { checks: [ciRun('test', 'SUCCESS')], checksError: null });
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_CI_PASSED });
+    expect(h.sent.length).toBe(sent + 1);
+    expect(lastSent(h).split('\n')[0]).toBe('[이슈] 병합 대기 acme/shop#1: CI 통과(늦게 끝남) — 리뷰 안 함, 사람 확인');
+    expect(h.sent.at(-1)!.wait!.generation).not.toBe(unread.generation);
+    expect(h.log(1).some((l) => l.startsWith('REMOTE 병합 대기 중 CI 결과가 바뀜: CI 결과를 읽지 못했습니다'))).toBe(true);
+    expect(h.agent.reviewRequests).toHaveLength(0);
+    // 그 뒤의 확인은 그대로
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1).waitReason).toBe(REASON_CI_PASSED);
+    expect(h.sent.length).toBe(sent + 1);
+  });
+
+  test('통과 상태로 기다리다 「PR 상태를 읽지 못함」으로 넘어온 병합 대기도 같다', async () => {
+    const h = setup();
+    h.automation.setCiTimeoutMin(30);
+    await toCiWait(h);
+    h.usage.limited = true;
+    await passCi(h);
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', ciState: 'success' });
+    h.github.failing.set('pullStatus', new Error('GitHub API 401: Bad credentials'));
+    await check(h);
+    h.clock.now += 31 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: 'GitHub 에서 PR 상태를 읽지 못했습니다: GitHub API 401: Bad credentials' });
+    const sent = h.sent.length;
+    h.github.failing.delete('pullStatus');
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_CI_PASSED });
+    expect(h.sent.length).toBe(sent + 1);
+    expect(h.agent.reviewRequests).toHaveLength(0);
   });
 
   test('리뷰에서 나온 다른 까닭(지적·반박)은 CI 가 바뀌어도 그대로 — 표시만 고친다', async () => {

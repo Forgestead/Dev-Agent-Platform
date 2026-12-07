@@ -96,6 +96,7 @@ import {
   isApproveOrVerify,
   isCancelledReason,
   isCiReason,
+  isPassedReason,
   isReviewConfigPath,
   isTriedFailedReason,
   isTestPath,
@@ -2733,8 +2734,10 @@ export class IssueAgentService {
    * 앞 작업이 끝난 뒤에야 생긴다) 화면이 「CI 통과」로 남지 않게. 수정을 시작하거나 병합 대기를 떠나지는 않는다(사람이 불려 와 있다).
    * - 표시: 통과 → success, 실패 → failure, 도는 중 → pending(시간 초과로 넘긴 것은 timeout 그대로), 체크 없음 → 그대로.
    * - 까닭이 CI 에서 나온 것이면(`isCiReason`) 바뀐 결과로 고쳐 쓴다(`flip`). 다른 까닭은 그대로 둔다.
-   * - 판정이 통과이고 표시가 이미 통과였으면 까닭을 그대로 둔다 — 「CI·리뷰 통과」·「리뷰 꺼짐」이 「CI 통과」로 덮이지 않게. 실패·도는 중·시간 초과에서
-   *   통과로 바뀌었을 때만 「CI 통과(늦게 끝남)」로 고쳐 알린다. 리뷰는 다시 돌리지 않는다(사람이 불려 와 있다).
+   * - 판정이 통과이고 까닭이 「통과로 알린 까닭」(`isPassedReason`)이면 그대로 둔다 — 「CI·리뷰 통과」·「리뷰 꺼짐」이 덮이지 않게.
+   *   그 밖의 CI 까닭(실패·도는 중·시간 초과·읽지 못함)이 통과로 읽혔으면 고쳐 쓰고 알린다(`#latePassReason`) — 표시가 이미 success 여도:
+   *   통과 상태로 리뷰 차례를 기다리던 세션이 「체크/상태를 읽지 못함」으로 병합 대기에 왔다가 다시 읽힌 경우다(그대로 두면 「읽지 못했습니다」가
+   *   영영 남는다). 리뷰는 다시 돌리지 않는다(사람이 불려 와 있다).
    */
   #mergeWaitCi(s: IssueSession, st: PullStatus, detail: CiDetail): PrOutcome {
     if (s.ciState === null || !REDERIVED_CI_STATES.includes(s.ciState)) {
@@ -2748,7 +2751,7 @@ export class IssueAgentService {
         return { kind: 'stay', ciState: s.ciState, detail };
       case 'success':
         ciState = 'success';
-        reason = s.ciState === 'success' ? null : REASON_CI_PASSED;
+        reason = isPassedReason(s.waitReason) ? null : this.#latePassReason(s);
         break;
       case 'failure': {
         const names = verdict.failed.map((c) => c.name);
@@ -2766,9 +2769,18 @@ export class IssueAgentService {
     if (reason === null || reason === from || !isCiReason(from)) {
       return { kind: 'stay', ciState, detail };
     }
-    // 실패한 체크의 이름만 바뀐 것은 조용히 고친다 — 통과·실패가 뒤집혔거나 취소 ↔ 진짜 실패가 바뀌었을 때만 다시 알린다
-    const notify = (ciState === 'success' || ciState === 'failure') && (ciState !== s.ciState || isCancelledReason(from) !== isCancelledReason(reason));
+    // 통과로 고쳐 쓰는 것은 늘 알린다(통과가 아닌 까닭으로 불려 온 사람에게 새 소식이다 — 표시가 이미 success 였어도).
+    // 실패한 체크의 이름만 바뀐 것은 조용히 고친다 — 실패로 뒤집혔거나 취소 ↔ 진짜 실패가 바뀌었을 때만 다시 알린다
+    const notify = ciState === 'success' || (ciState === 'failure' && (ciState !== s.ciState || isCancelledReason(from) !== isCancelledReason(reason)));
     return { kind: 'stay', ciState, detail, flip: { reason, notify } };
+  }
+
+  /**
+   * 병합 대기 중에 같은 head 의 CI 가 통과로 읽혔을 때의 까닭. 리뷰는 다시 돌리지 않으므로, 이 head 를 리뷰했으면 그 판정의 까닭
+   * (「CI·리뷰 통과」·「리뷰 지적 n건 — 이미 리뷰한 커밋」 …)을, 리뷰한 적이 없으면 그렇다고 적은 「CI 통과(늦게 끝남) — 리뷰 안 함」을 쓴다.
+   */
+  #latePassReason(s: IssueSession): string {
+    return this.#reviewedReason(s, false) ?? REASON_CI_PASSED;
   }
 
   /**
@@ -2969,9 +2981,18 @@ export class IssueAgentService {
     if (this.#d.automation.reviewLevel() === 'off') {
       return local ? REASON_LOCAL_REVIEW_OFF : REASON_REVIEW_OFF;
     }
+    const reviewed = this.#reviewedReason(s, local);
+    if (reviewed !== null) {
+      return reviewed;
+    }
+    return this.#mergeTried(s) ? (local ? REASON_LOCAL_TRIED_PASSED : REASON_TRIED_PASSED) : null;
+  }
+
+  /** 이 세션이 지금 head 를 이미 리뷰했으면(`pr_review` 행) 그 판정대로의 까닭, 리뷰한 적이 없으면 null. `local`: 검사 명령으로 통과한 PR. */
+  #reviewedReason(s: IssueSession, local: boolean): string | null {
     const done = s.headSha === null ? null : this.#d.reviews.latestForHead(s.id, s.headSha);
     if (done === null) {
-      return this.#mergeTried(s) ? (local ? REASON_LOCAL_TRIED_PASSED : REASON_TRIED_PASSED) : null;
+      return null;
     }
     if (done.verdict === 'pass') {
       return local ? REASON_LOCAL_REVIEW_PASSED : REASON_REVIEW_PASSED;

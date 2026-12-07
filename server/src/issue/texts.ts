@@ -435,8 +435,12 @@ export const REASON_LOCAL_REVIEW_OFF = '검사 명령 통과(CI 없음) — 리�
 /** CI 와 리뷰가 모두 통과했다 — 병합은 사람이 한다(자동 병합은 다음 판). */
 export const REASON_REVIEW_PASSED = 'CI·리뷰 통과 — 자동 병합 미구현, 사람 확인';
 export const REASON_LOCAL_REVIEW_PASSED = '검사 명령·리뷰 통과(CI 없음) — 자동 병합 미구현, 사람 확인';
-/** 병합 대기 중에 같은 head 의 CI 가 통과로 바뀌었다(실패·도는 중·시간 초과로 알린 뒤). 리뷰는 다시 돌리지 않는다. */
-export const REASON_CI_PASSED = 'CI 통과(늦게 끝남) — 사람 확인';
+/**
+ * 병합 대기 중에 같은 head 의 CI 가 통과로 읽혔다(실패·도는 중·시간 초과·읽지 못함으로 알린 뒤)인데 **이 head 를 리뷰한 적이 없다** —
+ * 병합 대기에서는 리뷰를 돌리지 않으니 그 사실을 글에 적는다(평소 흐름이 CI → 리뷰 → 병합 대기라 「CI 통과」만으로는 리뷰도 지난 것으로 읽힌다).
+ * 이 head 의 리뷰 기록이 있으면 이 글이 아니라 그 판정의 까닭을 쓴다(`#latePassReason`).
+ */
+export const REASON_CI_PASSED = 'CI 통과(늦게 끝남) — 리뷰 안 함, 사람 확인';
 /**
  * 사람이 「병합」을 시도한 커밋이다(응답을 받지 못해 CI 확인으로 돌아왔다 — 병합 시도 기록 `merge_attempt_sha` 가 지금 head 다).
  * 봇은 그 커밋을 리뷰하지도 고치지도 않는다: 리뷰가 지적하면 사람이 병합하려던 PR 에 봇 커밋이 붙고, GitHub 이 늦게 병합을 끝냈다면
@@ -510,11 +514,16 @@ const PASSED_REASONS: readonly string[] = [
   REASON_LOCAL_TRIED_PASSED,
 ];
 
+/** 「통과」로 알린 까닭인가(`PASSED_REASONS`) — 병합 대기의 CI 재확인이 여전히 통과면 이런 까닭은 그대로 둔다. */
+export function isPassedReason(reason: string | null | undefined): boolean {
+  return PASSED_REASONS.includes(reason ?? '');
+}
+
 /**
  * 병합 대기의 까닭이 CI 결과(또는 그것을 읽지 못함)에서 나온 것인가 — 병합 대기 중에 같은 head 의 CI 결과가 바뀌면 이런 까닭만 고쳐 쓴다.
  * 다른 커밋·반박·병합 실패·자동 수정 상한·리뷰 지적 같은 까닭은 CI 가 바뀌어도 그대로 둔다(사람이 불려 온 이유가 따로 있다).
  * 통과 계열(`PASSED_REASONS`)은 CI 까닭이다: 통과로 알린 뒤 늦게 끝난 작업이 실패하면 다시 알려야 한다 — 다만 판정이 여전히 통과면
- * 부르는 쪽(`#mergeWaitCi`)이 까닭을 그대로 둔다(「CI·리뷰 통과」가 「CI 통과」로 덮이지 않게).
+ * 부르는 쪽(`#mergeWaitCi`)이 까닭을 그대로 둔다(「CI·리뷰 통과」가 「CI 통과」로 덮이지 않게 — `isPassedReason`).
  */
 export function isCiReason(reason: string | null | undefined): boolean {
   const r = reason ?? '';

@@ -53,6 +53,7 @@ import {
   isApproveOrVerify,
   isCancelledReason,
   isCiReason,
+  isPassedReason,
   isTriedFailedReason,
   REASON_CI_RUNNING,
   REASON_DIRTY,
@@ -628,7 +629,7 @@ describe('PR 리뷰의 글(3.6.0)', () => {
     expect(REASON_LOCAL_REVIEW_OFF).toBe('검사 명령 통과(CI 없음) — 리뷰 꺼짐, 사람 확인');
     expect(REASON_REVIEW_PASSED).toBe('CI·리뷰 통과 — 자동 병합 미구현, 사람 확인');
     expect(REASON_LOCAL_REVIEW_PASSED).toBe('검사 명령·리뷰 통과(CI 없음) — 자동 병합 미구현, 사람 확인');
-    expect(REASON_CI_PASSED).toBe('CI 통과(늦게 끝남) — 사람 확인');
+    expect(REASON_CI_PASSED).toBe('CI 통과(늦게 끝남) — 리뷰 안 함, 사람 확인');
     expect(REASON_REVIEW_EMPTY).toBe('리뷰할 변경이 없음');
     expect(REASON_REVIEW_REPEAT).toBe('같은 리뷰 지적에 앞서 반박함 — 사람 판단');
     expect(reasonReviewed(2)).toBe('리뷰 지적 2건 — 이미 리뷰한 커밋, 사람 확인');
@@ -646,9 +647,14 @@ describe('PR 리뷰의 글(3.6.0)', () => {
   });
 
   test('통과로 알린 까닭은 CI 까닭이다(늦은 실패에 다시 알린다) — 리뷰 지적에서 나온 까닭은 아니다(P5)', () => {
-    for (const r of [REASON_REVIEW_OFF, REASON_LOCAL_REVIEW_OFF, REASON_REVIEW_PASSED, REASON_LOCAL_REVIEW_PASSED, REASON_CI_PASSED]) {
-      expect([r, isCiReason(r)]).toEqual([r, true]);
+    for (const r of [REASON_REVIEW_OFF, REASON_LOCAL_REVIEW_OFF, REASON_REVIEW_PASSED, REASON_LOCAL_REVIEW_PASSED, REASON_CI_PASSED, REASON_TRIED_PASSED, REASON_LOCAL_TRIED_PASSED]) {
+      expect([r, isCiReason(r), isPassedReason(r)]).toEqual([r, true, true]);
     }
+    // 통과가 아닌 CI 까닭(실패·도는 중·시간 초과·읽지 못함)은 병합 대기에서 통과로 읽히면 고쳐 쓴다 — 통과로 알린 까닭이 아니다
+    for (const r of [REASON_NO_RUN, REASON_CI_RUNNING, reasonTimeout(60), reasonCancelled(['test']), reasonCiChanged(['test']), reasonReadFailed('GitHub 401'), reasonChecksUnreadable('FORBIDDEN'), reasonTriedFailed(['test'])]) {
+      expect([r, isCiReason(r), isPassedReason(r)]).toEqual([r, true, false]);
+    }
+    expect([reasonReviewed(1), reasonFixMax(2), '', null].map((r) => isPassedReason(r))).toEqual([false, false, false, false]);
     for (const r of [
       reasonReviewed(1),
       reasonReviewedBroken('x'),

@@ -484,10 +484,10 @@ describe('PR 확인(S9)', () => {
     h.github.setPr(1, { checks: [ciRun('build', 'SUCCESS'), ciRun('test', 'SUCCESS'), ciRun('e2e', 'SUCCESS')] });
     h.clock.now += 11 * 60_000;
     await check(h);
-    // 실패·도는 중에서 통과로 바뀐 것은 「늦게 끝남」으로 적는다 — 리뷰를 다시 돌리지 않고 사람에게
+    // 실패·도는 중에서 통과로 바뀐 것은 「늦게 끝남」으로 적는다 — 리뷰를 돌리지 않고 사람에게(리뷰하지 않았다고 적는다)
     expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_CI_PASSED });
     expect(h.sent.length).toBe(sent + 1);
-    expect(lastSent(h)).toStartWith('[이슈] 병합 대기 acme/shop#1: CI 통과(늦게 끝남) — 사람 확인');
+    expect(lastSent(h)).toStartWith('[이슈] 병합 대기 acme/shop#1: CI 통과(늦게 끝남) — 리뷰 안 함, 사람 확인\n');
     // 바뀐 결과의 버튼으로 병합한다
     const card = h.sent.at(-1)!.wait!;
     expect(card.generation).not.toBe(passed.generation);
