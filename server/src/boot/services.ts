@@ -147,8 +147,8 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     models: () => agentConfig.models(),
     alerts,
     automation,
-    // PR 리뷰의 맞춤 규칙(스킬 단계 `review` 를 고른 스킬의 본문). 합칠 때: () => skills.reviewRules()
-    reviewRules: () => null,
+    // PR 리뷰의 맞춤 규칙(스킬 단계 `review` 를 고른 스킬의 본문)
+    reviewRules: () => skills.reviewRules(),
   });
   const issueScheduler = new IssueScheduler(issues, config.issue);
 
@@ -229,8 +229,8 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     projects: () => projects.projects(),
     // PR 을 만들지 않으면(ISSUE_CREATE_PR=false) PR 뒤 자동화도 돌지 않는다
     prAutomation: () => config.issue.createPr && automation.prAutomation(),
-    // 합칠 때: 아래 줄의 주석을 풀어 설치 점검의 리뷰 항목에 잇는다(`Doctor` 의 선택 의존 `reviewWanted` — 갈래 A)
-    // reviewWanted,
+    // 설치 점검의 PR 리뷰 항목: 리뷰를 쓰는 설정일 때만 `/code-review` 를 잰다(아니면 Claude Code 를 띄우지 않는다)
+    reviewWanted,
     agent,
     messenger,
     database,
