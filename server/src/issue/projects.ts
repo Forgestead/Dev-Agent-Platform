@@ -125,6 +125,37 @@ export interface BranchBasis {
 
 export type { ProjectListItem } from '../api/settings.ts';
 
+/** 프로젝트 설정이 어디서 바뀌었나: 화면 저장(`saveSettings`) · 구성 묶음 가져오기(`mergeBranchSettings`) · 개발 브랜치 자동 감지(프로젝트를 더할 때). */
+export type PolicyChangeVia = 'settings' | 'bundle' | 'detect';
+
+/**
+ * 자동 병합 관문을 약하게 만들 수 있는 프로젝트 설정 변경 — 값이 실제로 바뀐 것만(`setOnPolicyChange`). 개발·배포 브랜치(관문 1 이 견준다),
+ * 검사 명령(CI 없는 PR 의 「검사 명령 통과」를 만든다), 「배포 브랜치로도 자동 병합」을 켬. `changes` 는 사람이 읽는 「무엇 → 무엇」 조각
+ * (브랜치 이름만 — 검사 명령의 글은 싣지 않는다).
+ */
+export interface ProjectPolicyChange {
+  readonly project: string;
+  readonly changes: readonly string[];
+}
+
+/** 앞뒤 프로젝트 설정에서 관문에 닿는 변경을 「무엇 → 무엇」 조각으로(순수 함수). 바뀐 것이 없으면 빈 목록. */
+export function projectPolicyChanges(before: ProjectSettingsValues, after: ProjectSettingsValues): string[] {
+  const out: string[] = [];
+  if (before.devBranch !== after.devBranch) {
+    out.push(`개발 브랜치 ${before.devBranch ?? '(기본 브랜치)'} → ${after.devBranch ?? '(기본 브랜치)'}`);
+  }
+  if (before.deployBranch !== after.deployBranch) {
+    out.push(`배포 브랜치 ${before.deployBranch ?? '(자동)'} → ${after.deployBranch ?? '(자동)'}`);
+  }
+  if (before.verifyCommand !== after.verifyCommand) {
+    out.push(before.verifyCommand === undefined ? '검사 명령 정함' : after.verifyCommand === undefined ? '검사 명령 지움(.env·자동 감지로)' : '검사 명령 바뀜');
+  }
+  if (before.autoMergeDeploy !== true && after.autoMergeDeploy === true) {
+    out.push('배포 브랜치로도 자동 병합 꺼짐 → 켬');
+  }
+  return out;
+}
+
 /**
  * `addProjectChecked` 의 결과. `added` = 이번 호출로 목록에 넣었음, `present` = 호출 뒤 목록에 있음(이미 있었던 경우 포함).
  * 부르는 쪽이 문구를 뜯어 보지 않고 성공을 구조로 판정하게 한다.
@@ -165,6 +196,8 @@ export class IssueProjects {
 
   /** 프로젝트가 추가됐을 때 부를 동작(이슈 에이전트가 즉시 스캔을 건다). */
   #onAdded: () => void = () => {};
+  /** 관문에 닿는 프로젝트 설정이 바뀌었을 때(조립이 `mergePolicyLog` 를 건다 — 정책 시각·알림). 쓰기 뒤 같은 동기 구간에서 부른다 */
+  #onPolicyChange: (changes: readonly ProjectPolicyChange[], via: PolicyChangeVia) => void = () => {};
   /** 저장소 정보와 읽은 시각(`PROJECT_CACHE_MS` 뒤 다시 읽는다). */
   readonly #projectCache = new Map<string, { readonly at: number; readonly project: Project }>();
   /** 자동으로 찾은 배포 브랜치(경로 소문자 → 이름·찾은 시각). 설정을 저장하면 지운다. */
@@ -200,6 +233,14 @@ export class IssueProjects {
 
   setOnAdded(onAdded: () => void): void {
     this.#onAdded = onAdded;
+  }
+
+  /**
+   * 관문에 닿는 프로젝트 설정(개발·배포 브랜치·검사 명령·「배포 브랜치로도 자동 병합」 켬)이 실제로 바뀌면 부른다 — 화면 저장·구성 묶음·
+   * 개발 브랜치 자동 감지 어디서든. 쓰기 뒤 같은 동기 구간에서 부르고, 던지면 그대로 올린다(정책 시각을 올리지 못한 채 넘어가지 않게).
+   */
+  setOnPolicyChange(fn: (changes: readonly ProjectPolicyChange[], via: PolicyChangeVia) => void): void {
+    this.#onPolicyChange = fn;
   }
 
   /**
@@ -743,6 +784,11 @@ export class IssueProjects {
       });
       this.#deployCache.delete(target.toLowerCase());
       log.info(`프로젝트 설정 저장: ${target} (${changed.join(', ')})`);
+      // 쓴 값(검사를 지난 것)으로 견준다 — 같은 값을 다시 보낸 저장은 알리지 않는다
+      const policy = projectPolicyChanges(cur, this.settingsOf(target));
+      if (policy.length > 0) {
+        this.#onPolicyChange([{ project: target, changes: policy }], 'settings');
+      }
       return { ok: true, result: `${target} 설정을 저장했습니다. 다음에 시작하는 세션부터 적용됩니다(진행 중인 세션은 시작할 때의 기준 브랜치를 씁니다).` };
     });
   }
@@ -793,9 +839,15 @@ export class IssueProjects {
           continue;
         }
         // 브랜치 확인(await) 뒤에 지금 값을 다시 읽어 합친다
-        writeProjectSettings(this.#settings, target, { ...this.settingsOf(target), ...wanted });
+        const before = this.settingsOf(target);
+        writeProjectSettings(this.#settings, target, { ...before, ...wanted });
         this.#deployCache.delete(target.toLowerCase());
         applied++;
+        const changes = projectPolicyChanges(before, this.settingsOf(target));
+        if (changes.length > 0) {
+          // 항목마다 바로(다음 항목의 브랜치 확인 await 앞에서) — 쓴 값과 정책 시각 사이에 관문의 동기 구간이 끼지 않게
+          this.#onPolicyChange([{ project: target, changes }], 'bundle');
+        }
       }
       if (applied > 0) {
         log.info(`구성 묶음 가져오기: 프로젝트 설정 ${applied}개, 거부 ${rejected}개`);
@@ -854,6 +906,8 @@ export class IssueProjects {
     }
     writeProjectSettings(this.#settings, path, { ...this.settingsOf(path), devBranch: found });
     log.info(`개발 브랜치 자동 감지: ${path} → ${found}`);
+    // 개발 브랜치가 바뀌었다(기본 브랜치 → 찾은 것) — 정책 시각만 올린다(빼 둔 뒤 다시 넣은 저장소에 남은 세션이 있을 수 있다)
+    this.#onPolicyChange([{ project: path, changes: [`개발 브랜치 (기본 브랜치) → ${found}`] }], 'detect');
     return found;
   }
 
