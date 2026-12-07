@@ -31,6 +31,8 @@ export interface PullStatus {
   readonly state: string;
   readonly merged: boolean;
   readonly headRefOid: string;
+  /** PR 의 기준 브랜치 이름(`baseRefName`, 3.7.0 — 자동 병합 관문이 세션의 기준 브랜치와 견준다). 읽지 못하면 null */
+  readonly baseRef: string | null;
   readonly mergeStateStatus: string | null;
   readonly mergeCommitSha: string | null;
   readonly checks: readonly RollupCheck[];
@@ -63,7 +65,7 @@ export interface WorkflowFile {
 /** GraphQL 한 번으로 PR 상태와 마지막 커밋의 체크를 읽는다(§2-2). contexts 는 100개씩 쪽을 넘긴다. */
 export const PULL_STATUS_QUERY =
   'query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){' +
-  'state merged headRefOid mergeStateStatus mergeCommit{oid} commits(last:1){nodes{commit{oid statusCheckRollup{state ' +
+  'state merged headRefOid baseRefName mergeStateStatus mergeCommit{oid} commits(last:1){nodes{commit{oid statusCheckRollup{state ' +
   'contexts(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{__typename ' +
   '... on CheckRun{name status conclusion isRequired(pullRequestNumber:$number) detailsUrl databaseId checkSuite{status workflowRun{id}}} ' +
   '... on StatusContext{context state isRequired(pullRequestNumber:$number) targetUrl}}}}}}}}}}';
@@ -132,6 +134,7 @@ export function parsePullStatusPage(body: unknown): PullStatusPage {
       state: pr.state,
       merged: pr.merged === true,
       headRefOid,
+      baseRef: typeof pr.baseRefName === 'string' && pr.baseRefName !== '' ? pr.baseRefName : null,
       mergeStateStatus: typeof pr.mergeStateStatus === 'string' ? pr.mergeStateStatus : null,
       mergeCommitSha: mergeCommit,
       checks,

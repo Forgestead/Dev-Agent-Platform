@@ -603,6 +603,9 @@ export class IssueProjects {
         envVerifyCommand: null,
         error: '대상 프로젝트가 아닙니다.',
         mergeMethod: null,
+        autoMergeDeploy: false,
+        devBranchSaved: false,
+        deployGuessed: false,
       };
     }
     const saved = this.settingsOf(target);
@@ -619,6 +622,10 @@ export class IssueProjects {
         envVerifyCommand: env,
         error: null,
         mergeMethod: saved.mergeMethod ?? null,
+        // 자동 병합 관문(3.7.0)의 칸 — 읽기·쓰기는 서버 갈래가 채운다
+        autoMergeDeploy: false,
+        devBranchSaved: false,
+        deployGuessed: false,
       };
     } catch (e) {
       return {
@@ -631,6 +638,9 @@ export class IssueProjects {
         envVerifyCommand: env,
         error: `GitHub 에서 저장소 정보를 읽지 못했습니다: ${e instanceof GitHubError ? e.message : '알 수 없는 오류'}`,
         mergeMethod: saved.mergeMethod ?? null,
+        autoMergeDeploy: false,
+        devBranchSaved: false,
+        deployGuessed: false,
       };
     }
   }

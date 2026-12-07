@@ -72,8 +72,17 @@ describe('PR 리뷰 저장소', () => {
       findings: [finding()],
       rebuttal: null,
       raw: 'src/stats.js:10 — important — 빈 배열이면 0 으로 나눈다',
+      denials: 0,
       createdAt: made.createdAt.toISOString(),
     });
+  });
+
+  test('권한 거부·도구 오류 수를 적는다 — 주지 않으면 0', () => {
+    const { reviews } = open();
+    expect(reviews.insert(row()).denials).toBe(0);
+    const made = reviews.insert(row({ round: 2, denials: 3 }));
+    expect(made.denials).toBe(3);
+    expect(reviewView(made).denials).toBe(3);
   });
 
   test('세션별로 세고, 최근 순으로 상한까지 돌려준다', () => {

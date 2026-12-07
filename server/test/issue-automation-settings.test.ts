@@ -2,15 +2,27 @@ import { describe, expect, test } from 'bun:test';
 
 import { openMemoryDatabase } from '../src/db/database.ts';
 import {
+  AUTO_MERGE_DEFAULT,
   CI_FIX_MAX,
   CI_TIMEOUT_MIN,
+  KEY_AUTO_MERGE,
+  KEY_AUTO_MERGE_PAUSED,
   KEY_CI_FIX_MAX,
   KEY_CI_TIMEOUT_MIN,
   KEY_DELETE_BRANCH,
+  KEY_MAX_DIFF_FILES,
+  KEY_MAX_DIFF_LINES,
+  KEY_MERGE_DAILY_CAP,
   KEY_PR_AUTOMATION,
   KEY_REVIEW_FIX_MAX,
   KEY_REVIEW_LEVEL,
+  KEY_RISK_PATHS,
   issueAutomation,
+  MAX_DIFF_FILES,
+  MAX_DIFF_LINES,
+  MERGE_DAILY_CAP,
+  parseAutoMergeMode,
+  parseMergePaused,
   parseReviewLevel,
   prReviewWanted,
   REVIEW_FIX_MAX,
@@ -122,6 +134,46 @@ describe('PR 리뷰 설정(3.6.0)', () => {
     expect(prReviewWanted({ enabled: true, createPr: false }, a)).toBe(false);
     a.setReviewLevel('off');
     expect(prReviewWanted(on, a)).toBe(false);
+    d.close();
+  });
+});
+
+describe('자동 병합 관문 설정(3.7.0) — 읽기와 기본값', () => {
+  test('기본값: 모드 observe · 하루 10건 · 500줄 · 30파일 · 위험 경로 없음 · 멈춘 저장소 없음', () => {
+    const { d, a } = setup();
+    expect([a.autoMerge(), a.mergeDailyCap(), a.maxDiffLines(), a.maxDiffFiles(), a.riskPaths(), a.mergePaused()]).toEqual(['observe', 10, 500, 30, '', []]);
+    expect(AUTO_MERGE_DEFAULT).toBe('observe');
+    expect([MERGE_DAILY_CAP, MAX_DIFF_LINES, MAX_DIFF_FILES]).toEqual([
+      { def: 10, min: 0, max: 100 },
+      { def: 500, min: 1, max: 20000 },
+      { def: 30, min: 1, max: 500 },
+    ]);
+    d.close();
+  });
+
+  test('저장된 값을 읽고, 범위 밖·모르는 값은 기본값으로 읽는다', () => {
+    const { d, settings, a } = setup();
+    settings.set(KEY_AUTO_MERGE, ' ON ');
+    settings.set(KEY_MERGE_DAILY_CAP, '0');
+    settings.set(KEY_MAX_DIFF_LINES, '20000');
+    settings.set(KEY_MAX_DIFF_FILES, '1');
+    settings.set(KEY_RISK_PATHS, 'deploy/\n/infra/**');
+    expect([a.autoMerge(), a.mergeDailyCap(), a.maxDiffLines(), a.maxDiffFiles(), a.riskPaths()]).toEqual(['on', 0, 20000, 1, 'deploy/\n/infra/**']);
+    settings.set(KEY_AUTO_MERGE, 'yes');
+    settings.set(KEY_MERGE_DAILY_CAP, '101');
+    settings.set(KEY_MAX_DIFF_LINES, '0');
+    settings.set(KEY_MAX_DIFF_FILES, '2.5');
+    expect([a.autoMerge(), a.mergeDailyCap(), a.maxDiffLines(), a.maxDiffFiles()]).toEqual(['observe', 10, 500, 30]);
+    expect([parseAutoMergeMode('Off'), parseAutoMergeMode(null), parseAutoMergeMode('auto')]).toEqual(['off', null, null]);
+    d.close();
+  });
+
+  test('멈춘 저장소 목록: 모양이 맞는 항목만 읽는다', () => {
+    const { d, settings, a } = setup();
+    const at = '2026-12-07T00:00:00.000Z';
+    settings.set(KEY_AUTO_MERGE_PAUSED, JSON.stringify([{ project: 'acme/shop', at, reason: '예상하지 못한 병합' }, { project: 1 }, 'x']));
+    expect(a.mergePaused()).toEqual([{ project: 'acme/shop', at, reason: '예상하지 못한 병합' }]);
+    expect([parseMergePaused(''), parseMergePaused(null), parseMergePaused('{}')]).toEqual([[], [], []]);
     d.close();
   });
 });

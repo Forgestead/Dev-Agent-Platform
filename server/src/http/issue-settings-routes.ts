@@ -4,6 +4,7 @@ import type { ActionResult } from '../api/common.ts';
 import type { IssueAutomationView, ProjectSettingsView } from '../api/settings.ts';
 import { type IssueAutomation, parseReviewLevel, REVIEW_FIX_MAX, REVIEW_LEVELS, type ReviewLevelSetting } from '../issue/automation.ts';
 import type { IssueProjects } from '../issue/projects.ts';
+import { RISK_PATHS_BUILTIN } from '../issue/merge-gate.ts';
 import type { VerifyService } from '../issue/verify.ts';
 import { ParamError, Params } from './params.ts';
 
@@ -69,6 +70,14 @@ export function issueSettingsRoutes(d: IssueSettingsDeps): (app: Hono) => void {
         deleteBranch: d.automation.deleteBranch(),
         reviewLevel: d.automation.reviewLevel(),
         reviewFixMax: d.automation.reviewFixMax(),
+        autoMerge: d.automation.autoMerge(),
+        mergeDailyCap: d.automation.mergeDailyCap(),
+        maxDiffLines: d.automation.maxDiffLines(),
+        maxDiffFiles: d.automation.maxDiffFiles(),
+        riskPaths: d.automation.riskPaths(),
+        riskPathsBuiltin: RISK_PATHS_BUILTIN,
+        mergePaused: d.automation.mergePaused(),
+        autoMergeNote: null,
       } satisfies IssueAutomationView),
     );
 

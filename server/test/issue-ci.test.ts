@@ -27,7 +27,7 @@ const ctx = (name: string, state: string, extra: Partial<RollupCheck> = {}): Rol
 });
 
 /** GraphQL 응답 한 쪽(필요한 것만). */
-function page(nodes: unknown[], opts: { oid?: string; head?: string; next?: string | null; rollup?: 'null'; merged?: boolean; mergeState?: string } = {}) {
+function page(nodes: unknown[], opts: { oid?: string; head?: string; next?: string | null; rollup?: 'null'; merged?: boolean; mergeState?: string; base?: string | null } = {}) {
   const rollup = opts.rollup === 'null' ? null : {
     state: 'PENDING',
     contexts: { pageInfo: { hasNextPage: (opts.next ?? null) !== null, endCursor: opts.next ?? null }, nodes },
@@ -35,6 +35,7 @@ function page(nodes: unknown[], opts: { oid?: string; head?: string; next?: stri
   return {
     data: { repository: { pullRequest: {
       state: opts.merged ? 'MERGED' : 'OPEN', merged: opts.merged ?? false, headRefOid: opts.head ?? HEAD,
+      baseRefName: opts.base === undefined ? 'develop' : opts.base,
       mergeStateStatus: opts.mergeState ?? 'CLEAN', mergeCommit: opts.merged ? { oid: 'm'.repeat(40) } : null,
       commits: { nodes: [{ commit: { oid: opts.oid ?? HEAD, statusCheckRollup: rollup } }] },
     } } },
@@ -48,7 +49,7 @@ describe('GraphQL 상태 읽기', () => {
       { __typename: 'StatusContext', context: 'ci/jenkins', state: 'PENDING', isRequired: false, targetUrl: 'https://jenkins/x' },
     ], { next: 'CUR1' }));
     expect(p.next).toBe('CUR1');
-    expect(p.status).toMatchObject({ state: 'OPEN', merged: false, headRefOid: HEAD, mergeStateStatus: 'CLEAN', mergeCommitSha: null, truncated: false });
+    expect(p.status).toMatchObject({ state: 'OPEN', merged: false, headRefOid: HEAD, baseRef: 'develop', mergeStateStatus: 'CLEAN', mergeCommitSha: null, truncated: false });
     expect(p.status.checks).toEqual([
       { kind: 'run', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', required: true, url: 'https://github.com/o/r/actions/runs/9/job/77', runId: 77, suiteRunning: false },
       { kind: 'status', name: 'ci/jenkins', status: null, conclusion: 'PENDING', required: false, url: 'https://jenkins/x', runId: null },
@@ -60,6 +61,12 @@ describe('GraphQL 상태 읽기', () => {
     const stale = parsePullStatusPage(page([{ __typename: 'CheckRun', name: 'x', status: 'COMPLETED', conclusion: 'SUCCESS', isRequired: false, detailsUrl: null, databaseId: 1 }], { oid: 'b'.repeat(40), next: 'CUR' }));
     expect(stale.status.checks).toEqual([]);
     expect(stale.next).toBeNull();
+  });
+
+  test('PR 의 기준 브랜치(baseRefName)를 읽고, 없거나 빈 글이면 null', () => {
+    expect(parsePullStatusPage(page([], { base: 'main' })).status.baseRef).toBe('main');
+    expect(parsePullStatusPage(page([], { base: null })).status.baseRef).toBeNull();
+    expect(parsePullStatusPage(page([], { base: '' })).status.baseRef).toBeNull();
   });
 
   test('병합된 PR 은 병합 커밋을 돌려준다', () => {

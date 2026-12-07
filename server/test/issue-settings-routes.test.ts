@@ -53,6 +53,9 @@ describe('프로젝트 설정 API', () => {
       envVerifyCommand: 'npm run lint',
       error: null,
       mergeMethod: null,
+      autoMergeDeploy: false,
+      devBranchSaved: false,
+      deployGuessed: false,
     });
     expect((await call('GET', '/api/project-settings?path=other/x')).body.error).toBe('대상 프로젝트가 아닙니다.');
     expect((await call('GET', '/api/project-settings')).status).toBe(400);
@@ -98,6 +101,14 @@ describe('이슈 자동화 API', () => {
       deleteBranch: true,
       reviewLevel: 'low',
       reviewFixMax: 2,
+      autoMerge: 'observe',
+      mergeDailyCap: 10,
+      maxDiffLines: 500,
+      maxDiffFiles: 30,
+      riskPaths: '',
+      riskPathsBuiltin: [],
+      mergePaused: [],
+      autoMergeNote: null,
     });
     expect((await call('POST', '/api/issue-automation', { which: 'design', on: 'true' })).body.result).toStartWith('설계 확인 자동 켬');
     expect(automation.autoDesign()).toBe(true);

@@ -29,6 +29,13 @@
       "when": 1796603907815,
       "tag": "0003_pr_review",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796629907639,
+      "tag": "0004_auto_merge",
+      "breakpoints": true
     }
   ]
 }

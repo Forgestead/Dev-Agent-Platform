@@ -3885,6 +3885,7 @@ export class IssueAgentService {
       raw: judged.raw,
       findings: judged.findings,
       verdict: judged.verdict,
+      denials: passes.reduce((n, p) => n + p.denials, 0),
     });
     const outcome = judged.verdict === 'pass' ? '통과' : judged.verdict === 'fail' ? `지적 ${judged.important}건(important)` : `판정 없음 — ${why ?? '온전하지 않음'}`;
     events.emit(id, judged.verdict === 'none' ? ERROR : INFO, `PR 리뷰 ${round}회차 판정: ${outcome}`, judged.raw);

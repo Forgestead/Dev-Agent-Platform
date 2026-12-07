@@ -85,6 +85,9 @@ function session(over: Partial<IssueSessionView> = {}): IssueSessionView {
     mergeAttemptSha: null,
     mergeAttemptAt: null,
     mergeWaitSince: null,
+    mergeGate: null,
+    mergeAttemptKind: null,
+    prOpenedAt: null,
     createdAt: iso(T0),
     updatedAt: iso(T0 + 60_000),
     waiting: true,
@@ -811,6 +814,7 @@ describe('PR 뒤 자동화(3.5.0)', () => {
       findings: [finding()],
       rebuttal: null,
       raw: 'src/stats.js:12 — important — 빈 배열이면 0 으로 나눈다',
+      denials: 0,
       createdAt: iso(T0),
       ...over,
     });

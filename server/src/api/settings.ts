@@ -1,6 +1,7 @@
 /**
  * 설정 탭이 부르는 API 의 응답 모양 — 서버와 화면이 함께 쓴다. 설치 점검·대상 프로젝트·에이전트 설정·스킬·MCP·구성 묶음.
  */
+import type { AutoMergeMode } from './agent.ts';
 
 /** 화면에 결과 글만 돌려주는 요청(성공 여부를 따로 싣지 않는 옛 API — 화면은 글로 판단한다). */
 export interface ResultText {
@@ -202,6 +203,15 @@ export interface ProjectSettingsView {
   readonly error: string | null;
   /** PR 병합 방식. null = auto(저장소가 허용하는 것 중 merge → squash → rebase). 대상이 아니면 null. */
   readonly mergeMethod: 'merge' | 'squash' | 'rebase' | null;
+  /**
+   * 개발 브랜치와 배포 브랜치가 같은(또는 개발 브랜치를 정하지 않은) 저장소에서도 자동 병합(3.7.0, 기본 꺼짐).
+   * 구성 묶음에 싣지 않는다 — 그래서 `ProjectBranchSettings`·`saved` 밖의 칸이다. 저장: `POST /api/project-settings` 의 `autoMergeDeploy=true|false`
+   */
+  readonly autoMergeDeploy: boolean;
+  /** 개발 브랜치를 사람이 프로젝트 설정에 정했는가(아니면 `devBranch` 는 저장소 기본 브랜치 — 자동 병합 관문이 걸린다) */
+  readonly devBranchSaved: boolean;
+  /** 배포 브랜치가 저장값이 아니라 찾아낸 값인가 */
+  readonly deployGuessed: boolean;
 }
 
 /** `GET /api/issue-automation` */
@@ -228,4 +238,42 @@ export interface IssueAutomationView {
   readonly reviewLevel: 'off' | 'low' | 'medium';
   /** 리뷰 지적 수정 반복 상한(회, `issue_review_fix_max`, 0~5, 기본 2). 저장: `which=reviewFixMax` + `value` */
   readonly reviewFixMax: number;
+  // ---- 자동 병합 관문(3.7.0). 화면에서만 바꾼다(`fromPage`), 구성 묶음에 넣지 않는다
+  /** 자동 병합 모드(`issue_auto_merge`, 기본 observe). 저장: `which=autoMerge` + `value` */
+  readonly autoMerge: AutoMergeMode;
+  /** 하루 자동 병합 상한(`issue_merge_daily_cap`, 0~100, 기본 10 — 0 이면 자동 병합 없음). 저장: `which=mergeDailyCap` + `value` */
+  readonly mergeDailyCap: number;
+  /** 자동 병합할 변경의 줄 수 상한(더한 줄 + 지운 줄, `issue_max_diff_lines`, 1~20000, 기본 500). 저장: `which=maxDiffLines` + `value` */
+  readonly maxDiffLines: number;
+  /** 자동 병합할 변경의 파일 수 상한(`issue_max_diff_files`, 1~500, 기본 30). 저장: `which=maxDiffFiles` + `value` */
+  readonly maxDiffFiles: number;
+  /** 사용자가 더한 위험 경로(`issue_risk_paths` — 줄마다 glob 하나, 기본 빈 글). 고정 목록(`riskPathsBuiltin`)에 더해진다. 저장: `which=riskPaths` + `value`(글 전체) */
+  readonly riskPaths: string;
+  /** 코드에 박힌 위험 경로(읽기 전용 — 지울 수 없다) */
+  readonly riskPathsBuiltin: readonly string[];
+  /** 「예상하지 못한 병합」으로 자동 병합을 멈춘 저장소(`issue_auto_merge_paused`). 다시 켜기: `which=mergeResume` + `project` */
+  readonly mergePaused: readonly { readonly project: string; readonly at: string; readonly reason: string }[];
+  /** 자동 병합이 돌지 않는 까닭 한 줄(PR 뒤 자동화 꺼짐·리뷰 수준 off·PR 을 만들지 않는 설치). 돌 수 있으면 null */
+  readonly autoMergeNote: string | null;
+}
+
+/** `GET /api/issue-automation/stats?days=30`(1~365) — 자동 병합 관문의 통계(3.7.0). 기간 기준은 PR 을 올린 시각 */
+export interface IssueAutomationStats {
+  readonly days: number;
+  /** 이 기간에 PR 을 올린 자동화 세션 */
+  readonly prs: number;
+  readonly merged: { readonly auto: number; readonly humanButton: number; readonly humanGithub: number; readonly unexpected: number };
+  /** 지금 병합 대기인 세션의 까닭(첫 구절로 묶음), 많은 순 10개 */
+  readonly waiting: readonly { readonly reason: string; readonly count: number }[];
+  readonly reviews: { readonly rounds: number; readonly important: number; readonly other: number; readonly fixed: number; readonly rebutted: number };
+  /**
+   * 관찰 모드로 평가한 세션(첫 평가 `MergeGateView.first` 로 센다): 자동이었다면 병합 / 그중 사람이 실제로 병합함 / 자동이었다면 보류.
+   * `held` 는 보류한 평가에서 걸린 항목 key(`MergeGateItemView.key`)별 수
+   */
+  readonly observe: {
+    readonly wouldMerge: number;
+    readonly humanMerged: number;
+    readonly wouldHold: number;
+    readonly held: readonly { readonly key: string; readonly count: number }[];
+  };
 }

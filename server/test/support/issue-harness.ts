@@ -230,7 +230,16 @@ export class FakeGitHub {
     this.#enter('openPullRequest', `${repo} ${head}→${base}${draft ? ' draft' : ''}`);
     this.pulls.push({ repo, head, base, title, description, draft });
     const number = this.pulls.length;
-    this.prs.set(number, { state: 'OPEN', merged: false, headRefOid: this.heads.get(head) ?? '', mergeStateStatus: 'CLEAN', mergeCommitSha: null, checks: [], truncated: false });
+    this.prs.set(number, {
+      state: 'OPEN',
+      merged: false,
+      headRefOid: this.heads.get(head) ?? '',
+      baseRef: base,
+      mergeStateStatus: 'CLEAN',
+      mergeCommitSha: null,
+      checks: [],
+      truncated: false,
+    });
     return { url: `https://github.com/${repo}/pull/${number}`, number };
   }
 
@@ -245,6 +254,7 @@ export class FakeGitHub {
     });
   }
 
+  /** PR 상태를 고친다. 주지 않은 칸은 그대로 — `baseRef` 를 주지 않으면 PR 을 올릴 때의 기준 브랜치다. */
   setPr(number: number, patch: Partial<PullStatus>): void {
     const st = this.prs.get(number);
     if (st === undefined) {

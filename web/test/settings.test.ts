@@ -34,6 +34,14 @@ describe('설정 화면의 글 만들기', () => {
       deleteBranch: true,
       reviewLevel: 'low' as const,
       reviewFixMax: 2,
+      autoMerge: 'observe' as const,
+      mergeDailyCap: 10,
+      maxDiffLines: 500,
+      maxDiffFiles: 30,
+      riskPaths: '',
+      riskPathsBuiltin: [],
+      mergePaused: [],
+      autoMergeNote: null,
     };
     expect(reviewNote(on)).toBeNull();
     expect(reviewNote({ ...on, reviewerEnabled: false })).toContain('ISSUE_VERIFY_REVIEWER');
@@ -87,6 +95,14 @@ describe('이슈 자동화: PR 뒤', () => {
     deleteBranch: true,
     reviewLevel: 'low',
     reviewFixMax: 2,
+    autoMerge: 'observe',
+    mergeDailyCap: 10,
+    maxDiffLines: 500,
+    maxDiffFiles: 30,
+    riskPaths: '',
+    riskPathsBuiltin: [],
+    mergePaused: [],
+    autoMergeNote: null,
     ...over,
   });
 

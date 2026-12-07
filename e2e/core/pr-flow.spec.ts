@@ -111,6 +111,7 @@ const REVIEWS = [
     ],
     rebuttal: null,
     raw: 'src/Median.java:3 — important — 정렬하지 않고 가운데 값을 고른다\nsrc/A.java:2 — nit — 상수 이름이 뜻을 말하지 않는다',
+    denials: 0,
     createdAt: new Date(STARTED + 1075 * 60_000).toISOString(),
   },
   {
@@ -129,6 +130,7 @@ const REVIEWS = [
     ],
     rebuttal: `## 반박\n- null 은 호출하는 쪽이 거른다 ${XSS}`,
     raw: `\`\`\`json\n[{"file":"A.java","summary":"${XSS.replaceAll('"', '\\"')}"}]\n\`\`\``,
+    denials: 0,
     createdAt: new Date(STARTED + 1068 * 60_000).toISOString(),
   },
   {
@@ -143,6 +145,7 @@ const REVIEWS = [
     findings: [],
     rebuttal: null,
     raw: null,
+    denials: 0,
     createdAt: new Date(STARTED + 1060 * 60_000).toISOString(),
   },
 ];
@@ -201,6 +204,9 @@ function session(state: FakeState): Record<string, unknown> {
     mergeAttemptSha: null,
     mergeAttemptAt: null,
     mergeWaitSince: NOW,
+    mergeGate: null,
+    mergeAttemptKind: null,
+    prOpenedAt: new Date(STARTED + 1000 * 60_000).toISOString(),
   };
 }
 
@@ -573,6 +579,14 @@ test('TC-049 이슈 자동화: PR 뒤 자동화·숫자 칸(범위 밖은 거부
     deleteBranch: true,
     reviewLevel: 'low',
     reviewFixMax: 2,
+    autoMerge: 'observe',
+    mergeDailyCap: 10,
+    maxDiffLines: 500,
+    maxDiffFiles: 30,
+    riskPaths: '',
+    riskPathsBuiltin: [],
+    mergePaused: [],
+    autoMergeNote: null,
   };
   const saved: Record<string, string>[] = [];
   await page.route(/\/api\/issue-automation(\?|$)/, (route) => {
@@ -642,6 +656,9 @@ test('TC-049 이슈 자동화: PR 뒤 자동화·숫자 칸(범위 밖은 거부
       envVerifyCommand: null,
       error: null,
       mergeMethod: method && method !== 'auto' ? method : null,
+      autoMergeDeploy: false,
+      devBranchSaved: false,
+      deployGuessed: true,
     });
   });
   ui = await openScreen(page, '/settings#s=projects');

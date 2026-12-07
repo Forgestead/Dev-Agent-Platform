@@ -110,6 +110,13 @@ export const issueSession = sqliteTable(
     mergeAttemptAt: time('merge_attempt_at'),
     /** 병합 대기에 들어간 시각(묶음 재촉의 「기다린 시간」 — updated_at 은 10분 확인이 바꾼다) */
     mergeWaitSince: time('merge_wait_since'),
+    // ---- 자동 병합 관문(3.7.0)
+    /** 마지막 병합 관문 평가(JSON — `api/agent.ts` 의 `MergeGateView`). 끝난 세션을 다시 시작하면 비운다 */
+    mergeGate: text('merge_gate'),
+    /** 병합 시도를 누가 했나: auto · human(NULL 인 옛 행은 human). `merge_attempt_sha` 와 함께 쓰고 함께 지운다 */
+    mergeAttemptKind: text('merge_attempt_kind'),
+    /** PR 을 올린 시각(PUSHING 에서 PR 을 만든 뒤 한 번) — 관문의 정책 시각 비교·통계의 기간 기준 */
+    prOpenedAt: time('pr_opened_at'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -147,6 +154,8 @@ export const prReview = sqliteTable(
     verdict: text('verdict').notNull(),
     /** 리뷰 지적 수정 세션의 반박 글 */
     rebuttal: text('rebuttal'),
+    /** 그 회차의 권한 거부·도구 오류 수(3.7.0 — 자동 병합 관문이 읽는다) */
+    denials: integer('denials').notNull().default(0),
     createdAt: createdAt(),
   },
   (t) => [index('idx_pr_review_session').on(t.sessionId, t.id)],

@@ -189,6 +189,7 @@ function pullNode(pr: FakePull): unknown {
     state: pr.merged ? 'MERGED' : 'OPEN',
     merged: pr.merged,
     headRefOid: oid,
+    baseRefName: pr.base,
     mergeStateStatus: pr.merged ? 'UNKNOWN' : passing ? 'CLEAN' : 'UNSTABLE',
     mergeCommit: pr.mergeSha === null ? null : { oid: pr.mergeSha },
     commits: {

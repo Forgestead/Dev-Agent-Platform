@@ -398,7 +398,7 @@ describe('PR 뒤 자동화 호출', () => {
   const node = (name: string, conclusion: string) =>
     `{"__typename":"CheckRun","name":"${name}","status":"COMPLETED","conclusion":"${conclusion}","isRequired":false,"detailsUrl":null,"databaseId":1}`;
   const gql = (nodes: string[], next: string | null) =>
-    json(200, `{"data":{"repository":{"pullRequest":{"state":"OPEN","merged":false,"headRefOid":"${HEAD}","mergeStateStatus":"BLOCKED","mergeCommit":null,
+    json(200, `{"data":{"repository":{"pullRequest":{"state":"OPEN","merged":false,"headRefOid":"${HEAD}","baseRefName":"develop","mergeStateStatus":"BLOCKED","mergeCommit":null,
       "commits":{"nodes":[{"commit":{"oid":"${HEAD}","statusCheckRollup":{"state":"PENDING","contexts":{"pageInfo":{"hasNextPage":${next !== null},"endCursor":${next === null ? 'null' : `"${next}"`}},
       "nodes":[${nodes.join(',')}]}}}}]}}}}}`);
 
@@ -406,7 +406,7 @@ describe('PR 뒤 자동화 호출', () => {
     server.queue('POST /graphql', gql([node('a', 'SUCCESS')], 'C1'), gql([node('b', 'FAILURE')], null));
     const st = await client().pullStatus('own/repo', 8);
     expect(st.checks.map((c) => c.name)).toEqual(['a', 'b']);
-    expect(st).toMatchObject({ headRefOid: HEAD, mergeStateStatus: 'BLOCKED', truncated: false });
+    expect(st).toMatchObject({ headRefOid: HEAD, baseRef: 'develop', mergeStateStatus: 'BLOCKED', truncated: false });
     const posts = server.requests.filter((r) => r.pathAndQuery === '/graphql');
     expect(posts).toHaveLength(2);
     expect(JSON.parse(posts[0]!.body).variables).toEqual({ owner: 'own', name: 'repo', number: 8, cursor: null });

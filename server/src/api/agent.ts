@@ -45,13 +45,20 @@ export interface IssueSessionView {
   readonly waitReason: string | null;
   readonly mergedAt: string | null;
   readonly mergeSha: string | null;
-  /** auto · human_button · human_github · unexpected */
+  /** auto(자동 병합, 3.7.0) · human_button · human_github · unexpected */
   readonly mergeKind: string | null;
-  /** 사람 병합 버튼이 병합을 요청한 head(응답을 모른 채 남은 것 — 다음 확인이 맞춘다) */
+  /** 병합을 요청한 head(응답을 모른 채 남은 것 — 다음 확인이 맞춘다). 누가 요청했는지는 `mergeAttemptKind` */
   readonly mergeAttemptSha: string | null;
   readonly mergeAttemptAt: string | null;
   /** 병합 대기에 들어간 시각 */
   readonly mergeWaitSince: string | null;
+  // ---- 자동 병합 관문(3.7.0)
+  /** JSON(`MergeGateView`) 글 — 마지막 관문 평가. 목록(overview)에서는 null */
+  readonly mergeGate: string | null;
+  /** 병합 시도를 누가 했나: auto · human(null 이면 human 으로 읽는다) */
+  readonly mergeAttemptKind: string | null;
+  /** PR 을 올린 시각 */
+  readonly prOpenedAt: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
   /** 사람의 확인을 기다린다(DESIGN_WAIT·REVIEW_WAIT·MERGE_WAIT) */
@@ -90,6 +97,37 @@ export interface CiDetail {
   readonly local: { readonly command: string; readonly ok: boolean; readonly output: string; readonly elapsedMs: number } | null;
   /** 실패한 체크와 로그 끝(앞 세 개) */
   readonly failure: { readonly names: readonly string[]; readonly logs: readonly { readonly name: string; readonly tail: string | null; readonly url: string | null }[] } | null;
+}
+
+// ---------------------------------------------------------------- 자동 병합 관문(3.7.0)
+
+/** 자동 병합 모드: off = 관문을 평가하지 않는다 · observe = 평가해 「자동이었다면」만 남긴다(병합하지 않는다) · on = 모두 지나면 봇이 병합한다. */
+export type AutoMergeMode = 'off' | 'observe' | 'on';
+
+/** 관문 항목 하나. */
+export interface MergeGateItemView {
+  /** target = 대상·조건 · same = 리뷰한 head 그대로 · ci · review · risk = 위험 규칙(경로·크기) · state = mergeStateStatus · brake = 멈춤·하루 상한 */
+  readonly key: 'target' | 'same' | 'ci' | 'review' | 'risk' | 'state' | 'brake';
+  /** 화면에 보일 이름(한국어) */
+  readonly name: string;
+  readonly ok: boolean;
+  /** 걸린 까닭·통과 근거 한 줄 — 고정 문구 + 값(브랜치 이름·수·SHA 7자·체크 이름·경로)만. 오류는 오류 종류 이름만(절대 경로·GitHub 문구 없음) */
+  readonly detail: string | null;
+}
+
+/** `issue_session.merge_gate`(JSON) — 마지막 관문 평가. 모드가 off 라 평가하지 않은 경우는 적지 않는다. */
+export interface MergeGateView {
+  /** 평가한 PR head(전체 40자) */
+  readonly headSha: string;
+  /** 평가했을 때의 모드 */
+  readonly mode: 'observe' | 'on';
+  /** 모든 항목이 ok */
+  readonly wouldMerge: boolean;
+  readonly items: readonly MergeGateItemView[];
+  /** ISO */
+  readonly at: string;
+  /** 이 세션의 첫 평가(다시 평가해도 그대로 둔다 — 통계는 이것으로 센다). 없으면 이 평가가 첫 평가다 */
+  readonly first?: { readonly headSha: string; readonly wouldMerge: boolean; readonly at: string };
 }
 
 /** 실행 중인 에이전트 세션 정보. */
@@ -188,6 +226,8 @@ export interface PrReviewView {
   readonly rebuttal: string | null;
   /** 리뷰 원문 — 화면에서만 보인다(PR 코멘트에 싣지 않는다). 글로만 그린다 */
   readonly raw: string | null;
+  /** 그 회차의 권한 거부·도구 오류 수(3.7.0 — 0 이 아닌 통과는 자동 병합 관문에서 걸린다) */
+  readonly denials: number;
   readonly createdAt: string;
 }
 
