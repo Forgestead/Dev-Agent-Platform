@@ -82,24 +82,33 @@ export class IssuePrompts {
   /**
    * 리뷰 지적 수정(PR_FIXING, 같은 수정 세션을 잇는다 — 3.6.0). 이 PR 이 바꾼 범위의 important 만 「고칠 지적」이고,
    * 범위 안의 nit·pre_existing 은 참고로 싣는다. 범위 밖 지적은 싣지 않는다. 지적 글은 리뷰 세션이 쓴 것이라 길이를 자른다.
+   * 맞춤 규칙 차례의 지적(`source: 'rules'`)이 고칠 지적에 있으면 그 규칙 본문(`rules` — 플랫폼에 등록한 PR 리뷰 규칙 스킬)을 함께 싣는다:
+   * 규칙은 저장소에 없어서, 지적만 받은 수정 세션은 「저장소에 그런 규칙이 없다」며 반박하고 고치지 않았다(issue:smoke --rule 실측).
    */
   reviewFixPrompt(
     s: Pick<IssueSession, 'prNumber' | 'branchName' | 'baseBranch' | 'defaultBranch'>,
     findings: readonly PrReviewFindingView[],
     round: number,
     max: number,
+    rules: string | null = null,
   ): string {
     const inRange = findings.filter((f) => f.inRange);
     const must = inRange.filter((f) => f.severity === 'important');
     const notes = inRange.filter((f) => f.severity !== 'important');
+    const ruleText = (rules ?? '').trim();
+    const byRule = ruleText !== '' && must.some((f) => f.source === 'rules');
     const line = (f: PrReviewFindingView): string =>
-      `- ${f.file}${f.line === null ? '' : `:${f.line}`} — ${oneLine(f.summary, 600)}` + (f.scenario === null || f.scenario.trim() === '' ? '' : ` — 실패하는 경우: ${oneLine(f.scenario, 400)}`);
+      `- ${byRule && f.source === 'rules' ? '[리뷰 규칙] ' : ''}${f.file}${f.line === null ? '' : `:${f.line}`} — ${oneLine(f.summary, 600)}` + (f.scenario === null || f.scenario.trim() === '' ? '' : ` — 실패하는 경우: ${oneLine(f.scenario, 400)}`);
     return (
       `PR #${s.prNumber}(${s.branchName} → ${s.baseBranch ?? s.defaultBranch})을 리뷰한 결과 고쳐야 할 지적이 있습니다. 자동 수정 ${round}/${max}회차입니다.\n` +
       '아래 「고칠 지적」을 하나씩 코드에서 확인하고, 맞으면 고치세요.\n' +
       '- 지적이 틀렸거나 의도된 동작이면 코드를 바꾸지 말고 `## 반박` 절에 지적마다 근거(파일:줄)를 적으세요.\n' +
       '- 지적과 무관한 리팩터링은 하지 마세요. 테스트를 지우거나 건너뛰게 하지 마세요.\n' +
+      (byRule
+        ? '- 「[리뷰 규칙]」 지적은 아래 「이 프로젝트의 PR 리뷰 규칙」에 비춘 것입니다. 이 규칙은 플랫폼에 등록된 것이라 저장소에는 없습니다 — 저장소에서 찾을 수 없다는 것은 반박 근거가 아닙니다. 규칙에 맞게 고치고, 지적이 규칙을 잘못 읽었을 때만 반박하세요.\n'
+        : '') +
       '- git 으로 커밋/브랜치/푸시를 하지 마세요. 커밋은 봇이 처리합니다.\n\n' +
+      (byRule ? `--- 이 프로젝트의 PR 리뷰 규칙 ---\n${ruleText}\n\n` : '') +
       `--- 고칠 지적(${must.length}건) ---\n${must.map(line).join('\n')}\n` +
       (notes.length === 0 ? '' : `\n--- 참고(고치지 않아도 됩니다) ---\n${notes.map(line).join('\n')}\n`) +
       `\n${PR_FIX_FORMAT}`

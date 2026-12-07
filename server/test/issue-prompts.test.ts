@@ -72,6 +72,25 @@ describe('리뷰 지적 수정 프롬프트(3.6.0)', () => {
     expect(p).toEndWith('## 반박\n(코드를 바꾸지 않은 까닭·질문의 답. 바꿨으면 「없음」)');
   });
 
+  test('규칙 차례의 지적이 고칠 지적에 있으면 그 규칙 본문을 함께 싣는다(저장소에 없는 규칙이라 지적만으로는 반박당한다)', () => {
+    const RULES = '## no-nan\n내보내는 함수는 NaN 을 돌려주지 않는다.';
+    const mixed = [finding(), finding({ source: 'rules', file: 'src/log.js', line: 7, summary: '규칙 no-nan 위반', scenario: null })];
+    const p = prompts.reviewFixPrompt(pr, mixed, 1, 2, RULES);
+    expect(p).toContain(`--- 이 프로젝트의 PR 리뷰 규칙 ---\n${RULES}\n\n--- 고칠 지적(2건) ---`);
+    expect(p).toContain('- [리뷰 규칙] src/log.js:7 — 규칙 no-nan 위반');
+    expect(p).toContain('- src/stats.js:10 — mean 이'); // 주 차례의 지적에는 표시가 없다
+    expect(p).toContain('저장소에서 찾을 수 없다는 것은 반박 근거가 아닙니다');
+    // 규칙이 없거나, 규칙 지적이 고칠 지적에 없으면(참고뿐이면) 싣지 않는다
+    for (const q of [
+      prompts.reviewFixPrompt(pr, mixed, 1, 2),
+      prompts.reviewFixPrompt(pr, mixed, 1, 2, '  '),
+      prompts.reviewFixPrompt(pr, [finding(), finding({ source: 'rules', severity: 'nit', summary: '사소한 규칙' })], 1, 2, RULES),
+    ]) {
+      expect(q).not.toContain('PR 리뷰 규칙 ---');
+      expect(q).not.toContain('[리뷰 규칙]');
+    }
+  });
+
   test('참고가 없으면 그 절을 싣지 않고, 여러 줄·긴 글은 한 줄로 줄인다', () => {
     const p = prompts.reviewFixPrompt({ ...pr, baseBranch: null }, [finding({ summary: `첫 줄\n  둘째 줄 ${'가'.repeat(700)}`, scenario: `한\n줄 ${'나'.repeat(500)}` })], 2, 2);
     expect(p).toStartWith('PR #34(fix/12 → main)을 리뷰한 결과 고쳐야 할 지적이 있습니다. 자동 수정 2/2회차입니다.');

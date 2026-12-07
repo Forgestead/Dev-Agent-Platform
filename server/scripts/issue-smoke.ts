@@ -1,8 +1,10 @@
 /**
  * 이슈 에이전트를 처음부터 Draft PR 까지(기본), 그리고 PR 뒤 자동화를 켠 두 번째 이슈를 CI 수정·PR 리뷰·병합까지 실제로 돌려 본다
  * (토큰을 쓴다 — CI 에서는 돌리지 않는다).
- * 사용: bun run issue:smoke [--no-review] [--serve]
+ * 사용: bun run issue:smoke [--no-review] [--rule] [--serve]
  *   --no-review: PR 리뷰 수준을 off 로 두고 돈다(CI 통과가 곧 병합 대기 — 3.5.x 와 같은 흐름).
+ *   --rule: PR 리뷰 규칙 스킬(단계 review)을 하나 등록하고 돈다 — 둘째 이슈의 변경이 어기기 쉬운 규칙이라 규칙 차례가 지적하고,
+ *     「리뷰 지적 반영 → CI → 리뷰」 경로가 실제로 돈다(평소 실행은 리뷰가 처음부터 통과해 이 경로를 보지 못한다).
  *   --serve: 끝난 뒤 서버를 띄워 둔다 — 결과를 에이전트 화면으로 본다.
  *
  * 진짜인 것: 기동 조립(`createServices`)·HTTP API·상태 기계·git(clone·worktree·커밋·푸시)·Claude Code(haiku)·PR 확인 주기(1분).
@@ -40,6 +42,9 @@ const STEP_TIMEOUT_MS = 8 * 60_000;
 const startedAt = Date.now();
 /** PR 리뷰를 돌리는가(`--no-review` 면 리뷰 수준 off). */
 const REVIEW = !process.argv.includes('--no-review');
+/** PR 리뷰 규칙 스킬을 심는가(`--rule`) — 리뷰가 지적하는 경로를 실제로 돌려 보려는 것. */
+const RULE = REVIEW && process.argv.includes('--rule');
+const RULE_BODY = '`greet.js` 가 내보내는 모든 함수는 인자 `name` 이 문자열이 아니면 `TypeError` 를 던져야 한다. 이 변경이 더하거나 고친 함수가 그 확인 없이 `name` 을 쓰면 important 로 짚는다.';
 /** 가짜 GitHub 의 PR 번호는 여기서부터 — 실제 GitHub 처럼 이슈 번호(1·2)와 겹치지 않게(둘 다 `/issues/<번호>/comments` 로 코멘트를 받는다). */
 const FIRST_PR = 101;
 
@@ -522,6 +527,10 @@ try {
   check('PR 뒤 자동화를 켠다', on.ok === true && String(on.result).startsWith('PR 뒤 자동화 켬'), on.result);
   const level = await api('POST', '/api/issue-automation', { which: 'reviewLevel', value: REVIEW ? 'low' : 'off' });
   check(`PR 리뷰 수준을 ${REVIEW ? 'low' : 'off'} 로 둔다`, level.ok === true && (await api('GET', '/api/issue-automation')).reviewLevel === (REVIEW ? 'low' : 'off'), level.result);
+  if (RULE) {
+    const saved = await api('POST', '/api/skills', { name: 'smoke-review-rule', description: 'smoke: PR 리뷰 규칙', body: RULE_BODY, stages: 'review', enabled: 'true' });
+    check('PR 리뷰 규칙 스킬을 등록한다(단계 review)', saved.ok === true, saved.result);
+  }
   issues.push(ISSUE2);
   const scan2 = await api('POST', `/api/issues-command?cmd=${encodeURIComponent('스캔')}`);
   // 주기 스캔(2분)이 먼저 집었을 수도 있다 — 그때는 0건이고 세션은 이미 있다

@@ -435,6 +435,10 @@ describe('PR 리뷰: 온전하지 않은 리뷰·범위 밖 지적', () => {
     expect(row.raw).toBe('(none)\n\n--- rules ---\nA.java:55 — important — 토큰을 로그에 쓴다');
     expect(findingsOf(row)).toMatchObject([{ source: 'rules', file: 'A.java', line: 55, disposition: 'fix' }]);
     expect(reviewComments(h)[0]).toContain('| `A.java:55` | important (규칙) | 토큰을 로그에 쓴다 |');
+    // 수정 세션에는 지적과 함께 그 규칙 본문이 간다 — 규칙은 저장소에 없어서, 지적만 받으면 「그런 규칙이 없다」며 반박한다(issue:smoke --rule 실측)
+    const fixPrompt = h.agent.requests.at(-1)!.prompt;
+    expect(fixPrompt).toContain('--- 이 프로젝트의 PR 리뷰 규칙 ---\n## 로그\n토큰을 로그에 쓰지 않는다\n');
+    expect(fixPrompt).toContain('- [리뷰 규칙] A.java:55 — 토큰을 로그에 쓴다');
 
     const h2 = setup();
     h2.rules.text = '규칙';

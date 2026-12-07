@@ -4244,7 +4244,7 @@ export class IssueAgentService {
       (job.kind === 'human'
         ? prompts.prFeedbackPrompt(s, job.feedback)
         : reviewRow !== null
-          ? prompts.reviewFixPrompt(s, findings, round, max)
+          ? prompts.reviewFixPrompt(s, findings, round, max, this.#d.reviewRules?.() ?? null)
           : prompts.ciFixPrompt(s, detail === null ? '' : ciFailureText(detail), round, max)) + tail;
     // 실행 이름은 「CI 수정」·「리뷰 지적 반영」·「PR 피드백」·「PR 검사」로 시작한다 — 화면 스테퍼가 CI 단계로 묶는다(화면 계약)
     const label = human ? 'PR 피드백 반영' : reviewRow !== null ? `리뷰 지적 반영 ${round}회차` : `CI 수정 ${round}회차`;
