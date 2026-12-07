@@ -144,6 +144,24 @@ describe('medium·내장·규칙: JSON 배열', () => {
     ]);
   });
 
+  test('`file` 칸에 줄까지 적은 것은 경로와 줄로 나눠 담는다(그대로 두면 부르는 쪽이 범위 밖 파일로 읽는다)', () => {
+    const item = (file: string, line: unknown = null): string => JSON.stringify([{ file, line, summary: 's', severity: 'important' }]);
+    const found = (file: string, line: number | null): unknown => [{ file, line, severity: 'important', summary: 's', scenario: null }];
+    expect(parseFindings(item('stats.js:10'), CWD)).toEqual(found('stats.js', 10));
+    expect(parseFindings(item('src/a.ts:10-14'), CWD)).toEqual(found('src/a.ts', 10));
+    expect(parseFindings(item('`./src/a.ts:7`'), CWD)).toEqual(found('src/a.ts', 7));
+    // 절대 경로에 붙은 줄도 떼고 작업트리 기준으로
+    expect(parseFindings(item('/private/var/folders/x/T/probe/work/stats.js:10'), ROOTS)).toEqual(found('stats.js', 10));
+    expect(parseFindings(item('C:\\work\\repo\\src\\a.ts:3'), ['C:\\work\\repo'])).toEqual(found('src/a.ts', 3));
+    // `line` 칸이 있으면 그 값이 먼저다(경로에 붙은 줄은 떼기만 한다)
+    expect(parseFindings(item('stats.js:10', 12), CWD)).toEqual(found('stats.js', 12));
+    // 줄만 있고 경로가 없으면 못 읽은 것
+    expect(parseFindings(item(':10'), CWD)).toBeNull();
+    // diff 머리의 `a/`·`b/`, 저장소 기준의 `/` 는 여기서 떼지 않는다(범위 목록과 맞추는 것은 부르는 쪽)
+    expect(parseFindings(item('b/stats.js', 3), CWD)).toEqual(found('b/stats.js', 3));
+    expect(parseFindings(item('/stats.js', 3), CWD)).toEqual(found('/stats.js', 3));
+  });
+
   test('항목 하나라도 읽지 못하면 전체가 null(파일·요약·심각도는 꼭 있어야 한다)', () => {
     const good = { file: 'a.ts', line: 1, summary: 's', severity: 'important' };
     for (const bad of [{ ...good, severity: 'critical' }, { ...good, severity: undefined }, { ...good, file: '' }, { ...good, file: 3 }, { ...good, summary: ' ' }, 'not an object', null]) {

@@ -167,8 +167,19 @@ function fromJson(items: readonly unknown[], roots: readonly string[]): ReviewFi
     if (file.trim() === '' || severity === null || summary === '') {
       return null;
     }
+    // `file` 칸에 줄까지 적은 것(`stats.js:10`·`stats.js:10-14`)은 나눠 담는다 — 그대로 두면 부르는 쪽이 「범위 밖 파일」로 읽어 세지 않는다
+    const where = splitLocation(unwrap(file.trim()));
+    if (where.file.trim() === '') {
+      return null;
+    }
     const scenario = typeof item.failure_scenario === 'string' ? item.failure_scenario : typeof item.scenario === 'string' ? item.scenario : '';
-    out.push({ file: relativeFile(file, roots), line: lineOf(item.line), severity, summary, scenario: scenario.trim() === '' ? null : scenario.trim() });
+    out.push({
+      file: relativeFile(where.file, roots),
+      line: lineOf(item.line) ?? where.line,
+      severity,
+      summary,
+      scenario: scenario.trim() === '' ? null : scenario.trim(),
+    });
   }
   return out;
 }
@@ -224,12 +235,11 @@ function lineFinding(line: string, roots: readonly string[]): ReviewFinding | nu
     if (head === '' || summary === '') {
       return null;
     }
-    const at = /^(.*?):(\d+)(?:[-–:]\d+)?$/.exec(head);
-    const file = at === null ? head : at[1]!;
-    if (file.trim() === '') {
+    const where = splitLocation(head);
+    if (where.file.trim() === '') {
       return null;
     }
-    return { file: relativeFile(file, roots), line: at === null ? null : lineOf(Number(at[2])), severity, summary, scenario: null };
+    return { file: relativeFile(where.file, roots), line: where.line, severity, summary, scenario: null };
   }
   return null;
 }
@@ -255,6 +265,12 @@ function severityOf(v: unknown): ReviewSeverity | null {
     return null;
   }
   return SEVERITIES[unwrap(v.trim()).toLowerCase()] ?? null;
+}
+
+/** `경로:줄`(`경로:줄-줄`·`경로:줄:열`)을 경로와 줄로 나눈다. 줄이 붙지 않았으면 경로 그대로. */
+function splitLocation(head: string): { file: string; line: number | null } {
+  const at = /^(.*?):(\d+)(?:[-–:]\d+)?$/.exec(head);
+  return at === null ? { file: head, line: null } : { file: at[1]!, line: lineOf(Number(at[2])) };
 }
 
 function lineOf(v: unknown): number | null {
