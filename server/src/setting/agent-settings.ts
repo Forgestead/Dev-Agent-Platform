@@ -12,17 +12,19 @@ export interface AgentSettings {
   subagents(): boolean;
   /** 팀 에이전트 허용(기본 켜짐). */
   teams(): boolean;
-  /** 단계별 모델·노력 저장(다음 실행부터). 값은 부르는 쪽이 검증한다. */
-  /** 리뷰 두 칸은 없으면 저장하지 않는다(그대로 — 정한 적이 없으면 계속 테스트 값을 따른다). */
+  /**
+   * 단계별 모델·노력 저장(다음 실행부터). 값은 부르는 쪽이 검증한다.
+   * 리뷰 두 칸은 없으면 저장하지 않는다(그대로 — 정한 적이 없으면 계속 테스트 값을 따른다).
+   */
   setModels(m: ModelsUpdate): void;
   setSubagents(on: boolean): void;
   setTeams(on: boolean): void;
 }
 
-/** 고를 수 있는 모델·노력(화면·구성 묶음이 검증에 쓴다). */
 /** 모델 저장 값. 리뷰 칸(3.6.0)은 옛 화면·옛 구성 묶음에 없다. */
 export type ModelsUpdate = Omit<AgentModels, 'reviewModel' | 'reviewEffort'> & Partial<Pick<AgentModels, 'reviewModel' | 'reviewEffort'>>;
 
+/** 고를 수 있는 모델·노력(화면·구성 묶음이 검증에 쓴다). */
 export const AGENT_MODELS: readonly string[] = ['fable', 'opus', 'sonnet', 'haiku'];
 export const AGENT_EFFORTS: readonly string[] = ['low', 'medium', 'high'];
 
