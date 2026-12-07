@@ -130,6 +130,8 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
   // 정책 시각을 올리고 알림함·메신저(시스템 알림)로 알린다. 프로젝트 설정은 어디서 바뀌든(화면·명령·구성 묶음·자동 감지) 여기로 온다
   const mergePolicy = mergePolicyLog({ automation, notifications, sendSelf: systemSender(messenger) });
   projects.setOnPolicyChange((changes, via) => mergePolicy.projectsChanged(changes, via));
+  // PR 리뷰 규칙 스킬을 고치거나 지우면(화면·구성 묶음) 리뷰가 덜 짚을 수 있다 — 같은 기록으로
+  skills.setOnReviewRulesChange((what) => mergePolicy.weakened(what, '/settings#s=skills'));
   // PR 리뷰가 실제로 도는가: 이슈 에이전트를 켰고(ISSUE_ENABLED) PR 을 만들고(ISSUE_CREATE_PR) PR 뒤 자동화를 켰고 리뷰 수준이 off 가 아니다
   // — 설치 점검의 리뷰 항목이 읽는다
   const reviewWanted = (): boolean => prReviewWanted(config.issue, automation);

@@ -205,8 +205,15 @@ export function issueSettingsRoutes(d: IssueSettingsDeps): (app: Hono) => void {
         if (level === null) {
           throw new ParamError(`value 는 ${REVIEW_LEVELS.join('·')} 중 하나여야 합니다`);
         }
+        const before = d.automation.reviewLevel();
         d.automation.setReviewLevel(level);
-        return c.json({ ok: true, result: level === 'off' ? gateStops(REVIEW_LEVEL_SAVED.off) : REVIEW_LEVEL_SAVED[level] } satisfies ActionResult);
+        let result = level === 'off' ? gateStops(REVIEW_LEVEL_SAVED.off) : REVIEW_LEVEL_SAVED[level];
+        if (before === 'medium' && level === 'low') {
+          // 리뷰가 덜 본다(CLAUDE.md 규칙·시험 파일) — 관문의 리뷰 항목을 약하게 하는 변경. off 는 관문이 돌지 않아 약해지지 않는다
+          d.policy.weakened('PR 리뷰 수준 medium → low');
+          result += POLICY_TOUCHED;
+        }
+        return c.json({ ok: true, result } satisfies ActionResult);
       }
       if (which === 'reviewFixMax') {
         const value = params.requiredInt('value'); // 숫자가 아니면 400

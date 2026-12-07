@@ -80,18 +80,39 @@ export class SkillService {
     return this.#cache;
   }
 
+  /**
+   * PR 리뷰 규칙(단계 `review` 를 고른 켜진 스킬)이 바뀌었을 때 부를 것(조립이 자동 병합 정책 기록 `MergePolicyLog.weakened` 를 끼운다).
+   * 있던 규칙을 고치거나 끄거나 지우면 리뷰가 덜 짚을 수 있다 — 그 전에 PR 을 올린 세션은 자동 병합 관문이 사람에게 넘긴다(3.7.0).
+   * 규칙이 없다가 생긴 것은 관문을 약하게 하지 않으니 부르지 않는다.
+   */
+  setOnReviewRulesChange(fn: ((what: string) => void) | null): void {
+    this.#onReviewRulesChange = fn;
+  }
+
+  #onReviewRulesChange: ((what: string) => void) | null = null;
+
   /** 등록·수정(이름이 같으면 덮어쓴다). 받을 수 없는 입력은 `InputError`. 다음 에이전트 실행부터 반영. 저장한 이름을 돌려준다. */
   save(input: SkillInput): string {
     const v = validate(input);
+    const before = this.reviewRules();
     this.#store.upsert(v);
     this.#reload();
+    this.#reviewRulesChanged(before, `PR 리뷰 규칙 스킬 '${v.name}' 저장`);
     return v.name;
   }
 
   delete(name: string): boolean {
+    const before = this.reviewRules();
     const removed = this.#store.delete(name);
     this.#reload();
+    this.#reviewRulesChanged(before, `PR 리뷰 규칙 스킬 '${name}' 삭제`);
     return removed;
+  }
+
+  #reviewRulesChanged(before: string | null, what: string): void {
+    if (before !== null && this.reviewRules() !== before) {
+      this.#onReviewRulesChange?.(what);
+    }
   }
 
   /**
