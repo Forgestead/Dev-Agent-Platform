@@ -208,7 +208,9 @@ export const api = {
   platform: () => getJson<PlatformInfo>('/api/platform'),
   platformTest: (port: string) => postForm<TestResult>('/api/platform/test', { port }),
   agentModels: () => getJson<AgentModelsInfo>('/api/agent-models'),
-  saveAgentModels: (m: AgentModels) => postForm<ResultText>('/api/agent-models', { ...m }),
+  /** 리뷰 두 칸은 뺄 수 있다 — 빠진 칸은 서버가 그대로 둔다(정한 적 없으면 계속 테스트 값을 따른다). */
+  saveAgentModels: (m: Omit<AgentModels, 'reviewModel' | 'reviewEffort'> & Partial<Pick<AgentModels, 'reviewModel' | 'reviewEffort'>>) =>
+    postForm<ResultText>('/api/agent-models', { ...m }),
   setSubagents: (on: boolean) => postForm<ResultText>('/api/agent-subagents', { on }),
   setTeams: (on: boolean) => postForm<ResultText>('/api/agent-teams', { on }),
   /** 「이슈 자동화」 구획: PR 전 두 확인(설계·리뷰)의 자동 통과 · PR 뒤 자동화 · 병합 뒤 브랜치 지우기. */

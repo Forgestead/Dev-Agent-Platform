@@ -112,6 +112,8 @@
 .scr-agent .stp { position: relative; text-align: center; }
 .scr-agent .stp .node { width: 32px; height: 32px; margin: 0 auto; border-radius: 50%; display: grid; place-items: center; background: var(--surface); border: 2px solid var(--line2); color: var(--muted); font-size: 12px; font-weight: 700; transition: all .25s; position: relative; }
 .scr-agent .stp.done .node { background: var(--ok); border-color: var(--ok); color: #04210f; }
+/* 리뷰 없이 지나간 리뷰 칸: 통과(✓)로 읽히지 않게 흐리게 */
+.scr-agent .stp.done.skip .node { background: var(--bg2, transparent); border-color: var(--line); color: var(--mut); }
 .scr-agent .stp.cur .node { border-color: var(--accent); color: var(--accent); background: var(--surface); box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 18%, transparent); }
 .scr-agent .stp.cur .node::after { content: ""; position: absolute; inset: -2px; border-radius: 50%; border: 2px solid var(--accent); animation: ag-ring 1.6s ease-out infinite; }
 .scr-agent .stp.cur.wait .node { border-color: var(--warn); color: var(--warn); box-shadow: 0 0 0 6px color-mix(in srgb, var(--warn) 18%, transparent); }

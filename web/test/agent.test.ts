@@ -705,7 +705,9 @@ describe('PR 뒤 자동화(3.5.0)', () => {
     expect(v.progress).toBeCloseTo(6 / 9);
     expect(stepsView({ state: 'MERGE_WAIT', prAutomation: true }, [], T0).steps[8]?.cls).toBe('cur wait');
     expect(stepsView({ state: 'MERGING', prAutomation: true }, [], T0).steps[8]?.cls).toBe('cur');
-    expect(stepsView({ state: 'DONE', prAutomation: true }, [], T0).steps.every((x) => x.cls === 'done')).toBe(true);
+    // 끝난 세션: 모두 지나간 칸. 리뷰 기록·리뷰에 머문 시간이 없으면 리뷰 칸은 「지나감」(✓ 가 아니다)
+    expect(stepsView({ state: 'DONE', prAutomation: true }, [], T0).steps.every((x) => x.cls.startsWith('done'))).toBe(true);
+    expect(stepsView({ state: 'DONE', prAutomation: true }, [], T0, [{ round: 1 }]).steps.every((x) => x.cls === 'done')).toBe(true);
     // 끈 세션·옛 행은 일곱 칸 그대로, 회차 없음
     const off = stepsView({ state: 'DONE', prAutomation: false }, [], T0);
     expect(off.steps).toHaveLength(7);
@@ -748,7 +750,10 @@ describe('PR 뒤 자동화(3.5.0)', () => {
     expect(fixing.steps[7]).toMatchObject({ cls: '', round: '1회차', du: '30s' });
     // 리뷰 없이 병합 대기로 간 세션(리뷰 수준 끔·CI 실패): 리뷰 칸은 시간·회차 없이 지나간다
     const skipped = stepsView({ state: 'MERGE_WAIT', prAutomation: true }, [st(1, 'CI_WAIT', T0), st(2, 'MERGE_WAIT', T0 + 60_000)], T0 + 70_000);
-    expect(skipped.steps[7]).toMatchObject({ cls: 'done', round: '', du: '' });
+    expect(skipped.steps[7]).toMatchObject({ cls: 'done skip', mark: '–', title: '리뷰하지 않고 지나감', round: '', du: '' }); // ✓ 는 「리뷰 통과」로 읽힌다
+    // 리뷰를 거쳐 온 병합 대기는 ✓
+    const passed = stepsView({ state: 'MERGE_WAIT', prAutomation: true }, [st(1, 'CI_WAIT', T0), st(2, 'PR_REVIEWING', T0 + 60_000), st(3, 'MERGE_WAIT', T0 + 90_000)], T0 + 95_000, [{ round: 1 }]);
+    expect(passed.steps[7]).toMatchObject({ cls: 'done', mark: '✓' });
     // 일곱 칸 세션에는 리뷰 회차가 붙지 않는다
     expect(stepsView({ state: 'DONE', prAutomation: false }, events, T0, [{ round: 1 }]).steps.every((x) => x.round === '')).toBe(true);
     // 리뷰 중 중단은 리뷰 칸에 !
@@ -763,6 +768,7 @@ describe('PR 뒤 자동화(3.5.0)', () => {
     expect(stepOfLabel('PR 검사 반영')).toBe('CI_WAIT');
     expect(stepOfLabel('코드 수정')).toBe('FIXING');
     expect(stepOfLabel('검증 반영 수정 1')).toBe('FIXING');
+    expect(stepOfLabel('설계 수정 2')).toBe('ANALYZING'); // 재설계 — 「수정」 글자에 끌려 코드 수정 칸으로 가지 않는다
     // 3.6.0: 이름의 앞머리로만 매긴다(회차·덧붙임 글자가 달라도) — 「리뷰」·「수정」 낱말 규칙보다 먼저
     expect(stepOfLabel('PR 리뷰 1회차')).toBe('PR_REVIEWING');
     expect(stepOfLabel('PR 리뷰 2회차 (다시)')).toBe('PR_REVIEWING');
@@ -907,7 +913,7 @@ describe('PR 뒤 자동화(3.5.0)', () => {
     expect(v.logs).toEqual([]);
     // 필수 체크가 실패한 병합 대기: 배지·체크·병합 상태·로그 끝이 같은 말을 한다
     const f = prView(failing(), T0)!;
-    expect(f).toMatchObject({ ci: 'CI 실패 · 자동 수정 2회', ciCls: 'err', mergeState: '보호 규칙에 막힘 (BLOCKED)', reason: 'CI 실패 — 자동 수정 2회를 다 씀' });
+    expect(f).toMatchObject({ ci: 'CI 실패 · CI 수정 2회', ciCls: 'err', mergeState: '보호 규칙에 막힘 (BLOCKED)', reason: 'CI 실패 — 자동 수정 2회를 다 씀' });
     expect(f.checks.map((c) => [c.name, c.cls, c.required])).toEqual([
       ['test', 'err', true],
       ['lint', 'ok', false],

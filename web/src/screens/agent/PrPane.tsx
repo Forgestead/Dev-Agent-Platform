@@ -146,7 +146,9 @@ function Reviews({ rounds, state }: { readonly rounds: readonly ReviewRoundView[
         <div className="hint" id="prReviewNone">
           {state === 'PR_REVIEWING'
             ? '리뷰 중입니다 — 끝나면 여기에 판정과 지적을 보여 줍니다. 진행은 활동 로그에서 볼 수 있습니다.'
-            : '아직 리뷰 기록이 없습니다. CI 가 통과하면 이 PR 의 변경을 리뷰합니다(설정 → 이슈 자동화의 리뷰 수준이 「끔」이면 리뷰하지 않습니다).'}
+            : state === 'MERGE_WAIT' || state === 'MERGING'
+              ? '이 PR 은 리뷰하지 않았습니다 — 까닭은 위의 병합 대기 까닭을 보세요(CI 가 통과하지 않았거나, 리뷰 수준이 「끔」이거나, 리뷰하지 않는 변경입니다).'
+              : '아직 리뷰 기록이 없습니다. CI 가 통과하면 이 PR 의 변경을 리뷰합니다(설정 → 이슈 자동화의 리뷰 수준이 「끔」이면 리뷰하지 않습니다).'}
         </div>
       </section>
     ) : null;

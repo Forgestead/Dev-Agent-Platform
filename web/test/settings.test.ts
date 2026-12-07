@@ -2,7 +2,7 @@ import type { AgentModelsInfo, IssueAutomationView } from '@api/settings.ts';
 import { describe, expect, test } from 'bun:test';
 
 import { kindOf } from '../src/lib/changes.ts';
-import { modelsHint } from '../src/screens/settings/AgentCard.tsx';
+import { modelsHint, modelsToSave } from '../src/screens/settings/AgentCard.tsx';
 import { prAutomationNote, rangeValue, REVIEW_LEVELS, reviewLevelNote, reviewNote } from '../src/screens/settings/AutomationCard.tsx';
 import { detailValue } from '../src/screens/settings/PortsCard.tsx';
 import { SECTIONS, projectHash, projectOf, sectionHash, sectionOf } from '../src/screens/settings/sections.ts';
@@ -142,6 +142,23 @@ describe('에이전트 설정: 리뷰 모델(3.6.0)', () => {
   });
 });
 
+describe('에이전트 모델 저장: 리뷰 칸은 바꿨을 때만 보낸다', () => {
+  const loaded = { designModel: 'opus', designEffort: 'high', devModel: 'sonnet', devEffort: 'medium', verifyModel: 'sonnet', verifyEffort: 'medium', reviewModel: 'sonnet', reviewEffort: 'medium' };
+
+  test('리뷰 줄을 건드리지 않았으면 리뷰 칸을 빼고 보낸다 — 서버가 준 값(테스트 모델을 따라간 값)으로 굳히지 않게', () => {
+    // 테스트 모델만 haiku 로 바꾸고 저장: 리뷰는 보내지 않는다 → 저장 뒤 리뷰도 haiku 를 따라간다
+    const sent = modelsToSave({ ...loaded, verifyModel: 'haiku' }, loaded);
+    expect(sent).toEqual({ designModel: 'opus', designEffort: 'high', devModel: 'sonnet', devEffort: 'medium', verifyModel: 'haiku', verifyEffort: 'medium' });
+    expect('reviewModel' in sent || 'reviewEffort' in sent).toBe(false);
+  });
+
+  test('바꾼 칸만 싣는다', () => {
+    expect(modelsToSave({ ...loaded, reviewModel: 'haiku' }, loaded)).toMatchObject({ reviewModel: 'haiku' });
+    expect('reviewEffort' in modelsToSave({ ...loaded, reviewModel: 'haiku' }, loaded)).toBe(false);
+    expect(modelsToSave({ ...loaded, reviewModel: 'haiku', reviewEffort: 'low' }, loaded)).toMatchObject({ reviewModel: 'haiku', reviewEffort: 'low' });
+  });
+});
+
 describe('스킬 단계: PR 리뷰 규칙은 고른 스킬만(3.6.0)', () => {
   const ALL = ['analyze', 'fix', 'verify', 'research', 'maintain', 'workspace', 'review'];
   const GENERAL = ALL.slice(0, 6);
@@ -160,10 +177,12 @@ describe('스킬 단계: PR 리뷰 규칙은 고른 스킬만(3.6.0)', () => {
     expect(stageBadges([], [])).toEqual({ everywhere: false, keys: [] });
   });
 
-  test('고치기 폼: 전 단계는 모두 끈 것으로, 전 단계 + 리뷰 규칙은 켠 그대로(리뷰만 남지 않게)', () => {
-    expect(formStages(GENERAL, ALL)).toEqual([]);
-    expect(formStages(ALL, ALL)).toEqual(ALL); // [] 나 ['review'] 로 줄이면 저장할 때 리뷰 규칙이 빠지거나 다른 단계가 빠진다
-    expect(formStages(['review'], ALL)).toEqual(['review']);
-    expect(formStages(['fix', 'verify'], ALL)).toEqual(['fix', 'verify']);
+  test('고치기 폼: 가진 단계를 그대로 켠다 — 전 단계 스킬에 리뷰 규칙 칸을 켜면 일곱이 된다(리뷰만 남지 않게)', () => {
+    expect(formStages(GENERAL)).toEqual(GENERAL);
+    // 전 단계 스킬을 열어 「PR 리뷰 규칙」 한 칸을 더 켜고 저장하면 일반 단계가 그대로 남는다
+    expect([...formStages(GENERAL), 'review']).toEqual(ALL);
+    expect(formStages(ALL)).toEqual(ALL);
+    expect(formStages(['review'])).toEqual(['review']);
+    expect(formStages(['fix', 'verify'])).toEqual(['fix', 'verify']);
   });
 });

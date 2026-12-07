@@ -36,6 +36,22 @@ const pick = (d: AgentModelsInfo): AgentModels => ({
   reviewEffort: d.reviewEffort,
 });
 
+/** 저장할 때 보내는 값. 리뷰 두 칸은 뺄 수 있다(서버가 빠진 칸을 그대로 둔다). */
+export type ModelsToSave = Omit<AgentModels, 'reviewModel' | 'reviewEffort'> & Partial<Pick<AgentModels, 'reviewModel' | 'reviewEffort'>>;
+
+/**
+ * 저장할 값: 리뷰 모델·노력은 **불러온 값과 다르게 골랐을 때만** 싣는다. 서버가 주는 리뷰 값은 정한 적이 없으면 테스트 값을 따라간
+ * 것인데, 그것을 그대로 되보내면 그 순간의 테스트 값으로 굳어 그 뒤로는 테스트 모델을 따라가지 않는다(PR #31 리뷰 U1).
+ */
+export function modelsToSave(edit: AgentModels, loaded: AgentModels): ModelsToSave {
+  const { reviewModel, reviewEffort, ...rest } = edit;
+  return {
+    ...rest,
+    ...(reviewModel === loaded.reviewModel ? {} : { reviewModel }),
+    ...(reviewEffort === loaded.reviewEffort ? {} : { reviewEffort }),
+  };
+}
+
 export function AgentCard({ reload }: { readonly reload: number }) {
   return (
     <section className="card">
@@ -72,12 +88,12 @@ function Models({ reload }: { readonly reload: number }) {
   }, [load, reload]);
 
   const save = async () => {
-    if (edit === null) {
+    if (edit === null || info === null) {
       return;
     }
     setSaving(true);
     try {
-      const r = await api.saveAgentModels(edit);
+      const r = await api.saveAgentModels(modelsToSave(edit, info));
       toast(r.result, /저장했습니다/.test(r.result) ? 'ok' : 'err');
     } catch {
       toast('저장 실패', 'err');

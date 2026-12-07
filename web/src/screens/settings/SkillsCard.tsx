@@ -40,12 +40,13 @@ export function stageBadges(skill: readonly string[], all: readonly string[]): {
 }
 
 /**
- * 고치기 폼의 체크 상자: 「전 단계」(일반 단계 전부, 고른 단계 없음)는 모두 끈 것으로 — 저장하면 다시 전 단계다.
- * 그 밖에는(일부 단계, 또는 전 단계 + PR 리뷰 규칙) 가진 단계를 그대로 켠다.
+ * 고치기 폼의 체크 상자: 스킬이 가진 단계를 그대로 켠다 — 「전 단계」 스킬도 일반 단계를 모두 켠 채 연다.
+ * 모두 끈 채 열면(3.6.0 전의 모양) 「PR 리뷰 규칙」 한 칸만 켜고 저장했을 때 `stages=review` 가 되어 그 스킬이
+ * 다른 단계에서 조용히 빠진다(리뷰 규칙으로 「더하려던」 것이 「리뷰 전용으로 바꾸기」가 된다 — PR #31 리뷰 U2).
+ * 모두 끄고 저장하면 지금처럼 전 단계다(서버가 일반 단계 전부로 푼다).
  */
-export function formStages(skill: readonly string[], all: readonly string[]): string[] {
-  const b = stageBadges(skill, all);
-  return b.everywhere && b.keys.length === 0 ? [] : [...skill];
+export function formStages(skill: readonly string[]): string[] {
+  return [...skill];
 }
 
 interface Form {
@@ -88,7 +89,7 @@ export function SkillsCard({ reload }: { readonly reload: number }) {
       name: x?.name ?? '',
       description: x?.description ?? '',
       body: x?.body ?? '',
-      stages: x === null ? [] : formStages(x.stages, stages),
+      stages: x === null ? [] : formStages(x.stages),
       enabled: x?.enabled !== false,
     });
     focusNext.current = x === null ? nameRef : bodyRef;

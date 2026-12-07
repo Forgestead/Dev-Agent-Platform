@@ -421,7 +421,7 @@ test('TC-048 병합 대기: 보호 규칙에 막히면 GitHub 링크, head 가 �
   await expect(ui.locator('#btnMerge')).toContainText('ddddddd');
   await expect(ui.locator('#aCi')).toHaveText('이 커밋(ddddddd)의 CI 결과 없음');
   await ui.locator('.tab[data-p="pr"]').click();
-  await expect(ui.locator('#prCi')).toHaveText('이 커밋의 CI 결과 없음 · 자동 수정 1회');
+  await expect(ui.locator('#prCi')).toHaveText('이 커밋의 CI 결과 없음 · CI 수정 1회');
   await expect(ui.locator('#prStale')).toContainText('앞 커밋(abc1234)');
   await expect(ui.locator('#prChecks')).toHaveCount(0);
   await expect(ui.locator('#prMergeState')).toHaveCount(0); // the merge state was read for the previous commit too
@@ -680,11 +680,17 @@ test('TC-050 설정: 에이전트의 「리뷰」 모델 줄, 스킬의 「PR �
   const row = ui.locator('.models .mrow', { hasText: 'PR 리뷰' });
   await expect(row.locator('#reviewModel')).toHaveValue('sonnet');
   await expect(row.locator('#reviewEffort')).toHaveValue('medium');
+  // Saving without touching the review row must not send the review fields: the value shown is the server's
+  // derived one (it follows the test model until set), and sending it back would pin it.
+  await ui.locator('#modelSaveBtn').click();
+  await expect.poll(() => modelPosts.length).toBe(1);
+  expect(Object.keys(modelPosts[0] ?? {}).filter((k) => k.startsWith('review'))).toEqual([]);
+  await expect(row.locator('#reviewModel')).toHaveValue('sonnet');
   await row.locator('#reviewModel').selectOption('haiku');
   await row.locator('#reviewEffort').selectOption('low');
   await ui.locator('#modelSaveBtn').click();
-  await expect.poll(() => modelPosts.length).toBe(1);
-  expect(modelPosts[0]).toMatchObject({ verifyModel: 'sonnet', verifyEffort: 'medium', reviewModel: 'haiku', reviewEffort: 'low' });
+  await expect.poll(() => modelPosts.length).toBe(2);
+  expect(modelPosts[1]).toMatchObject({ verifyModel: 'sonnet', verifyEffort: 'medium', reviewModel: 'haiku', reviewEffort: 'low' });
   await expect(ui.locator('#modelHint')).toContainText('리뷰 haiku/low');
   await expect(ui.locator('#modelHint')).toContainText('테스트 sonnet/medium'); // the review model is its own setting
   await shot(page, testInfo, 'review-model');
@@ -710,18 +716,24 @@ test('TC-050 설정: 에이전트의 「리뷰」 모델 줄, 스킬의 「PR �
   await expect(item('review-rules').locator('.badge')).toHaveText(['PR 리뷰 규칙']);
   await expect(item('fix-only').locator('.badge')).toHaveText(['코드 수정']);
   const stage = (key: string) => ui.locator(`#sfStages input[value="${key}"]`);
-  // 「전 단계」 opens with every box off (saving keeps it 「전 단계」 — review is not part of it).
+  // 「전 단계」 opens with the six general boxes on and review off. Turning review on and saving must keep the six
+  // (opening it all-off made 「review only」 out of 「add review」 — the skill silently left every other stage).
   await item('everywhere').getByRole('button', { name: '수정' }).click();
   await expect(ui.locator('#sfStages label')).toHaveCount(7);
   await expect(ui.locator('#sfStages label').last()).toContainText('PR 리뷰 규칙');
-  await expect(ui.locator('#sfStages input:checked')).toHaveCount(0);
+  await expect(ui.locator('#sfStages input:checked')).toHaveCount(6);
+  await expect(stage('review')).not.toBeChecked();
   await expect(ui.locator('#skillForm')).toContainText('켠 스킬만 PR 리뷰의 맞춤 규칙이 됩니다');
+  await stage('review').check();
+  await ui.locator('#skillForm').getByRole('button', { name: '저장' }).click();
+  await expect.poll(() => skillPosts.length).toBe(1);
+  expect(skillPosts[0]?.stages.split(',').sort()).toEqual([...GENERAL, 'review'].sort());
   // 「전 단계」 + review opens with every box on: saving it unchanged must not drop either part.
   await item('everywhere-and-review').getByRole('button', { name: '수정' }).click();
   await expect(ui.locator('#sfStages input:checked')).toHaveCount(7);
   await ui.locator('#skillForm').getByRole('button', { name: '저장' }).click();
-  await expect.poll(() => skillPosts.length).toBe(1);
-  expect(skillPosts[0]?.stages.split(',').sort()).toEqual([...GENERAL, 'review'].sort());
+  await expect.poll(() => skillPosts.length).toBe(2);
+  expect(skillPosts[1]?.stages.split(',').sort()).toEqual([...GENERAL, 'review'].sort());
   // A review-only skill: only the review box.
   await item('review-rules').getByRole('button', { name: '수정' }).click();
   await expect(stage('review')).toBeChecked();

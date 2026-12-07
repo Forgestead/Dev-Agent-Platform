@@ -255,6 +255,9 @@ export function stepOfLabel(label: string): string | null {
   if (/^(CI 수정|리뷰 지적|PR 피드백|PR 검사)/.test(label)) {
     return 'CI_WAIT'; // PR 수정(S11 의 이름) — 「수정」·「리뷰」 글자에 끌려 코드 수정·검증 칸으로 가지 않게 맨 앞에서
   }
+  if (/^설계 수정/.test(label)) {
+    return 'ANALYZING'; // 재설계(「설계 수정 n」) — 「수정」 글자에 끌려 코드 수정 칸으로 가지 않게
+  }
   if (/리뷰/.test(label)) {
     return 'VERIFYING';
   }
@@ -383,9 +386,15 @@ export function stepsView(
     }
     const m = models.get(x.k);
     const ms = spent.get(x.k);
+    if (x.k === 'PR_REVIEWING' && cls === 'done' && ms === undefined && reviewed === 0) {
+      // 리뷰 없이 지나갔다(CI 수정 상한·충돌·리뷰 끔·설정 파일·크기 …) — ✓ 는 「리뷰 통과」로 읽힌다
+      cls = 'done skip';
+      mark = '–';
+    }
     const n = x.k === 'CI_WAIT' ? fixRounds : x.k === 'PR_REVIEWING' ? reviewed : 0;
     const round = n > 0 ? `${n}회차` : '';
-    return { k: x.k, n: x.n, cls, mark, du: ms ? dur(ms) : '', title: m === undefined ? null : `${m.model} / ${m.effort} · ${m.runs}회 실행`, round };
+    const title = cls === 'done skip' ? '리뷰하지 않고 지나감' : m === undefined ? null : `${m.model} / ${m.effort} · ${m.runs}회 실행`;
+    return { k: x.k, n: x.n, cls, mark, du: ms ? dur(ms) : '', title, round };
   });
   const segs = list.length - 1;
   const prog = s.state === 'DONE' ? segs : Math.max(0, Math.min(segs, terminal ? (failOrder !== null ? failOrder - 1 : 0) : cur - 1));
@@ -659,7 +668,7 @@ export function prView(s: IssueSessionView, now: number): PrView | null {
     url: httpUrl(s.prUrl),
     title: `PR #${s.prNumber ?? '?'} · ${s.branchName ?? '?'} → ${s.baseBranch ?? s.defaultBranch ?? '?'}`,
     head: sha7(s.headSha),
-    ci: s.prAutomation && s.ciFixRounds > 0 ? `${ci} · 자동 수정 ${s.ciFixRounds}회` : ci,
+    ci: s.prAutomation && s.ciFixRounds > 0 ? `${ci} · CI 수정 ${s.ciFixRounds}회` : ci,
     ciCls,
     since: s.prAutomation && s.ciSince ? `${fmt(s.ciSince)} (${ago(s.ciSince, now)})` : null,
     presence: d?.presence ? `${PRESENCE[d.presence.kind] ?? d.presence.kind}${d.presence.names.length ? `: ${d.presence.names.join(', ')}` : ''}` : null,
