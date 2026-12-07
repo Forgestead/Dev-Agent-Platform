@@ -223,7 +223,7 @@ async function fakeAgent(page: Page, state: FakeState) {
       busyIds: run !== null ? [ID] : [],
       concurrency: 2,
       slotIds: run !== null ? [ID] : [], // a review holds a slot
-      prIds: [ID],
+      prIds: run !== null ? [] : [ID], // like the server: only PR stages that hold no slot (CI_WAIT·MERGE_WAIT)
       prAutomation: true,
       activeIds: [ID],
       activeRefs: [`${PROJECT}#12`],
