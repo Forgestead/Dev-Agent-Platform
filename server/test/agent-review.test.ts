@@ -215,10 +215,11 @@ describe('주 차례: /code-review', () => {
 
   test('온전하지 않은 리뷰는 예외가 아니라 ran=false 로 온다(연동의 실패로 세지 않는다)', async () => {
     const f = fixture('no-range-diff');
-    const e = reviewing(replay(f));
+    // /code-review 도, 대신 돈 내장 리뷰어도 온전하지 않다
+    const e = reviewing([replay(f), answered('읽을 수 있는 결과가 없습니다.', f.base)]);
     const run = await e.agent.review(reviewOf(f, { level: 'high' as never }));
     expect(run.passes).toHaveLength(1);
-    expect(run.passes[0]).toMatchObject({ engine: 'code-review', ran: false, why: '리뷰가 이 PR 범위의 diff 를 읽지 않았습니다', denials: 1 });
+    expect(run.passes[0]).toMatchObject({ engine: 'builtin', ran: false, why: '리뷰 결과를 읽지 못했습니다' });
     expect(run.result.error).toBe(false);
     expect(e.agent.health().status).toBe('ok');
   });
@@ -303,11 +304,35 @@ describe('주 차례: 내장 리뷰어로 대신', () => {
     expect(e.rows().map((r) => r.stage)).toEqual(['REVIEW', 'REVIEW']);
   });
 
-  test('Skill 도구는 있는데 온전하지 않게 끝난 것은 내장 리뷰어로 바꾸지 않는다(부르는 쪽이 다시 시킨다)', async () => {
+  test('/code-review 가 돌았지만 범위 diff 를 읽지 못했으면(권한 거부 등) 같은 호출에서 내장 리뷰어로 한 번 더(새 세션)', async () => {
+    // low 는 「도구 호출 한 번」이라 포크가 괄호로 묶은 명령을 골라 거부되면 다시 읽지 않고 포기한다 — 같은 문맥이면 같은 꼴을 되풀이한다(실측)
     const f = fixture('no-range-diff');
-    const e = reviewing(replay(f), { commands: undefined });
-    const run = await e.agent.review(reviewOf(f, { level: 'high' as never }));
-    expect(run.passes.map((p) => p.engine)).toEqual(['code-review']);
+    const e = reviewing([replay(f), answered(FINDING, f.base)]);
+    const events: string[] = [];
+    const run = await e.agent.review(reviewOf(f, { level: 'high' as never, listener: (kind, message) => events.push(`${kind} ${message}`) }));
+
+    expect(run.passes).toHaveLength(1);
+    expect(run.passes[0]).toMatchObject({ engine: 'builtin', ran: true, findings: [{ file: 'stats.js', line: 3, severity: 'important' }] });
+    expect(e.sessions()).toHaveLength(2);
+    expect(e.sessions()[0]!.options.sessionId).toBe(REVIEW_ID);
+    expect(e.sessions()[1]!.options.sessionId).not.toBe(REVIEW_ID);
+    expect(e.sessions()[1]!.options.skills).toBeUndefined();
+    expect(events).toContain('TEXT /code-review 가 온전히 돌지 않아 내장 리뷰어로 한 번 더 봅니다 (리뷰가 이 PR 범위의 diff 를 읽지 않았습니다)');
+    // 두 세션의 토큰을 합친다
+    expect(e.rows().map((r) => r.stage)).toEqual(['REVIEW', 'REVIEW']);
+  });
+
+  test('/code-review 가 한도 신호와 함께 온전하지 않으면 내장 리뷰어로 넘기지 않고 한도로 던진다', async () => {
+    const f = fixture('no-range-diff');
+    const limited: Script = async function* (call) {
+      const child = call.spawn();
+      yield* f.messages.filter((m) => (m as { type?: string }).type !== 'result');
+      yield rate('rejected', 1_800_000_000);
+      yield result({ result: '' });
+      child.exit(0);
+    };
+    const e = reviewing(limited);
+    await expect(e.agent.review(reviewOf(f, { level: 'high' as never }))).rejects.toBeInstanceOf(UsageLimitError);
     expect(e.sessions()).toHaveLength(1);
   });
 });
@@ -349,12 +374,12 @@ describe('맞춤 규칙 차례', () => {
     }
   });
 
-  test('주 차례가 온전하지 않으면 규칙 차례를 얹지 않는다', async () => {
+  test('주 차례가(대신 돈 내장 리뷰어까지) 온전하지 않으면 규칙 차례를 얹지 않는다', async () => {
     const f = fixture('low-test-only');
-    const e = reviewing(replay(f));
+    const e = reviewing([replay(f), answered('읽을 수 있는 결과가 없습니다.', f.base)]);
     const run = await e.agent.review(reviewOf(f, { rules: RULES }));
-    expect(run.passes.map((p) => `${p.engine}:${p.ran}`)).toEqual(['code-review:false']);
-    expect(e.sessions()).toHaveLength(1);
+    expect(run.passes.map((p) => `${p.engine}:${p.ran}`)).toEqual(['builtin:false']);
+    expect(e.sessions()).toHaveLength(2);
   });
 
   test('규칙 차례만 온전하지 않으면 그 차례만 ran=false', async () => {

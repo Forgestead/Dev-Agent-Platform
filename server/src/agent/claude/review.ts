@@ -97,12 +97,23 @@ export async function runReview(host: ReviewHost, request: ReviewRequest): Promi
   stopIfKilled();
   const supported = await host.support();
 
-  // ── 주 차례: /code-review. 쓸 수 없으면(확인된 것이든, 돌려 보니 Skill 도구·명령이 없든) 내장 리뷰어로 대신한다
+  // ── 주 차례: /code-review. 쓸 수 없으면(확인된 것이든, 돌려 보니 Skill 도구·명령이 없든) 내장 리뷰어로 대신한다.
+  //    쓸 수는 있는데 온전히 돌지 않았어도(한도가 아니면) 내장 리뷰어로 한 번 더 본다 — low 는 「도구 호출 한 번」이라, 포크가 괄호로 묶은
+  //    `(git diff …; git diff HEAD) -- …` 를 골라 권한에 걸리면 다른 꼴로 다시 읽지 않고 포기한다. 같은 문맥이면 같은 꼴을 되풀이해
+  //    (실측: 엔진 smoke 에서 두 번 연달아) /code-review 를 다시 부르는 것으로는 풀리지 않는다
   let main: { run: PassRun; pass: ReviewPass } | null = null;
   if (supported !== false) {
     main = await once('code-review', codeReviewPrompt(request.level, request.base));
-    if (!main.pass.ran && codeReviewAvailable(main.run.messages) === false) {
-      emit(listener, 'TEXT', `이 Claude Code 에서 /code-review 를 쓸 수 없어 내장 리뷰어로 대신합니다 (${main.pass.why ?? ''})`, null);
+    if (!main.pass.ran && main.run.limit === null) {
+      const why = main.pass.why ?? '';
+      emit(
+        listener,
+        'TEXT',
+        codeReviewAvailable(main.run.messages) === false
+          ? `이 Claude Code 에서 /code-review 를 쓸 수 없어 내장 리뷰어로 대신합니다 (${why})`
+          : `/code-review 가 온전히 돌지 않아 내장 리뷰어로 한 번 더 봅니다 (${why})`,
+        null,
+      );
       main = null;
     }
   }
