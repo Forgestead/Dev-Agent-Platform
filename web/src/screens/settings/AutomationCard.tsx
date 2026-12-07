@@ -278,14 +278,17 @@ export function AutomationCard({ reload }: { readonly reload: number }) {
         />
         <span className="hint">회(0~5) · 0 이면 리뷰 지적이 있을 때 늘 사람에게</span>
       </div>
-      <div className="hint" id="autoReviewLevelNote">
-        {reviewLevelNote(info?.reviewLevel ?? 'low')} 병합을 막는 지적이 있으면 같은 수정 세션이 고쳐 커밋을 더한 뒤 다시 CI·리뷰를 거칩니다. 리뷰 기록은 에이전트 화면의 「PR」 탭과 PR
-        코멘트에 남습니다. PR 뒤 자동화가 꺼져 있으면 리뷰도 돌지 않습니다.
-      </div>
       <div className="row" style={{ justifyContent: 'flex-end' }}>
         <button type="button" className="btn" id="autoNumSave" disabled={info === null || busy} onClick={() => void saveNumbers()}>
           숫자 저장
         </button>
+      </div>
+      <div className="hint" id="autoReviewLevelNote">
+        리뷰 수준 {reviewLevelNote(info?.reviewLevel ?? 'low')}
+      </div>
+      <div className="hint">
+        리뷰에서 병합을 막는 지적이 나오면 같은 수정 세션이 고쳐 커밋을 더한 뒤 다시 CI·리뷰를 거칩니다(상한까지). 리뷰 기록은 에이전트 화면의 「PR」 탭과 PR 코멘트에 남습니다. PR 뒤
+        자동화가 꺼져 있으면 리뷰도 돌지 않습니다.
       </div>
       <label className="autoRow">
         <input

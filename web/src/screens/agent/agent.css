@@ -323,7 +323,10 @@
 .scr-agent .prreviews { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .scr-agent .prreviews > h3 { margin: 6px 0 0; font-size: 14px; }
 .scr-agent .rvround { border: 1px solid var(--line); border-radius: 10px; background: var(--surface2); padding: 8px 12px; }
-.scr-agent .rvround > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.scr-agent .rvround > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; list-style: none; }
+.scr-agent .rvround > summary::-webkit-details-marker { display: none; }
+.scr-agent .rvround > summary::before { content: "▸"; color: var(--muted); width: 10px; flex: none; }
+.scr-agent .rvround[open] > summary::before { content: "▾"; }
 .scr-agent .rvround[open] > summary { margin-bottom: 8px; }
 .scr-agent .rvround .rvmeta { color: var(--muted); font-size: 12.5px; }
 .scr-agent .rvround .rvwhy { margin: 0 0 8px; overflow-wrap: anywhere; white-space: pre-wrap; }

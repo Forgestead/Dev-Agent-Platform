@@ -33,7 +33,7 @@
   .scr-settings .crud .it.off { opacity: .55; }
   .scr-settings .frm { display: none; flex-direction: column; gap: 8px; margin-top: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface2); }
   .scr-settings .frm.open { display: flex; }
-  .scr-settings .frm label.l { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+  .scr-settings .frm label.l, .scr-settings .frm span.l { font-size: 11.5px; font-weight: 600; color: var(--muted); }
   .scr-settings .frm .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .scr-settings .frm textarea.in { min-height: 60px; font-family: var(--mono); font-size: 12.5px; }
   .scr-settings .frm textarea.body { min-height: 180px; }
