@@ -4,6 +4,7 @@ import { DESIGN_WAIT, FIXING, NEW, REVIEW_WAIT, isActive, isPending, isWaiting, 
 import { issueLevel } from '../src/notify/notifications.ts';
 import {
   abbreviate,
+  ciTurnedFailedNote,
   codeSpan,
   COMMENT_SUMMARY_MAX,
   commentPath,
@@ -457,6 +458,14 @@ describe('PR 뒤 답변·까닭', () => {
     // CI 줄(I2): 보여 주는 head 의 체크만 센다
     const withCi = mergeWaitText({ ...base, ci: 'CI: 통과 2 · 실패 1' });
     expect(withCi.split('\n')[3]).toBe('CI: 통과 2 · 실패 1');
+    // 덧붙임: 까닭은 그대로인데 다시 알리는 이유(늦은 CI 실패) — 첫 줄 바로 아래. 알림함 수준은 첫 줄이 정한다(wait)
+    expect(ciTurnedFailedNote(['test', 'e2e'])).toBe('⚠️ 앞 알림 뒤 CI 가 실패로 바뀌었습니다: test, e2e — 앞 알림의 병합 버튼은 더 받지 않습니다.');
+    expect(ciTurnedFailedNote(['test'], true)).toBe('⚠️ 앞 알림 뒤 CI 가 취소로 바뀌었습니다: test — 앞 알림의 병합 버튼은 더 받지 않습니다.');
+    const noted = mergeWaitText({ ...base, reason: reasonRebuttal('의도된 동작'), note: ciTurnedFailedNote(['test']) }).split('\n');
+    expect(noted.slice(0, 3)).toEqual(['병합 대기 acme/shop#1: 수정 세션이 고치지 않음(반박): 의도된 동작', ciTurnedFailedNote(['test']), '제목: 이슈 1']);
+    expect(issueLevel(noted[0]!)).toBe('wait');
+    expect(mergeWaitText({ ...base, note: null })).toBe(t);
+    expect(mergeWaitText({ ...base, note: '' })).toBe(t);
   });
 
   test('병합 대기 알림의 CI 줄: 그 head 의 체크만 세고, 다른 head 의 결과면 「아직 없음」(I2)', () => {

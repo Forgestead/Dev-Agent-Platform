@@ -495,6 +495,15 @@ export function isTriedFailedReason(reason: string | null | undefined): boolean 
   return (reason ?? '').endsWith(TRIED_FAILED_TAIL);
 }
 
+/**
+ * 병합 대기 중에 같은 head 의 CI 가 실패(`cancelled` 면 취소)로 바뀌었는데 까닭은 CI 에서 나온 것이 아니다(리뷰를 건너뜀·리뷰 지적·반박·다른 커밋 …).
+ * 그런 까닭의 글은 지우지 않고(사람이 불려 온 이유가 따로 있다) 알림 둘째 줄에 이 글을 실어 다시 알린다 — 대기 세대가 올라
+ * 앞 알림(CI 가 통과였을 때)의 병합 버튼·확인 카드는 더 먹지 않는다.
+ */
+export function ciTurnedFailedNote(names: readonly string[], cancelled = false): string {
+  return `⚠️ 앞 알림 뒤 CI 가 ${cancelled ? '취소' : '실패'}로 바뀌었습니다: ${listUpTo5(names)} — 앞 알림의 병합 버튼은 더 받지 않습니다.`;
+}
+
 /** 병합 대기 중에 같은 head 의 CI 가 다시 돌기 시작했다(통과·실패·시간 초과로 알린 뒤) — 끝나면 바뀐 결과를 알린다. */
 export const REASON_CI_RUNNING = 'CI 가 도는 중 — 끝나면 결과를 알립니다';
 
@@ -521,7 +530,8 @@ export function isPassedReason(reason: string | null | undefined): boolean {
 
 /**
  * 병합 대기의 까닭이 CI 결과(또는 그것을 읽지 못함)에서 나온 것인가 — 병합 대기 중에 같은 head 의 CI 결과가 바뀌면 이런 까닭만 고쳐 쓴다.
- * 다른 커밋·반박·병합 실패·자동 수정 상한·리뷰 지적 같은 까닭은 CI 가 바뀌어도 그대로 둔다(사람이 불려 온 이유가 따로 있다).
+ * 다른 커밋·반박·병합 실패·자동 수정 상한·리뷰를 건너뜀·리뷰 지적 같은 까닭은 CI 가 바뀌어도 글을 그대로 둔다(사람이 불려 온 이유가 따로 있다)
+ * — 다만 CI 가 실패로 바뀌면 그 까닭 그대로 한 번 다시 알린다(`ciTurnedFailedNote`).
  * 통과 계열(`PASSED_REASONS`)은 CI 까닭이다: 통과로 알린 뒤 늦게 끝난 작업이 실패하면 다시 알려야 한다 — 다만 판정이 여전히 통과면
  * 부르는 쪽(`#mergeWaitCi`)이 까닭을 그대로 둔다(「CI·리뷰 통과」가 「CI 통과」로 덮이지 않게 — `isPassedReason`).
  */
@@ -656,6 +666,8 @@ export interface MergeWaitInfo {
   readonly mergeState: string | null;
   /** CI 한 줄(`ciLine`) — 없으면 싣지 않는다 */
   readonly ci?: string | null;
+  /** 첫 줄 바로 아래에 싣는 덧붙임(까닭은 그대로인데 다시 알리는 이유 — `ciTurnedFailedNote`). 없으면 싣지 않는다 */
+  readonly note?: string | null;
   readonly port: number;
   readonly sessionId: number;
 }
@@ -693,6 +705,9 @@ export function ciLine(detail: Pick<CiDetail, 'headSha' | 'checks' | 'local'> | 
  */
 export function mergeWaitText(i: MergeWaitInfo): string {
   const lines = [`병합 대기 ${i.ref}: ${i.reason}`];
+  if (i.note != null && i.note !== '') {
+    lines.push(i.note);
+  }
   if (i.title !== null) {
     lines.push(`제목: ${i.title}`);
   }

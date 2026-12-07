@@ -83,6 +83,7 @@ import {
   askDesign,
   askReview,
   ciLine,
+  ciTurnedFailedNote,
   closesIssue,
   commitTypeFor,
   conventionalTitle,
@@ -377,7 +378,7 @@ type PrOutcome =
   | { readonly kind: 'fix'; readonly ciState: 'failure' | 'local_failure'; readonly detail: CiDetail }
   /** CI(또는 검사 명령)가 통과했고 리뷰할 차례다 — CI_WAIT 에 통과 상태로 머물며 칸을 기다린다(`#startNextIfIdle` 이 집는다). */
   | { readonly kind: 'review'; readonly ciState: 'success' | 'local_success'; readonly detail: CiDetail }
-  | { readonly kind: 'stay'; readonly ciState: string | null; readonly detail: CiDetail | null; readonly flip?: CiFlip };
+  | { readonly kind: 'stay'; readonly ciState: string | null; readonly detail: CiDetail | null; readonly flip?: CiFlip; readonly alert?: string };
 
 /**
  * 병합 대기 중에 같은 head 의 CI 결과가 바뀌어 까닭을 고쳐 쓴다. `notify`: 통과·실패로 뒤집혔다 — 대기 세대를 올리고 다시 알린다
@@ -392,6 +393,9 @@ interface CiFlip {
 const ROUND_DIFF_MAX = 50_000_000;
 
 /** 병합 대기에서 지금 체크로 다시 정하는 CI 표시(`ci_state`). 로컬 검사 판정(local_*)·「확인할 수 없음」(none)·비어 있음(다른 커밋)은 그대로 둔다. */
+// `stay` 의 `alert`: 병합 대기의 까닭이 CI 에서 나온 것이 아닌데(리뷰를 건너뜀·리뷰 지적·반박 …) 같은 head 의 CI 가 실패로 바뀌었다 — 까닭 글은
+// 그대로 두고, 대기 세대를 올려 이 글을 알림 둘째 줄에 실어 한 번 다시 알린다(앞 알림의 병합 버튼·확인 카드가 먹지 않게).
+
 const REDERIVED_CI_STATES: readonly string[] = ['success', 'failure', 'pending', 'timeout', 'no_run'];
 
 /** PR 에 커밋을 더하는 수정(PR_FIXING): CI 실패(`ci`) · 리뷰 지적(`review` — 그 리뷰 행) · 병합 대기에서 사람의 피드백(`human`). */
@@ -461,6 +465,11 @@ export class IssueAgentService {
   readonly #checksUnreadableSince = new Map<number, { readonly head: string | null; readonly since: number }>();
   /** CI 유무 확인이 마지막으로 실패한 까닭(세션 id → 글) — 같은 오류를 확인마다 남기지 않게. 성공하면 지운다. */
   readonly #lastPresenceError = new Map<number, string>();
+  /**
+   * 병합 대기(까닭이 CI 에서 나온 것이 아닌 세션)에서 통과였던 CI 가 다시 돌기 시작한 head(세션 id → head). 그 뒤 실패로 끝나면
+   * 통과 → 실패로 뒤집힌 것으로 보고 다시 알린다(`#mergeWaitCi` 의 `alert`). 메모리에만 — 다시 띄우면 그 한 번은 조용히 지나간다.
+   */
+  readonly #rerunAfterPass = new Map<number, string | null>();
   /** 마지막 병합 대기 묶음 재촉 시각(메모리 — 다시 띄우면 첫 주기에 한 번 보낼 수 있다). */
   #lastDigestAt = 0;
 
@@ -2733,7 +2742,10 @@ export class IssueAgentService {
    * 병합 대기의 확인(같은 head): 지금 체크로 CI 표시를 다시 정한다 — 「CI 통과」로 알린 뒤 늦게 끝난 작업이 실패해도(뒤 작업의 체크는
    * 앞 작업이 끝난 뒤에야 생긴다) 화면이 「CI 통과」로 남지 않게. 수정을 시작하거나 병합 대기를 떠나지는 않는다(사람이 불려 와 있다).
    * - 표시: 통과 → success, 실패 → failure, 도는 중 → pending(시간 초과로 넘긴 것은 timeout 그대로), 체크 없음 → 그대로.
-   * - 까닭이 CI 에서 나온 것이면(`isCiReason`) 바뀐 결과로 고쳐 쓴다(`flip`). 다른 까닭은 그대로 둔다.
+   * - 까닭이 CI 에서 나온 것이면(`isCiReason`) 바뀐 결과로 고쳐 쓴다(`flip`). 다른 까닭(다른 커밋·반박·리뷰를 건너뜀·리뷰 지적 …)은 글을 그대로 둔다
+   *   — 다만 CI 가 통과에서 실패로 뒤집혔으면(통과 → 실패, 통과 → 다시 도는 중 → 실패) 까닭 그대로 대기 세대를 올려 한 번 다시 알린다(`alert`):
+   *   「CI 통과」가 실린 앞 알림의 병합 버튼·확인 카드가 실패한 PR 을 병합하지 않게. 통과한 적 없이 도는 중 → 실패(충돌로 넘어온 세션 등)와
+   *   이미 실패인 표시(같은 실패·이름만 바뀜)는 조용히 둔다.
    * - 판정이 통과이고 까닭이 「통과로 알린 까닭」(`isPassedReason`)이면 그대로 둔다 — 「CI·리뷰 통과」·「리뷰 꺼짐」이 덮이지 않게.
    *   그 밖의 CI 까닭(실패·도는 중·시간 초과·읽지 못함)이 통과로 읽혔으면 고쳐 쓰고 알린다(`#latePassReason`) — 표시가 이미 success 여도:
    *   통과 상태로 리뷰 차례를 기다리던 세션이 「체크/상태를 읽지 못함」으로 병합 대기에 왔다가 다시 읽힌 경우다(그대로 두면 「읽지 못했습니다」가
@@ -2766,7 +2778,14 @@ export class IssueAgentService {
         break;
     }
     const from = s.waitReason;
-    if (reason === null || reason === from || !isCiReason(from)) {
+    if (reason === null || reason === from) {
+      return { kind: 'stay', ciState, detail };
+    }
+    if (!isCiReason(from)) {
+      const wasPassing = s.ciState === 'success' || (s.ciState === 'pending' && this.#rerunAfterPass.get(s.id) === s.headSha);
+      if (verdict.kind === 'failure' && wasPassing) {
+        return { kind: 'stay', ciState, detail, alert: ciTurnedFailedNote(verdict.failed.map((c) => c.name), cancelledOnly(verdict.failed)) };
+      }
       return { kind: 'stay', ciState, detail };
     }
     // 통과로 고쳐 쓰는 것은 늘 알린다(통과가 아닌 까닭으로 불려 온 사람에게 새 소식이다 — 표시가 이미 success 였어도).
@@ -3189,6 +3208,11 @@ export class IssueAgentService {
         const was = s.ciState;
         const changed = o.ciState !== was;
         s.ciState = o.ciState;
+        if (s.state === MERGE_WAIT && was === 'success' && o.ciState === 'pending') {
+          this.#rerunAfterPass.set(id, s.headSha); // 통과였던 CI 가 다시 돈다 — 실패로 끝나면 통과 → 실패로 본다(`#mergeWaitCi`)
+        } else if (o.ciState !== 'pending') {
+          this.#rerunAfterPass.delete(id);
+        }
         const detailChanged = o.detail !== null && this.#setDetail(s, o.detail);
         if (o.flip !== undefined && s.state === MERGE_WAIT) {
           events.emit(id, REMOTE, `병합 대기 중 CI 결과가 바뀜: ${s.waitReason ?? ''} → ${o.flip.reason}`);
@@ -3201,6 +3225,14 @@ export class IssueAgentService {
           } else {
             sessions.update(s);
           }
+          return;
+        }
+        if (o.alert !== undefined && s.state === MERGE_WAIT) {
+          // 까닭은 그대로 — 같은 상태로 다시 들어가 대기 세대를 올리고(앞 알림의 버튼·확인 카드 무효) 실패를 둘째 줄에 실어 한 번 알린다.
+          // 기다린 시간(merge_wait_since)은 그대로. 표시가 실패로 바뀌었으니 다음 확인은 `alert` 를 주지 않는다(뒤집힐 때 한 번)
+          events.emit(id, REMOTE, `병합 대기 중 CI 가 실패로 바뀜(${was ?? '없음'} → ${o.ciState ?? '없음'}) — 까닭은 그대로 두고 다시 알림: ${s.waitReason ?? ''}`);
+          this.#transition(s, MERGE_WAIT);
+          this.#announceMergeWait(s, o.alert);
           return;
         }
         if (changed && s.state === MERGE_WAIT) {
@@ -3233,6 +3265,7 @@ export class IssueAgentService {
     s.waitReason = reason;
     s.mergeManual = true;
     s.mergeWaitSince = new Date(this.#now()); // 묶음 재촉의 기다린 시간(N9) — updated_at 은 10분 확인이 바꾼다
+    this.#rerunAfterPass.delete(s.id); // 새로 알린다 — 「통과였다가 다시 도는 중」은 이 알림 뒤의 일만 센다
     this.#transition(s, MERGE_WAIT);
     this.#announceMergeWait(s);
     if (options.next !== false) {
@@ -3240,7 +3273,8 @@ export class IssueAgentService {
     }
   }
 
-  #announceMergeWait(s: IssueSession): void {
+  /** 병합 대기 알림. `note`: 첫 줄 아래에 싣는 덧붙임(까닭은 그대로인데 다시 알리는 이유). */
+  #announceMergeWait(s: IssueSession, note: string | null = null): void {
     const detail = parseCiDetail(s.ciDetail);
     const mergeState = detail !== null && detail.headSha === s.headSha ? detail.mergeState : null; // 다른 head 의 값은 쓰지 않는다(I2)
     this.#notifyWait(
@@ -3255,6 +3289,7 @@ export class IssueAgentService {
           base: s.baseBranch,
           mergeState,
           ci: ciLine(detail, s.headSha),
+          note,
           port: this.#d.port,
           sessionId: s.id,
         }),
@@ -4399,6 +4434,7 @@ export class IssueAgentService {
     this.#readFailingSince.delete(id);
     this.#readFailTold.delete(id);
     this.#checksUnreadableSince.delete(id);
+    this.#rerunAfterPass.delete(id);
   }
 
   // ---------------------------------------------------------------- 끊긴 수정의 처리
