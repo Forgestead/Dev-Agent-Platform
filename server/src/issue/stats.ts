@@ -37,13 +37,28 @@ export function parseStatsDays(text: string | null | undefined): number {
 /**
  * 병합 대기 까닭을 묶는 열쇠(순수 함수): 괄호 안을 지우고, 첫 「 — 」·「:」·남은 「(」 앞까지, 숫자는 N.
  * 까닭 뒤쪽에는 파일 이름·GitHub 문구·오류 글이 붙으므로(`reasonFixFailed` 등) 첫 구절만 남긴다 — 통계에 경로·오류 글이 실리지 않게.
+ * 첫 구절이 「…통과」인 까닭은 둘째 구절의 쉼표 앞까지 남긴다 — 통과 계열은 첫 구절이 모두 같고 뜻은 둘째 구절에 있다
+ * (「CI·리뷰 통과 — 자동 병합 꺼짐」·「— 관찰 모드: 자동이었다면 병합」·「— 자동 병합 보류」, PR #33 리뷰). 둘째 구절은 고정 문구다
+ * (걸린 항목 이름은 괄호라 지워진다).
  */
 export function waitReasonGroup(reason: string | null | undefined): string {
   let v = (reason ?? '').replace(/\([^()]*\)/g, '');
-  for (const cut of [' — ', ':', '(']) {
-    const at = v.indexOf(cut);
-    if (at >= 0) {
-      v = v.slice(0, at);
+  const dash = v.indexOf(' — ');
+  if (dash >= 0 && v.slice(0, dash).trim().endsWith('통과')) {
+    let tail = v.slice(dash + ' — '.length);
+    for (const cut of [',', ' — ', '(']) {
+      const at = tail.indexOf(cut);
+      if (at >= 0) {
+        tail = tail.slice(0, at);
+      }
+    }
+    v = tail.trim() === '' ? v.slice(0, dash) : `${v.slice(0, dash)} — ${tail}`;
+  } else {
+    for (const cut of [' — ', ':', '(']) {
+      const at = v.indexOf(cut);
+      if (at >= 0) {
+        v = v.slice(0, at);
+      }
     }
   }
   v = v.replace(/\d+/g, 'N').replace(/\s+/g, ' ').trim();

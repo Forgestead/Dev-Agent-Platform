@@ -4,7 +4,19 @@ import type { MergeGateView, PrReviewFindingView } from '../src/api/agent.ts';
 import { type AppDatabase, openMemoryDatabase } from '../src/db/database.ts';
 import { issueSession, prReview } from '../src/db/schema.ts';
 import { automationStats, parseStatsDays, STATS_SESSION_MAX, waitReasonGroup } from '../src/issue/stats.ts';
-import { reasonFixFailed, reasonForeign, reasonMergeFailed, reasonReviewed, REASON_REVIEW_PASSED, reasonTimeout } from '../src/issue/texts.ts';
+import {
+  REASON_AUTO_TRIED_PASSED,
+  REASON_OBSERVE_WOULD_MERGE,
+  REASON_REVIEW_OFF,
+  REASON_REVIEW_PASSED,
+  reasonFixFailed,
+  reasonForeign,
+  reasonGateHeld,
+  reasonMergeFailed,
+  reasonObserveHold,
+  reasonReviewed,
+  reasonTimeout,
+} from '../src/issue/texts.ts';
 
 /** 이슈 자동화 통계(`GET /api/issue-automation/stats`의 계산). 메모리 DB 에 세션·리뷰 행을 넣어 센다. */
 const NOW = new Date(Date.UTC(2026, 11, 7, 12, 0, 0));
@@ -65,7 +77,13 @@ describe('기간(days)', () => {
 
 describe('병합 대기 까닭 묶기', () => {
   test('첫 구절만 — 괄호·뒤쪽 글(파일·오류·GitHub 문구)·숫자를 뗀다', () => {
-    expect(waitReasonGroup(REASON_REVIEW_PASSED)).toBe('CI·리뷰 통과');
+    expect(waitReasonGroup(REASON_REVIEW_PASSED)).toBe('CI·리뷰 통과 — 자동 병합 꺼짐');
+    // 통과 계열은 둘째 구절로 가른다(PR #33 리뷰) — 걸린 항목 이름(괄호)은 지운다
+    expect(waitReasonGroup(REASON_OBSERVE_WOULD_MERGE)).toBe('CI·리뷰 통과 — 관찰 모드: 자동이었다면 병합');
+    expect(waitReasonGroup(reasonObserveHold(['리뷰', '위험'], false))).toBe('CI·리뷰 통과 — 관찰 모드: 자동이었다면 보류');
+    expect(waitReasonGroup(reasonGateHeld(['브레이크'], true))).toBe('검사 명령·리뷰 통과 — 자동 병합 보류');
+    expect(waitReasonGroup(REASON_REVIEW_OFF)).toBe('CI 통과 — 리뷰 꺼짐');
+    expect(waitReasonGroup(REASON_AUTO_TRIED_PASSED)).toBe('CI 통과 — 자동 병합을 시도한 커밋이라 다시 하지 않음');
     expect([waitReasonGroup(reasonReviewed(1)), waitReasonGroup(reasonReviewed(12))]).toEqual(['리뷰 지적 N건', '리뷰 지적 N건']);
     expect(waitReasonGroup(reasonFixFailed('/Users/me/work/x 에서 실패'))).toBe('수정 세션 실패');
     expect(waitReasonGroup(reasonMergeFailed(405, 'Merge commits are not allowed'))).toBe('병합 실패');
@@ -106,7 +124,7 @@ describe('automationStats', () => {
     expect(automationStats(d.db, 365, NOW).prs).toBe(7);
   });
 
-  test('병합 대기 까닭: 지금 병합 대기인 세션 전부(기간과 무관), 첫 구절로 묶어 많은 순 10개', () => {
+  test('병합 대기 까닭: 지금 병합 대기인 세션 전부(기간과 무관), 첫 구절(통과 계열은 둘째 구절까지)로 묶어 많은 순 10개', () => {
     const d = open();
     session({ state: 'MERGE_WAIT', waitReason: reasonReviewed(2) });
     session({ state: 'MERGE_WAIT', waitReason: reasonReviewed(5), prOpenedAt: new Date(NOW.getTime() - 400 * DAY) });
@@ -121,7 +139,7 @@ describe('automationStats', () => {
     expect(waiting.slice(0, 3)).toEqual([
       { reason: '리뷰 지적 N건', count: 2 },
       { reason: '(까닭 없음)', count: 1 },
-      { reason: 'CI·리뷰 통과', count: 1 },
+      { reason: 'CI·리뷰 통과 — 자동 병합 꺼짐', count: 1 },
     ]);
   });
 
