@@ -263,12 +263,14 @@ describe('자동 병합 관문: 평가하는 사이의 변화', () => {
     expect(h.github.merges).toEqual([]);
   });
 
-  test('관문이 PR 상태를 읽는 사이 설정이 바뀌면 바뀐 값으로 판정한다(모드 off · observe · 멈춤 · 정책 시각)', async () => {
+  test('관문이 PR 상태를 읽는 사이 설정이 바뀌면 바뀐 값으로 판정한다(모드 off · observe · 멈춤 · 정책 시각 · 대상에서 뺌)', async () => {
     const cases: { name: string; change: (h: Harness) => void; reason: string; gate: boolean }[] = [
       { name: 'off', change: (h) => h.settings.set('issue_auto_merge', 'off'), reason: REASON_REVIEW_PASSED, gate: false },
       { name: 'observe', change: (h) => h.settings.set('issue_auto_merge', 'observe'), reason: REASON_OBSERVE_WOULD_MERGE, gate: true },
       { name: '멈춤', change: (h) => void h.automation.pauseMerge('acme/shop', '손으로 멈춤', new Date(h.clock.now)), reason: reasonGateHeld(['브레이크']), gate: true },
       { name: '정책 시각', change: (h) => h.automation.touchPolicy(new Date(h.clock.now + 60_000)), reason: reasonGateHeld(['자동 병합 대상']), gate: true },
+      // 대상 프로젝트에서 뺀 저장소(PR #33 리뷰) — 저장값을 바로 바꾼다(프로젝트 삭제 API 는 비동기)
+      { name: '대상에서 뺌', change: (h) => h.settings.set('projects', 'acme/other'), reason: reasonGateHeld(['자동 병합 대상']), gate: true },
     ];
     for (const c of cases) {
       const h = setup('on');
@@ -427,6 +429,36 @@ describe('자동 병합: 병합 요청의 결과', () => {
     expect(h.service.mergeFromPage(1, SHA1)).toMatchObject({ ok: true });
     await h.settle();
     expect(h.session(1)).toMatchObject({ state: 'DONE', mergeKind: 'human_button', mergeAttemptKind: 'human' });
+  });
+
+  test('응답을 못 받은 자동 병합을 GitHub 이 늦게 끝냈는데 사람이 「병합」을 누르면, 요청을 보내지 않고 자동 병합으로 적는다(PR #33 리뷰)', async () => {
+    const h = setup('on');
+    h.github.mergeResults.push({ merged: false, status: 502, kind: 'UNKNOWN', message: 'Bad Gateway' });
+    await reviewAndGate(h);
+    const attemptAt = h.session(1).mergeAttemptAt!.getTime();
+    h.github.setPr(1, { state: 'MERGED', merged: true, mergeCommitSha: 'e'.repeat(40), mergedAt: new Date(attemptAt + 5_000) });
+    expect(h.service.mergeFromPage(1, SHA1)).toMatchObject({ ok: true });
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'DONE', mergeKind: 'auto', mergeSha: 'e'.repeat(40) });
+    expect(h.github.merges).toHaveLength(1); // 사람의 요청은 보내지 않았다
+    expect(h.log(1)).toContain('REMOTE 병합 요청 전에 읽어 보니 이미 병합됨 (eeeeeee) — 요청을 보내지 않습니다');
+  });
+
+  test('응답을 못 받은 자동 병합의 head 를 한참 뒤 사람이 GitHub 에서 병합하면 사람의 GitHub 병합으로 적는다 — 시도 뒤 2분 안이면 자동 병합(PR #33 리뷰)', async () => {
+    for (const [after, kind] of [
+      [10 * 60_000, 'human_github'],
+      [60_000, 'auto'],
+    ] as const) {
+      const h = setup('on');
+      h.github.mergeResults.push({ merged: false, status: 502, kind: 'UNKNOWN', message: 'Bad Gateway' });
+      await reviewAndGate(h);
+      const attemptAt = h.session(1).mergeAttemptAt!.getTime();
+      h.github.setPr(1, { state: 'MERGED', merged: true, mergeCommitSha: 'e'.repeat(40), mergedAt: new Date(attemptAt + after) });
+      h.clock.now += 11 * 60_000;
+      await check(h);
+      expect(h.session(1)).toMatchObject({ state: 'DONE', mergeKind: kind });
+      expect(h.automation.mergePaused()).toEqual([]);
+    }
   });
 
   test('422·405 거부 → 까닭에 GitHub 문구를 싣고 병합 대기', async () => {

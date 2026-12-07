@@ -69,6 +69,17 @@ describe('GraphQL 상태 읽기', () => {
     expect(parsePullStatusPage(page([], { base: '' })).status.baseRef).toBeNull();
   });
 
+  test('병합 시각(mergedAt)을 Date 로 읽고, 없거나 읽지 못하면 null(PR #33 리뷰 — 응답 모른 자동 병합과 사람 병합을 가른다)', () => {
+    const withAt = (v: unknown) => {
+      const p = page([], { merged: true });
+      (p.data.repository.pullRequest as Record<string, unknown>).mergedAt = v;
+      return parsePullStatusPage(p).status.mergedAt;
+    };
+    expect(withAt('2026-12-07T12:00:05Z')).toEqual(new Date(Date.UTC(2026, 11, 7, 12, 0, 5)));
+    expect([withAt(null), withAt(''), withAt('어제'), withAt(17)]).toEqual([null, null, null, null]);
+    expect(PULL_STATUS_QUERY).toContain(' mergedAt ');
+  });
+
   test('병합된 PR 은 병합 커밋을 돌려준다', () => {
     expect(parsePullStatusPage(page([], { merged: true })).status).toMatchObject({ merged: true, state: 'MERGED', mergeCommitSha: 'm'.repeat(40) });
   });

@@ -423,13 +423,18 @@ interface MergeRequest {
 /** 자동 병합 관문이 `mergeStateStatus` UNKNOWN 을 다시 읽는 간격·횟수(계획 9-2 — 판정은 마지막 응답 하나로). */
 const GATE_UNKNOWN_WAIT_MS = 10_000;
 const GATE_UNKNOWN_RETRIES = 2;
+/**
+ * 응답을 받지 못한 자동 병합의 시도 기록이 남은 head 가 병합돼 있을 때, GitHub 의 병합 시각(`mergedAt`)이 시도 뒤 이만큼 안이면 그 시도의
+ * 병합으로 본다(GitHub 이 요청을 늦게 끝냄). 더 뒤면 그동안 사람이 GitHub 에서 한 병합이다(PR #33 리뷰). 이 PC 와 GitHub 의 시계 차이를 넉넉히 둔다.
+ */
+const AUTO_ATTEMPT_WINDOW_MS = 2 * 60_000;
 
 /**
  * 한 번의 PR 확인 결과(`#evaluate` → `#apply`). `ended` 의 `head` 는 그 응답의 PR head — 병합을 누가 시켰는지 맞출 때 쓴다(N2).
  * `wait`·`stay` 의 `detail` 이 null 이면 CI 기록을 건드리지 않는다(I1 — 다른 head 의 체크를 쓰지 않을 때).
  */
 type PrOutcome =
-  | { readonly kind: 'ended'; readonly merged: boolean; readonly mergeSha: string | null; readonly head: string }
+  | { readonly kind: 'ended'; readonly merged: boolean; readonly mergeSha: string | null; readonly head: string; readonly mergedAt?: Date | null }
   | { readonly kind: 'foreign'; readonly head: string; readonly detail: CiDetail }
   /** 봇이 푸시 전에 적어 둔 뒤따르는 커밋이 GitHub head 다(C7 — 푸시와 `head_sha` 옮기기 사이에 끊겼다): head 를 옮기고 CI 를 처음부터. */
   | { readonly kind: 'botHead'; readonly head: string; readonly detail: CiDetail }
@@ -2775,7 +2780,7 @@ export class IssueAgentService {
    */
   async #evaluate(s: IssueSession, st: PullStatus): Promise<PrOutcome> {
     if (st.merged) {
-      return { kind: 'ended', merged: true, mergeSha: st.mergeCommitSha, head: st.headRefOid };
+      return { kind: 'ended', merged: true, mergeSha: st.mergeCommitSha, head: st.headRefOid, mergedAt: st.mergedAt ?? null };
     }
     if (st.state === 'CLOSED') {
       return { kind: 'ended', merged: false, mergeSha: null, head: st.headRefOid };
@@ -3451,7 +3456,7 @@ export class IssueAgentService {
       });
       return;
     }
-    const kind = this.#mergeKindOf(s, from, o.head);
+    const kind = this.#mergeKindOf(s, from, o.head, o.mergedAt ?? null);
     events.emit(id, REMOTE, `GitHub 에서 병합됨${kind === 'unexpected' ? ' — 봇이 부르지 않은 병합' : ''} (${shortSha(o.mergeSha)})`);
     this.#transition(s, MERGING);
     settle(() => this.#afterMerge(id, o.mergeSha, kind, from));
@@ -3462,16 +3467,23 @@ export class IssueAgentService {
    * 아니면 병합 대기 중이면 사람이 GitHub 에서, 그 밖(CI_WAIT·PR_REVIEWING·PR_FIXING)이면 봇이 부르지 않은 병합.
    * 이미 적어 둔 판정이 있으면(끝맺다가 재기동으로 끊겼다) 그것을 쓴다 — 되돌아온 병합 대기에서 다시 정하면 `unexpected` 가 `human_github` 로 덮인다.
    */
-  #mergeKindOf(s: IssueSession, from: string, head: string | null): MergeKind {
+  #mergeKindOf(s: IssueSession, from: string, head: string | null, mergedAt: Date | null = null): MergeKind {
     const written = MERGE_KINDS.find((k) => k === s.mergeKind);
     if (written !== undefined) {
       return written;
     }
+    const other: MergeKind = from === MERGE_WAIT ? 'human_github' : 'unexpected';
     if (s.mergeAttemptSha !== null && head === s.mergeAttemptSha) {
       // 시도한 쪽(3.7.0): 자동 병합이 시도한 head 면 자동 병합. NULL(옛 행)은 사람의 버튼으로 읽는다
-      return s.mergeAttemptKind === 'auto' ? 'auto' : 'human_button';
+      if (s.mergeAttemptKind !== 'auto') {
+        return 'human_button';
+      }
+      // 응답을 받지 못한 자동 병합의 head 를 한참 뒤에 누가 병합했으면 그 시도가 아니다 — 그동안 사람이 GitHub 에서 같은 head 로 병합했다
+      // (PR #33 리뷰: 사람의 병합을 자동 병합으로 적으면 하루 상한·알림·통계가 틀린다). 병합 시각을 모르면 시도의 병합으로 본다
+      const late = mergedAt !== null && s.mergeAttemptAt !== null && mergedAt.getTime() - s.mergeAttemptAt.getTime() > AUTO_ATTEMPT_WINDOW_MS;
+      return late ? other : 'auto';
     }
-    return from === MERGE_WAIT ? 'human_github' : 'unexpected';
+    return other;
   }
 
   /** 병합 뒤: 이슈 코멘트·닫기 → 브랜치 지우기 → 작업트리 → DONE → 알림. 바깥 호출이 실패해도 DONE 으로 간다. 사람 병합(S12)도 이것을 부른다. */
@@ -3678,6 +3690,21 @@ export class IssueAgentService {
     }
     const number = cur.prNumber;
     const base = prBaseOf(cur);
+    if (!auto && cur.mergeAttemptKind === 'auto' && cur.mergeAttemptSha !== null) {
+      // 응답을 받지 못한 자동 병합의 시도 기록이 남아 있다(PR #33 리뷰): GitHub 이 그 요청을 늦게 끝냈을 수 있다. 사람의 요청을 보내기 전에
+      // 한 번 읽어 이미 병합돼 있으면 보내지 않고 그 병합으로 끝맺는다 — 시도 기록을 사람 것으로 덮은 뒤 405 를 받으면 자동 병합이
+      // 사람의 버튼으로 적히고 하루 상한에서 빠진다. 읽지 못하면 평소대로 보낸다(병합돼 있으면 GitHub 이 거부하고 아래에서 다시 읽는다)
+      const st = await github.pullStatus(cur.projectPath, number).catch(() => null);
+      cur = sessions.find(id);
+      if (cur === null || cur.state !== MERGING) {
+        return;
+      }
+      if (st?.merged === true) {
+        events.emit(id, REMOTE, `병합 요청 전에 읽어 보니 이미 병합됨 (${shortSha(st.mergeCommitSha)}) — 요청을 보내지 않습니다`);
+        await this.#afterMerge(id, st.mergeCommitSha, this.#mergeKindOf(cur, req.from, st.headRefOid, st.mergedAt ?? null), req.from);
+        return;
+      }
+    }
     if (this.#abortRequested.delete(id)) {
       // 병합 방식을 읽는 사이 온 중단(I3): 병합 요청을 보내기 전이니 병합하지 않고 닫는다
       events.emit(id, INFO, '중단 요청 — 병합 요청을 보내기 전이라 병합하지 않습니다');
@@ -3712,7 +3739,7 @@ export class IssueAgentService {
     const st = await github.pullStatus(cur.projectPath, number).catch(() => null);
     if (st?.merged === true) {
       // 병합된 head 가 시도한 SHA 일 때만 이 시도의 병합이다 — 그 사이 들어온 커밋째 GitHub 에서 병합됐으면(409 뒤) 본 head 가 아니다
-      await this.#afterMerge(id, st.mergeCommitSha, this.#mergeKindOf(cur, req.from, st.headRefOid), req.from);
+      await this.#afterMerge(id, st.mergeCommitSha, this.#mergeKindOf(cur, req.from, st.headRefOid, st.mergedAt ?? null), req.from);
       return;
     }
     cur = sessions.find(id);
@@ -4274,7 +4301,7 @@ export class IssueAgentService {
     if (st.merged || st.state === 'CLOSED') {
       // 관문 전에 이미 끝났다(봇이 부르지 않은 병합·닫힘) — 확인과 같은 끝맺음
       events.emit(id, REMOTE, `자동 병합 관문: PR 이 이미 ${st.merged ? '병합됨' : '닫힘'} — 끝맺습니다`);
-      this.#githubEnded(cur, { kind: 'ended', merged: st.merged, mergeSha: st.mergeCommitSha, head: st.headRefOid });
+      this.#githubEnded(cur, { kind: 'ended', merged: st.merged, mergeSha: st.mergeCommitSha, head: st.headRefOid, mergedAt: st.mergedAt ?? null });
       return;
     }
     const skip = this.#gateSkipped(cur, local); // 평가하는 사이 설정을 바꿨을 수 있다
@@ -4300,6 +4327,7 @@ export class IssueAgentService {
       policyAt: automation.policyAt(),
       basis,
       autoMergeDeploy: projects.autoMergeDeploy(project),
+      targetProject: projects.projects().some((p) => sameProject(p, project)),
       issue,
       review: row === null ? null : { verdict: row.verdict, engine: row.engine, level: row.level, denials: row.denials },
       rangeFiles: files,
