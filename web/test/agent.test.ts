@@ -695,7 +695,7 @@ describe('PR 뒤 자동화(3.5.0)', () => {
       headSha: SHA,
       ciState: 'success',
       ciDetail: detail(),
-      waitReason: 'CI·리뷰 통과 — 자동 병합 미구현, 사람 확인',
+      waitReason: 'CI·리뷰 통과 — 자동 병합 꺼짐, 사람 확인',
       ...over,
     });
   /** 자동 수정을 다 쓰고 CI 실패로 들어온 병합 대기 */
@@ -910,7 +910,7 @@ describe('PR 뒤 자동화(3.5.0)', () => {
       ciCls: 'ok',
       presence: '워크플로: .github/workflows/ci.yml',
       mergeState: '병합 가능 (CLEAN)',
-      reason: 'CI·리뷰 통과 — 자동 병합 미구현, 사람 확인',
+      reason: 'CI·리뷰 통과 — 자동 병합 꺼짐, 사람 확인',
       merged: null,
       stale: null,
     });

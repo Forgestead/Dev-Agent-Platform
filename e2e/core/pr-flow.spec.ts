@@ -199,7 +199,7 @@ function session(state: FakeState): Record<string, unknown> {
     ciFixRounds: 1,
     reviewFixRounds: 1,
     mergeManual: true,
-    waitReason: reviewing ? null : state.head === SHA ? 'CI·리뷰 통과 — 자동 병합 미구현, 사람 확인' : `다른 커밋이 들어옴(${state.head.slice(0, 7)})`,
+    waitReason: reviewing ? null : state.head === SHA ? 'CI·리뷰 통과 — 자동 병합 꺼짐, 사람 확인' : `다른 커밋이 들어옴(${state.head.slice(0, 7)})`,
     mergedAt: null,
     mergeSha: null,
     mergeKind: null,
@@ -295,7 +295,7 @@ test('TC-047 병합 대기: 긴 스테퍼·PR 탭(CI·리뷰 기록), 「병합�
   await expect(steps.nth(7)).toHaveAttribute('title', /sonnet \/ medium/);
   await expect(steps.nth(6)).toHaveAttribute('title', /opus \/ high/);
   expect(await steps.nth(3).getAttribute('title')).toBeNull();
-  await expect(ui.locator('#aQ')).toContainText('CI·리뷰 통과 — 자동 병합 미구현, 사람 확인');
+  await expect(ui.locator('#aQ')).toContainText('CI·리뷰 통과 — 자동 병합 꺼짐, 사람 확인');
   await expect(ui.locator('#aCi')).toHaveText(`CI 통과 · 체크 2/3 통과 · 실패: ${LONG_CHECK}`); // an optional failure carries no 「필수」
   await expect(ui.locator('#dCommit')).toHaveText('커밋 abc1234'); // the head, 7 characters
   await expect(ui.locator('#dCommit')).toHaveAttribute('title', SHA);
