@@ -419,8 +419,9 @@ export function riderView(s: StepSession, ri: RunningInfo | null, events: readon
     return null;
   }
   const { steps: list, order } = stepsFor(s);
-  // PR 수정의 실행 단계는 FIX 지만 아바타는 CI 칸에 선다. 그 칸이 이 세션의 스테퍼에 없으면(-1) 상태의 칸으로
-  const stepKey = s.state === 'PR_FIXING' ? 'CI_WAIT' : ri === null ? undefined : STAGE_STEP[ri.stage];
+  // PR 수정의 실행 단계는 FIX(봇 검사 뒤의 재수정 포함)지만 아바타는 CI 칸에, PR 리뷰는 어느 차례든 리뷰 칸에 선다.
+  // 실행 단계의 칸이 이 세션의 스테퍼에 없으면(-1) 상태의 칸으로
+  const stepKey = s.state === 'PR_FIXING' ? 'CI_WAIT' : s.state === 'PR_REVIEWING' ? 'PR_REVIEWING' : ri === null ? undefined : STAGE_STEP[ri.stage];
   const byStage = stepKey !== undefined ? list.findIndex((x) => x.k === stepKey) : -1;
   let idx = byStage >= 0 ? byStage : (order[s.state] || 1) - 1;
   idx = Math.max(0, Math.min(list.length - 1, idx));

@@ -776,6 +776,9 @@ describe('PR 뒤 자동화(3.5.0)', () => {
     const review = riderView({ state: 'PR_REVIEWING', prAutomation: true }, { model: 'opus', effort: 'medium', stage: 'REVIEW', startedAt: T0 }, [], T0);
     expect(review).toMatchObject({ mode: 'run', model: 'opus', left: `calc(10px + (100% - 20px) * ${7.5 / 10})`, info: 'opus · medium · 리뷰 · PR 리뷰' });
     expect(riderView({ state: 'PR_REVIEWING', prAutomation: true }, null, [], T0)).toMatchObject({ mode: 'idle', left: `calc(10px + (100% - 20px) * ${7.5 / 10})`, info: 'opus · PR 리뷰 중' });
+    // 실행 단계가 다른 이름으로 와도(모르는 단계·VERIFY) PR 리뷰 중의 아바타는 리뷰 칸이다 — 검증 칸으로 돌아가지 않는다
+    const other = riderView({ state: 'PR_REVIEWING', prAutomation: true }, { model: 'opus', effort: 'medium', stage: 'VERIFY', startedAt: T0 }, [], T0);
+    expect(other?.left).toBe(`calc(10px + (100% - 20px) * ${7.5 / 10})`);
   });
 
   describe('PR 탭의 리뷰 절(3.6.0)', () => {
