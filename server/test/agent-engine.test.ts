@@ -923,14 +923,27 @@ describe('연동 상태', () => {
       provider: 'claude-agent-sdk',
       status: 'ok',
       summary: '대기(아직 실행 없음)',
-      details: { cli: '/fake/claude', running: 0, sdk: SDK_VERSION },
+      // expectedCliVersion: 이 SDK 가 짝으로 삼는 Claude Code 버전(설치 점검의 PR 리뷰 항목이 실제 버전과 견준다)
+      details: { cli: '/fake/claude', running: 0, sdk: SDK_VERSION, expectedCliVersion: expectedClaudeCodeVersion() },
     });
     await e.agent.run(request());
     const h = e.agent.health();
     expect(h).toMatchObject({ status: 'ok', summary: '대기(최근 실행 정상)' });
-    expect(Object.keys(h.details)).toEqual(['lastOkAt', 'lastElapsedMs', 'cli', 'running', 'sdk', 'cliVersion']);
+    expect(Object.keys(h.details)).toEqual(['lastOkAt', 'lastElapsedMs', 'cli', 'running', 'sdk', 'expectedCliVersion', 'cliVersion']);
     // 실제로 실행된 Claude Code 의 버전
     expect(h.details.cliVersion).toBe('2.1.336');
+  });
+
+  test('토큰 없는 확인(--version)이 답한 버전도 부가 정보에 남는다(세션을 돌리기 전에도 안다)', async () => {
+    // 이 런타임(bun)을 버전을 답하는 실행 파일로 쓴다
+    const e = engine(ok(), { executable: () => process.execPath });
+    expect(e.agent.health().details.cliVersion).toBeUndefined();
+    expect((await e.agent.selfTest()).ok).toBe(true);
+    expect(e.agent.health().details.cliVersion).toBe(Bun.version);
+    // 실행하지 못하면 앞 값을 둔다
+    const missing = engine(ok(), { executable: () => '/no/such/claude-binary' });
+    expect((await missing.agent.selfTest()).ok).toBe(false);
+    expect(missing.agent.health().details.cliVersion).toBeUndefined();
   });
 
   test('SDK 버전은 정확한 번호로 고정하고, 짝이 되는 Claude Code 버전을 내놓는다', async () => {

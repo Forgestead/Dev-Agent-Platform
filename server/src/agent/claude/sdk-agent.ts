@@ -32,7 +32,7 @@ import {
   UsageLimitError,
 } from '../coding-agent.ts';
 import { findClaude } from './locator.ts';
-import { probeVersion } from './probe.ts';
+import { parseVersion, probeVersion } from './probe.ts';
 import { type LimitSignal, type PassRun, runReview } from './review.ts';
 import { sessionEnv } from './session-env.ts';
 import { parseResult, RunStream, type StreamMessage, withModelUsage } from './stream.ts';
@@ -199,14 +199,24 @@ export class ClaudeSdkAgent implements CodingAgent {
     const summary = running > 0 ? `세션 ${running}개 실행 중` : this.#stats.everCalled() ? '대기(최근 실행 정상)' : '대기(아직 실행 없음)';
     const health = this.#stats.health(PROVIDER, 'ok', summary);
     const details: Record<string, unknown> = { ...health.details, cli: this.#executable(), running, sdk: SDK_VERSION };
+    // 이 SDK 가 짝으로 삼는 Claude Code 버전(리뷰 감지기도 그 버전의 스트림 기준이다) — 설치 점검이 실제 버전과 견준다
+    const expected = expectedClaudeCodeVersion();
+    if (expected !== null) {
+      details.expectedCliVersion = expected;
+    }
     if (this.#cliVersion !== null) {
       details.cliVersion = this.#cliVersion;
     }
     return { ...health, details };
   }
 
-  selfTest(): Promise<TestResult> {
-    return probeVersion(this.#executable());
+  async selfTest(): Promise<TestResult> {
+    const result = await probeVersion(this.#executable());
+    if (result.ok) {
+      // 세션을 돌리기 전에도 실행 파일의 버전을 안다
+      this.#cliVersion = parseVersion(result.message) ?? this.#cliVersion;
+    }
+    return result;
   }
 
   kill(sessionId: string): boolean {
