@@ -285,6 +285,37 @@ describe('PR 리뷰: CI 통과 뒤', () => {
     expect(row.rebuttal).toBe('90줄은 try-with-resources 가 닫습니다');
   });
 
+  test('처리·반박을 적으면 세션도 함께 고쳐 쓴다 — 화면은 세션의 상태·고친 시각이 바뀔 때만 리뷰 기록을 다시 읽는다(화면 계약)', async () => {
+    // 반박: 병합 대기로 옮겨 가며 고친 시각이 바뀐다
+    const h = setup();
+    await toCiWait(h);
+    h.agent.reviewScript.push(reviewed([finding()]));
+    let seen = 0;
+    h.agent.script.push(() => {
+      seen = h.session(1).updatedAt.getTime(); // 수정 세션이 도는 동안(PR_FIXING)의 고친 시각
+      return result('## 변경 요약\n없음\n## 반박\n의도된 동작입니다');
+    });
+    await passCi(h);
+    expect(findingsOf(h.reviews.listFor(1)[0]!)[0]!.disposition).toBe('rebutted');
+    expect(h.session(1).state).toBe('MERGE_WAIT');
+    expect(h.session(1).updatedAt.getTime()).toBeGreaterThan(seen);
+    // 고쳐 올린 직후 중단이 들어와 상태를 못 바꾸는 길에서도 세션을 쓴다(봇이 올린 SHA 를 적는다)
+    const h2 = setup();
+    await toCiWait(h2);
+    h2.agent.reviewScript.push(reviewed([finding()]));
+    h2.agent.script.push(editing(h2.git, ['A.java'], FIXED));
+    let before = 0;
+    h2.git.before.set('commitAndPushFollowUp', async () => {
+      before = h2.session(1).updatedAt.getTime();
+      await h2.service.abortSession(1);
+    });
+    await passCi(h2);
+    expect(findingsOf(h2.reviews.listFor(1)[0]!)[0]!.disposition).toBe('fix');
+    expect(h2.session(1).state).toBe('ABORTED');
+    expect(JSON.parse(h2.session(1).pushedShas)).toEqual([SHA1, fakeSha(2)]);
+    expect(h2.session(1).updatedAt.getTime()).toBeGreaterThan(before);
+  });
+
   test('리뷰 지적 수정의 실패(시간 초과)는 CI 수정과 같이 사람에게 — 실패로 닫지 않는다', async () => {
     const h = setup();
     await toCiWait(h);

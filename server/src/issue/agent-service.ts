@@ -3949,7 +3949,11 @@ export class IssueAgentService {
     return [...new Set([dir, realPathOr(dir), workDir, realPathOr(workDir), homedir()])];
   }
 
-  /** 리뷰 지적 수정의 결과를 그 리뷰 행에 적는다: 수정으로 넘긴 지적(범위 안 important)의 처리와 수정 세션의 반박 글. */
+  /**
+   * 리뷰 지적 수정의 결과를 그 리뷰 행에 적는다: 수정으로 넘긴 지적(범위 안 important)의 처리와 수정 세션의 반박 글.
+   * **부른 바로 뒤(await 없이)에 세션의 전이나 `sessions.update` 가 따라와야 한다**(화면 계약) — 화면의 목록 조회는 세션의 상태·고친 시각이
+   * 바뀔 때만 상세(리뷰 기록)를 다시 읽는다. 행만 고치고 끝내면 화면에 처리·반박이 보이지 않는다.
+   */
   #markReview(row: PrReviewRow, disposition: 'fix' | 'rebutted', rebuttal: string | null): void {
     this.#d.reviews.setOutcome(row.id, markDisposition(findingsOf(row), disposition), rebuttal === null ? null : abbreviate(rebuttal, 4000));
   }

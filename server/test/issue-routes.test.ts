@@ -142,6 +142,11 @@ describe('에이전트 화면 API', () => {
     ]);
     expect(Object.keys(reviews[1]).sort()).toEqual(['createdAt', 'engine', 'findings', 'headSha', 'id', 'level', 'ranOk', 'raw', 'rebuttal', 'round', 'verdict', 'why']);
     expect(reviews[1]).toMatchObject({ engine: 'code-review', level: 'low', ranOk: true, why: null, raw: 'A.java:10 — important — 널 확인 누락', rebuttal: null, findings: [finding] });
+    // 이벤트 증분 조회(afterId)에도 리뷰 기록은 통째로 실린다 — 화면이 응답마다 리뷰 목록을 통째로 바꾼다(화면 계약)
+    const lastId = (await get(handler, '/api/agent/sessions/1')).body.events.at(-1).id;
+    const delta = (await get(handler, `/api/agent/sessions/1?afterId=${lastId}&limit=1`)).body;
+    expect(delta.events).toEqual([]);
+    expect(delta.reviews.map((r: any) => r.round)).toEqual([2, 1]);
     // 상한 20행
     for (let round = 3; round <= 25; round++) {
       h.reviews.insert({ ...row, round, raw: null, findings: [], verdict: 'pass' });
