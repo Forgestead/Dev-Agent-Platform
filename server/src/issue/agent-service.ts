@@ -130,6 +130,7 @@ import {
   REASON_REVIEW_PASSED,
   REASON_REVIEW_REPEAT,
   REASON_TRIED_PASSED,
+  reasonBotHeadMoved,
   reasonCancelled,
   reasonCheckError,
   reasonChecksUnreadable,
@@ -277,7 +278,8 @@ export interface IssueAgentDeps {
     | 'changedFiles'
     | 'commitAndPush'
     | 'branchName'
-    | 'commitAndPushFollowUp'
+    | 'commitFollowUp'
+    | 'pushFollowUp'
     | 'syncToRemote'
     | 'prepareFromBranch'
     | 'fetchBase'
@@ -292,6 +294,7 @@ export interface IssueAgentDeps {
     | 'changedSinceNoRenames'
     | 'rangeStat'
     | 'patchId'
+    | 'rangeShape'
   >;
   readonly agent: CodingAgent;
   readonly sessions: IssueSessionStore;
@@ -306,11 +309,34 @@ export interface IssueAgentDeps {
   readonly usage: { isLimited(): boolean; limitUntilText(): string | null };
   readonly models: () => AgentModels;
   readonly alerts: Alerts;
-  /** 설정 → 이슈 자동화: PR 전 두 확인의 자동 통과, PR 뒤 자동화와 그 상한, PR 리뷰 수준과 그 상한(판정할 때마다 읽는다). */
+  /**
+   * 설정 → 이슈 자동화: PR 전 두 확인의 자동 통과, PR 뒤 자동화와 그 상한, PR 리뷰 수준과 그 상한, 자동 병합 관문(3.7.0)의 모드·상한·
+   * 위험 규칙·멈춘 저장소·정책 시각(판정할 때마다 읽는다).
+   */
   readonly automation: Pick<
     IssueAutomation,
-    'autoDesign' | 'autoReview' | 'prAutomation' | 'ciTimeoutMin' | 'ciFixMax' | 'deleteBranch' | 'reviewLevel' | 'reviewFixMax'
+    | 'autoDesign'
+    | 'autoReview'
+    | 'prAutomation'
+    | 'ciTimeoutMin'
+    | 'ciFixMax'
+    | 'deleteBranch'
+    | 'reviewLevel'
+    | 'reviewFixMax'
+    | 'autoMerge'
+    | 'mergeDailyCap'
+    | 'maxDiffLines'
+    | 'maxDiffFiles'
+    | 'riskPatterns'
+    | 'mergePausedRead'
+    | 'pauseMerge'
+    | 'policyAt'
   >;
+  /**
+   * 기다리기(자동 병합 관문이 `mergeStateStatus` UNKNOWN 을 10초 뒤 다시 읽을 때). 끊기면 조용히 끝난다(부르는 쪽이 상태를 다시 읽는다).
+   * 주지 않으면 `platform/sleep.ts` 의 보통 타이머 — 시험은 가짜를 넣어 실제로 기다리지 않는다.
+   */
+  readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   /**
    * PR 리뷰의 맞춤 규칙 본문(스킬 단계 `review` 를 고른 스킬 — 조립이 `SkillService.reviewRules` 를 잇는다). 없으면 null(규칙 차례를 돌리지 않는다).
    * 주지 않으면 규칙 없음.
@@ -363,9 +389,23 @@ export interface SessionDiff {
 
 const NO_DIFF: SessionDiff = { diff: null, head: null, missing: false };
 
-/** 병합을 누가 했나(`issue_session.merge_kind`). */
-const MERGE_KINDS = ['human_button', 'human_github', 'unexpected'] as const;
+/** 병합을 누가 했나(`issue_session.merge_kind`). auto = 자동 병합 관문을 지나 봇이 병합(3.7.0). */
+const MERGE_KINDS = ['human_button', 'human_github', 'unexpected', 'auto'] as const;
 type MergeKind = (typeof MERGE_KINDS)[number];
+
+/** 병합을 시도한 쪽(`issue_session.merge_attempt_kind`). NULL(옛 행)은 human 으로 읽는다. */
+type MergeAttemptKind = 'auto' | 'human';
+
+/** 병합 몸통(`#mergeCore`)의 인자: 누가 시켰나와 어디서 왔나(그 사이 GitHub 쪽 병합을 가릴 때 쓴다), 관문이 고른 병합 방식. */
+interface MergeRequest {
+  readonly kind: MergeAttemptKind;
+  readonly from: typeof PR_REVIEWING | typeof MERGE_WAIT;
+  readonly method?: 'merge' | 'squash' | 'rebase';
+}
+
+/** 자동 병합 관문이 `mergeStateStatus` UNKNOWN 을 다시 읽는 간격·횟수(계획 9-2 — 판정은 마지막 응답 하나로). */
+const GATE_UNKNOWN_WAIT_MS = 10_000;
+const GATE_UNKNOWN_RETRIES = 2;
 
 /**
  * 한 번의 PR 확인 결과(`#evaluate` → `#apply`). `ended` 의 `head` 는 그 응답의 PR head — 병합을 누가 시켰는지 맞출 때 쓴다(N2).
@@ -374,6 +414,8 @@ type MergeKind = (typeof MERGE_KINDS)[number];
 type PrOutcome =
   | { readonly kind: 'ended'; readonly merged: boolean; readonly mergeSha: string | null; readonly head: string }
   | { readonly kind: 'foreign'; readonly head: string; readonly detail: CiDetail }
+  /** 봇이 푸시 전에 적어 둔 뒤따르는 커밋이 GitHub head 다(C7 — 푸시와 `head_sha` 옮기기 사이에 끊겼다): head 를 옮기고 CI 를 처음부터. */
+  | { readonly kind: 'botHead'; readonly head: string; readonly detail: CiDetail }
   | { readonly kind: 'wait'; readonly reason: string; readonly ciState: string; readonly detail: CiDetail | null }
   | { readonly kind: 'fix'; readonly ciState: 'failure' | 'local_failure'; readonly detail: CiDetail }
   /** CI(또는 검사 명령)가 통과했고 리뷰할 차례다 — CI_WAIT 에 통과 상태로 머물며 칸을 기다린다(`#startNextIfIdle` 이 집는다). */
@@ -2246,6 +2288,8 @@ export class IssueAgentService {
     let prUrl: string | null = null;
     let extra = '';
     const auto = s.prAutomation;
+    // 자동 병합 모드(3.7.0)는 PR 본문·알림의 안내 글에만 쓴다 — 실제 병합 여부는 리뷰 뒤 관문이 그때의 모드로 정한다
+    const autoMergeOn = auto && this.#d.automation.autoMerge() === 'on';
     if (this.#config.createPr) {
       try {
         const title = auto ? firstLine(commitMsg) : `Draft: ${firstLine(commitMsg)}`;
@@ -2256,11 +2300,19 @@ export class IssueAgentService {
           `\n\n## 변경 요약\n${summary}` +
           (verify.trim() === '' || verify === changeSummary.trim() ? '' : `\n\n## 검증 결과\n${verify}`) +
           `\n\n---\n_${this.#agentName()} 이슈 에이전트가 생성한 PR입니다. ` +
-          (auto ? 'CI 를 확인한 뒤 병합 대기로 알립니다(병합은 사람이 합니다)._' : '리뷰 후 Draft 를 해제하세요._');
+          (autoMergeOn
+            ? 'CI 와 리뷰를 확인하고 조건을 모두 지나면 봇이 병합합니다(아니면 병합 대기로 알립니다)._'
+            : auto
+              ? 'CI 를 확인한 뒤 병합 대기로 알립니다(병합은 사람이 합니다)._'
+              : '리뷰 후 Draft 를 해제하세요._');
         const pr = await github.openPullRequest(p.path, branch, prBase, title, desc, !auto);
         prUrl = pr.url;
         s.prUrl = pr.url;
         s.prNumber = pr.number > 0 ? pr.number : null; // 번호를 못 읽었으면 지켜볼 수 없다(아래에서 자동화를 끈다)
+        if (auto && s.prNumber !== null) {
+          // PR 을 올린 시각(자동 병합 관문의 정책 시각과 견준다 — 이보다 뒤에 관문을 약하게 바꿨으면 이 PR 은 사람에게)
+          s.prOpenedAt = new Date(this.#now());
+        }
         sessions.update(s);
         events.emit(s.id, REMOTE, `${auto ? 'PR' : 'Draft PR'} 생성: ${pr.url}`);
       } catch (e) {
@@ -2299,7 +2351,10 @@ export class IssueAgentService {
       }
       notifier.sendSelf(
         `${PFX}PR 올림 ${sessionRef(s)} — ${s.issueTitle}\nPR: ${prUrl} (head ${shortSha(sha)} → ${prBase})` +
-          `\nCI 를 지켜보다가 통과하면 병합 대기로 알립니다.${extra}`,
+          (autoMergeOn
+            ? '\nCI·리뷰를 지켜보다가 자동 병합 조건을 모두 지나면 봇이 병합합니다(아니면 병합 대기로 알립니다).'
+            : '\nCI 를 지켜보다가 통과하면 병합 대기로 알립니다.') +
+          extra,
       );
       this.#startNextIfIdle();
       return;
@@ -2563,7 +2618,9 @@ export class IssueAgentService {
   /** 새 head 로 CI_WAIT 에 들어간다: head·푸시 목록·CI 기록을 그 head 기준으로 처음부터. */
   #toCiWait(s: IssueSession, sha: string): void {
     s.headSha = sha;
-    s.pushedShas = JSON.stringify([...pushedOf(s), sha]);
+    if (!pushedOf(s).includes(sha)) {
+      s.pushedShas = JSON.stringify([...pushedOf(s), sha]); // 뒤따르는 커밋은 푸시 전에 적었다(C7)
+    }
     s.ciState = 'pending';
     s.ciSince = new Date(this.#now());
     s.ciDetail = null;
@@ -2710,6 +2767,12 @@ export class IssueAgentService {
       if (st.headRefOid !== '' && !pushedOf(s).includes(st.headRefOid)) {
         // 봇이 올리지 않은 커밋 — 기록은 새 head 의 체크로(I2)
         return { kind: 'foreign', head: st.headRefOid, detail: this.#baseDetail(st, prev) };
+      }
+      const pushed = pushedOf(s);
+      const at = s.headSha === null ? -1 : pushed.indexOf(s.headSha);
+      if ((s.state === CI_WAIT || s.state === MERGE_WAIT) && at >= 0 && pushed.indexOf(st.headRefOid) > at) {
+        // 봇이 푸시 전에 적은 뒤따르는 커밋(C7): 푸시한 뒤 `head_sha` 를 옮기기 전에 끊겼다(재기동·응답만 잃은 푸시) — 그 head 를 이어 간다
+        return { kind: 'botHead', head: st.headRefOid, detail: this.#baseDetail(st, prev) };
       }
       // 빈 값이거나 봇이 앞에 올린 head: GitHub 이 새 푸시를 아직 반영하지 않았다(또는 누가 되돌렸다) — 판정하지 않는다(I1).
       // 그 응답의 체크는 앞 커밋의 것이라 새 head 에 붙이지 않는다. 10분 넘게 이어지면 사람에게
@@ -3170,6 +3233,26 @@ export class IssueAgentService {
           this.#announceMergeWait(s);
         } else {
           this.#toMergeWait(s, reasonForeign(o.head));
+        }
+        return;
+      case 'botHead':
+        events.emit(id, REMOTE, `봇이 올린 커밋 ${shortSha(o.head)} 이(가) PR head — head 를 옮기고 CI 를 처음부터 봅니다`);
+        this.#rerunAfterPass.delete(id);
+        s.headSha = o.head;
+        s.ciState = 'pending';
+        s.ciSince = new Date(this.#now());
+        if (s.state === MERGE_WAIT) {
+          // CI_WAIT 로 돌아가지 않는다(사람이 불려 와 있다) — 같은 상태로 다시 들어가 대기 세대를 올려 앞 head 의 버튼을 무효로 하고
+          // 새 head 로 다시 알린다. 까닭은 CI 까닭이라 다음 확인이 이 head 의 체크로 고쳐 쓴다
+          this.#setDetail(s, o.detail);
+          s.waitReason = reasonBotHeadMoved(o.head);
+          s.mergeWaitSince = new Date(this.#now());
+          this.#transition(s, MERGE_WAIT);
+          this.#announceMergeWait(s);
+        } else {
+          s.ciDetail = null; // `#toCiWait` 와 같다 — 다음 확인이 이 head 의 CI 를 처음부터
+          s.waitReason = null;
+          sessions.update(s);
         }
         return;
       case 'wait':
@@ -4315,10 +4398,27 @@ export class IssueAgentService {
       : reviewRow !== null
         ? `fix: 리뷰 지적 반영 (#${s.issueNumber}, ${round}회차)`
         : `fix: CI 실패 수정 (#${s.issueNumber}, ${round}회차)`;
+    // C7(가): 커밋 → 봇의 SHA 를 먼저 적는다 → 푸시. 푸시와 기록 사이에 죽어도 다음 확인이 봇의 커밋을 남의 커밋으로 읽지 않는다
+    // (`#evaluate` 가 `pushed_shas` 에서 `head_sha` 보다 뒤에 적힌 head 를 봇의 새 커밋으로 집는다)
     let sha: string;
     try {
-      sha = await git.commitAndPushFollowUp(dir, branch, message);
+      sha = await git.commitFollowUp(dir, message);
     } catch (e) {
+      events.emit(id, ERROR, `커밋 실패: ${abbreviate(messageOf(e), 300)}`, errorText(e));
+      this.#prFixToWait(id, reasonPushFailed(messageOf(e)));
+      return;
+    }
+    const recorded = this.#stillFixing(id); // 커밋을 기다리는 사이의 중단·끝맺음 — 옛 객체로 쓰면 그 전이를 되돌린다
+    if (recorded === null) {
+      events.emit(id, INFO, `커밋 ${shortSha(sha)} 은(는) 만들었지만 그 사이 중단·종료 — 올리지 않음`);
+      return;
+    }
+    recorded.pushedShas = JSON.stringify([...pushedOf(recorded), sha]);
+    sessions.update(recorded);
+    try {
+      await git.pushFollowUp(dir, branch);
+    } catch (e) {
+      // 커밋은 풀렸다(변경은 작업트리에). SHA 는 빼지 않는다 — 원격이 받았는데 응답만 잃었으면 그 head 를 봇의 것으로 읽어야 한다(Q8)
       events.emit(id, ERROR, `푸시 실패: ${abbreviate(messageOf(e), 300)}`, errorText(e));
       this.#prFixToWait(id, reasonPushFailed(messageOf(e)));
       return;
@@ -4329,12 +4429,7 @@ export class IssueAgentService {
     }
     const live = this.#stillFixing(id);
     if (live === null) {
-      // 푸시한 뒤 중단·GitHub 쪽 끝맺음이 들어왔다: 상태는 그쪽이 맡고, 봇이 올린 SHA 만 적는다(다른 사람 커밋으로 읽지 않게)
-      const cur = sessions.find(id);
-      if (cur !== null) {
-        cur.pushedShas = JSON.stringify([...pushedOf(cur), sha]);
-        sessions.update(cur);
-      }
+      // 푸시한 뒤 중단·GitHub 쪽 끝맺음이 들어왔다: 상태는 그쪽이 맡는다. 봇이 올린 SHA 는 푸시 전에 적어 두었다(다른 사람 커밋으로 읽지 않게)
       events.emit(id, REMOTE, `PR 에 커밋 더함 ${shortSha(sha)} (그 사이 중단·종료 — 상태는 바꾸지 않음)`);
       return;
     }

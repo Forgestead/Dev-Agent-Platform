@@ -308,7 +308,7 @@ describe('PR 리뷰: CI 통과 뒤', () => {
     h2.agent.reviewScript.push(reviewed([finding()]));
     h2.agent.script.push(editing(h2.git, ['A.java'], FIXED));
     let before = 0;
-    h2.git.before.set('commitAndPushFollowUp', async () => {
+    h2.git.before.set('pushFollowUp', async () => {
       before = h2.session(1).updatedAt.getTime();
       await h2.service.abortSession(1);
     });

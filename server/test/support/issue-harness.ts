@@ -3,14 +3,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { CodingAgent, ReviewRequest, ReviewRun, RunInfo, RunRequest, RunResult } from '../../src/agent/coding-agent.ts';
+import type { AutoMergeMode } from '../../src/api/agent.ts';
 import { issueConfig, type IssueConfig } from '../../src/config/issue.ts';
 import { type AppDatabase, openMemoryDatabase } from '../../src/db/database.ts';
 import { IssueAgentService } from '../../src/issue/agent-service.ts';
-import { type IssueAutomation, issueAutomation } from '../../src/issue/automation.ts';
+import { type IssueAutomation, issueAutomation, KEY_AUTO_MERGE } from '../../src/issue/automation.ts';
 import { IssueEventBus, type IssueEventView } from '../../src/issue/event-bus.ts';
 import type { PullStatus, RollupCheck } from '../../src/issue/ci.ts';
 import type { CheckTree, SyncResult } from '../../src/issue/git-runner.ts';
 import { GitHubError, type Issue, type MergeOptions, type MergeOutcome, type Project, type PullRequestRef, type RepoList } from '../../src/issue/github-client.ts';
+import type { RangeShape } from '../../src/issue/merge-gate.ts';
 import { IssueNotifier, type WaitTarget } from '../../src/issue/notifier.ts';
 import { IssueProjects } from '../../src/issue/projects.ts';
 import { IssuePrompts } from '../../src/issue/prompts.ts';
@@ -466,9 +468,41 @@ export class FakeGit {
     return sha;
   }
 
-  async commitAndPushFollowUp(_dir: string, branch: string, message: string): Promise<string> {
-    await this.#enter('commitAndPushFollowUp', branch);
-    return this.#push(branch, message);
+  /** 커밋만 하고 아직 올리지 않은 뒤따르는 커밋(C7) — 푸시가 실패하면 커밋 전 모습으로 되돌린다(진짜 git 의 `reset --mixed HEAD~1`). */
+  #unpushed: { sha: string; message: string; lastSha: string | null; work: string | null; changed: string[]; stat: string } | null = null;
+
+  /** 뒤따르는 커밋(C7): SHA 를 정하고 작업트리 HEAD 를 옮긴다 — 가짜 GitHub 에는 푸시할 때 알린다. */
+  async commitFollowUp(_dir: string, message: string): Promise<string> {
+    await this.#enter('commitFollowUp', '');
+    const sha = fakeSha(++this.#pushes);
+    this.#unpushed = { sha, message, lastSha: this.lastSha, work: this.work, changed: [...this.changed], stat: this.stat };
+    this.lastSha = sha;
+    if (this.pushCleans) {
+      this.setWork([]);
+    }
+    return sha;
+  }
+
+  async pushFollowUp(_dir: string, branch: string): Promise<void> {
+    const unpushed = this.#unpushed;
+    this.#unpushed = null;
+    try {
+      await this.#enter('pushFollowUp', branch);
+    } catch (e) {
+      if (unpushed !== null) {
+        // 커밋을 푼다 — 변경은 작업트리로. 번호는 되돌린다(다음 커밋이 같은 번호를 쓴다 — 옛 시험의 SHA 순서를 지킨다)
+        this.lastSha = unpushed.lastSha;
+        this.work = unpushed.work;
+        this.changed = unpushed.changed;
+        this.stat = unpushed.stat;
+        this.#pushes -= 1;
+      }
+      throw e;
+    }
+    if (unpushed !== null) {
+      this.pushed.push({ branch, message: unpushed.message });
+      this.onPush?.(branch, unpushed.sha);
+    }
   }
 
   async syncToRemote(_dir: string, branch: string, hard: boolean, known: readonly string[] | null = null): Promise<SyncResult> {
@@ -519,6 +553,25 @@ export class FakeGit {
   async rangeStat(_dir: string, base: string): Promise<number> {
     await this.#enter('rangeStat', base.slice(0, 7));
     return this.rangeLines;
+  }
+
+  /** 범위 모양(3.7.0 관문). null 이면 `rangeFiles`·`rangeLines` 로 만든다(보통 파일, 줄은 첫 파일에 몰아 둔다, 줄마다 40바이트). */
+  shapeValue: RangeShape | null = null;
+
+  async rangeShape(_dir: string, base: string): Promise<RangeShape> {
+    await this.#enter('rangeShape', base.slice(0, 7));
+    if (this.shapeValue !== null) {
+      return this.shapeValue;
+    }
+    const files = this.rangeFiles.map((path, i) => ({
+      path,
+      added: i === 0 ? this.rangeLines : 0,
+      deleted: 0,
+      binary: false,
+      kind: 'file' as const,
+      modeChanged: false,
+    }));
+    return { files, bytes: this.rangeLines * 40 };
   }
 
   async patchId(_dir: string, base: string): Promise<string | null> {
@@ -696,6 +749,10 @@ export interface HarnessOptions {
   /** 처음 대상 프로젝트(기본 `acme/shop`). */
   projects?: string[];
   limited?: () => boolean;
+  /**
+   * 자동 병합 모드(3.7.0). 기본 `off` — 옛 시험이 지금 동작(병합 대기)을 그대로 본다. `null` 이면 적지 않는다(실제 기본값 observe).
+   */
+  autoMerge?: AutoMergeMode | null;
 }
 
 export interface Harness {
@@ -721,6 +778,8 @@ export interface Harness {
   alerts: string[];
   usage: { limited: boolean; untilText: string | null };
   clock: { now: number };
+  /** 관문의 UNKNOWN 재시도 기다림(가짜 — 기다리지 않는다). `calls` 에 기다린 밀리초, `hook` 이 있으면 그것을 기다린다. */
+  sleeps: { calls: number[]; hook: ((ms: number, signal?: AbortSignal) => void | Promise<void>) | null };
   /** 세션의 이벤트 글(`종류 글`). */
   log(sessionId: number): string[];
   eventsOf(sessionId: number): IssueEventView[];
@@ -757,6 +816,11 @@ export function harness(options: HarnessOptions = {}): Harness {
   const notifications = new Notifications(database.db, now);
   const projects = new IssueProjects(config, github, settings, sessions, now);
   const automation = issueAutomation(settings);
+  const autoMerge = options.autoMerge === undefined ? 'off' : options.autoMerge;
+  if (autoMerge !== null) {
+    settings.set(KEY_AUTO_MERGE, autoMerge);
+  }
+  const sleeps: Harness['sleeps'] = { calls: [], hook: null };
   const refs = new IssueReferences({ github, git, events, projects });
   const prompts = new IssuePrompts(config, (id) => refs.referenceNote(id));
   const sent: Sent[] = [];
@@ -793,6 +857,10 @@ export function harness(options: HarnessOptions = {}): Harness {
     automation,
     now,
     newId: () => `agent-session-${++ids}`,
+    sleep: async (ms, signal) => {
+      sleeps.calls.push(ms);
+      await sleeps.hook?.(ms, signal);
+    },
   });
 
   return {
@@ -814,6 +882,7 @@ export function harness(options: HarnessOptions = {}): Harness {
     alerts,
     usage,
     clock,
+    sleeps,
     log: (sessionId) => events.events(sessionId, 0, 2000).map((e) => `${e.kind} ${e.message}`),
     eventsOf: (sessionId) => events.events(sessionId, 0, 2000),
     session: (id) => {
