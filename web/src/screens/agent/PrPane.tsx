@@ -154,6 +154,11 @@ function Reviews({ rounds, state }: { readonly rounds: readonly ReviewRoundView[
   return (
     <section className="prreviews" id="prReviews">
       <h3>리뷰</h3>
+      {state === 'PR_REVIEWING' ? (
+        <div className="hint" id="prReviewRunning">
+          새 회차를 리뷰하는 중입니다 — 끝나면 맨 위에 더합니다. 아래는 앞 회차의 기록입니다.
+        </div>
+      ) : null}
       {rounds.map((r, i) => (
         // 가장 최근 회차만 펼쳐 둔다
         <details key={r.id} className="rvround" data-round={r.id} open={i === 0}>

@@ -87,6 +87,8 @@ export function Detail({
   const pct = `${Math.round((FONT_SCALES[fz] ?? 1) * 100)}%`;
   // 고른 탭은 Agent.tsx 가 세션과 따로 들고 있다 — PR 탭이 없는 세션에서는 활동 로그를(빈 칸이 보이지 않게)
   const shown: Tab = tab === 'pr' && !s.prAutomation ? 'log' : tab;
+  // PR 탭의 수: 자동 PR 수정 전체(CI 수정 + 리뷰 지적 반영) — 스테퍼 CI 칸의 「n회차」와 같은 수
+  const prFixes = s.ciFixRounds + (s.reviewFixRounds ?? 0);
 
   const tabBtn = (t: Tab, label: string, cnt?: { readonly id: string; readonly n: string | number | null }) => (
     <button type="button" className={`tab ${shown === t ? 'sel' : ''}`} data-p={t} onClick={() => setTab(t)}>
@@ -121,7 +123,7 @@ export function Detail({
           {tabBtn('design', '설계안')}
           {tabBtn('summary', '변경 요약')}
           {tabBtn('verify', '검증', { id: 'cntVerify', n: s.verifyRounds ? `${s.verifyRounds}회` : null })}
-          {s.prAutomation ? tabBtn('pr', 'PR', { id: 'cntPr', n: s.ciFixRounds ? `${s.ciFixRounds}회` : null }) : null}
+          {s.prAutomation ? tabBtn('pr', 'PR', { id: 'cntPr', n: prFixes ? `${prFixes}회` : null }) : null}
           {tabBtn('diff', 'Diff')}
           {tabBtn('sub', '서브 에이전트', { id: 'cntSub', n: subCount || null })}
           {tabBtn('tl', '타임라인', { id: 'cntTl', n: tlCount })}
@@ -431,6 +433,8 @@ function ActionCard({ s, overview, ready, actions }: { readonly s: IssueSessionV
     return null;
   }
   const mc = mergeCardView(s);
+  /** 자동 PR 수정 전체(CI 수정 + 리뷰 지적 반영) */
+  const prFixes = s.ciFixRounds + (s.reviewFixRounds ?? 0);
 
   const reply = async (text: string, withNote: string | undefined) => {
     if (sending || !ready) {
@@ -532,7 +536,7 @@ function ActionCard({ s, overview, ready, actions }: { readonly s: IssueSessionV
   } else if (s.state === 'CI_WAIT') {
     q = (
       <>
-        <b>CI 확인 중</b> — 1분마다 PR 의 CI 를 봅니다{s.ciFixRounds ? `(자동 수정 ${s.ciFixRounds}회 함)` : ''}. 실패하면 같은 수정 세션이 고쳐 커밋을 더하고, 통과하면
+        <b>CI 확인 중</b> — 1분마다 PR 의 CI 를 봅니다{prFixes ? `(자동 수정 ${prFixes}회 함)` : ''}. 실패하면 같은 수정 세션이 고쳐 커밋을 더하고, 통과하면
         리뷰(리뷰 수준이 「끔」이면 건너뜁니다)를 거쳐 병합 대기로 알립니다. 「PR」 탭에서 체크와 리뷰 기록을 볼 수 있습니다.
       </>
     );
