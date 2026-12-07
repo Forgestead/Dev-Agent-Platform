@@ -74,6 +74,11 @@ export class RunStream {
     return this.#limitByEvent || this.#limitByError || this.#limitByText !== null;
   }
 
+  /** 구조화된 한도 신호만 봤는지(한도 이벤트의 거부·어시스턴트 오류 `rate_limit`). 글이 한도 문구와 닮았다는 것은 세지 않는다. */
+  get sawLimitSignal(): boolean {
+    return this.#limitByEvent || this.#limitByError;
+  }
+
   /** 한도를 알린 글(없으면 null). */
   get limitText(): string | null {
     return this.#errorText ?? this.#limitByText;

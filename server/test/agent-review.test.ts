@@ -517,6 +517,68 @@ describe('사용량 한도', () => {
     // 한도는 적어 둔다(다음 일을 미루게)
     expect(e.usage.isLimited()).toBe(true);
   });
+
+  // 리뷰의 답은 대상 코드를 설명하는 글이다 — 한도 문구를 다루는 코드를 리뷰하면 그 문구를 인용한다
+  const QUOTE = "limit-text.ts 의 LIMIT 정규식이 `You've hit your session limit · resets 2:20pm` 를 더는 잡지 못합니다.";
+  /** diff 명령이 거부돼(온전하지 않다) 한도 문구를 인용한 글로 답한 차례. 구조화된 한도 신호는 없다. */
+  const quoting: Script = async function* (call) {
+    const child = call.spawn();
+    yield init();
+    yield toolUse('d1', 'Bash', { command: `git diff ${BASE}...HEAD; echo "EXIT $?"` });
+    yield toolResult('d1', 'Permission to use Bash has been denied', true);
+    yield text(QUOTE);
+    yield result({ result: QUOTE });
+    child.exit(0);
+  };
+
+  test('한도 문구를 인용한 답은 한도가 아니다: 온전하지 않은 /code-review 차례는 내장 리뷰어로 넘어간다', async () => {
+    const f = fixture('no-range-diff');
+    const quoted: Script = async function* (call) {
+      const child = call.spawn();
+      yield* f.messages.filter((m) => (m as { type?: string }).type !== 'result');
+      yield text(QUOTE);
+      yield result({ result: QUOTE });
+      child.exit(0);
+    };
+    const e = reviewing([quoted, answered(FINDING, f.base)]);
+    const run = await e.agent.review(reviewOf(f, { level: 'high' as never }));
+    expect(run.passes).toHaveLength(1);
+    expect(run.passes[0]).toMatchObject({ engine: 'builtin', ran: true });
+    expect(e.sessions()).toHaveLength(2);
+    expect(e.usage.isLimited()).toBe(false);
+    expect(e.rows().map((r) => r.limitHit)).toEqual([false, false]);
+  });
+
+  test('한도 문구를 인용한 답은 한도가 아니다: 내장 리뷰어도 온전하지 않으면 ran=false 로 돌려준다(한도로 던지지 않는다)', async () => {
+    const e = reviewing(quoting, { commands: noCommand });
+    const run = await e.agent.review({ cwd: CWD, sessionId: REVIEW_ID, base: BASE, level: 'low', rules: null });
+    expect(run.passes).toHaveLength(1);
+    expect(run.passes[0]).toMatchObject({ engine: 'builtin', ran: false, raw: QUOTE });
+    expect(e.usage.isLimited()).toBe(false);
+    expect(e.rows()).toEqual([expect.objectContaining({ stage: 'REVIEW', limitHit: false })]);
+  });
+
+  test('한도 문구를 인용한 규칙 차례의 답도 한도로 적지 않는다', async () => {
+    const f = fixture('low-finding');
+    const e = reviewing([replay(f), quoting]);
+    const run = await e.agent.review(reviewOf(f, { rules: '규칙' }));
+    expect(run.passes.map((p) => `${p.engine}:${p.ran}`)).toEqual(['code-review:true', 'rules:false']);
+    expect(run.passes[1]!.why).toBe('리뷰가 이 PR 범위의 diff 를 읽지 않았습니다');
+    expect(e.usage.isLimited()).toBe(false);
+  });
+
+  test('구조화된 신호 없이 한도 문구만 왔어도 답 없이 끝난 차례(오류 결과)면 한도다', async () => {
+    const textOnly: Script = async function* (call) {
+      const child = call.spawn();
+      yield init();
+      yield text("You've hit your session limit · resets 3pm");
+      yield result({ is_error: true, result: "You've hit your session limit · resets 3pm", num_turns: 1 });
+      child.exit(1);
+    };
+    const e = reviewing(textOnly, { commands: noCommand });
+    await expect(e.agent.review({ cwd: CWD, sessionId: REVIEW_ID, base: BASE, level: 'low', rules: null })).rejects.toBeInstanceOf(UsageLimitError);
+    expect(e.usage.isLimited()).toBe(true);
+  });
 });
 
 describe('상한·실패·모델 대체', () => {

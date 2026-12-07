@@ -647,7 +647,12 @@ export class ClaudeSdkAgent implements CodingAgent {
     const parsed = parseResult(raw, stream.toolCalls, elapsed);
     // 리뷰는 일의 거의 전부가 포크 안에서 돈다 — 포크의 호출까지 합친 토큰 수를 쓴다
     const result = once.review === undefined ? parsed : withModelUsage(parsed, raw);
-    const limit = stream.sawLimit || isLimitText(result.text);
+    // 답 없이 끝난 실행(오류·빈 글·0턴)인가 — 글이 한도 문구와 닮았다는 것만으로는 이때만 한도로 본다
+    const unanswered = result.error || result.text.trim() === '' || result.turns === 0;
+    const byText = stream.sawLimit || isLimitText(result.text);
+    // 리뷰의 답은 대상 코드를 설명하는 글이라 한도 문구를 인용하기 쉽다(한도 문구를 다루는 코드의 리뷰) — 리뷰 차례는 구조화된 신호
+    // (한도 이벤트의 거부·`rate_limit` 오류)만 그대로 믿고, 글 일치는 답 없이 끝났을 때만 한도로 넘긴다
+    const limit = once.review === undefined ? byText : stream.sawLimitSignal || (byText && unanswered);
     const ref = basename(request.cwd);
     this.#deps.usage.record({
       source,
@@ -663,14 +668,15 @@ export class ClaudeSdkAgent implements CodingAgent {
     log.info(
       `claude(agent) 완료 cwd=${ref} resume=${resume} turns=${result.turns} tools=${result.toolCalls} ${tokensText(result)} ${elapsed}ms error=${result.error} limit=${limit}`,
     );
+    // 답이 온 실행의 글(리뷰 원문)은 한도 안내가 아니다 — 리셋 시각을 거기서 읽지 않게 싣지 않는다
     const signal: LimitSignal | null = limit
-      ? { text: stream.limitText ?? (result.text.trim() === '' ? 'Claude 구독 사용량 한도' : result.text), until: stream.limitUntil }
+      ? { text: stream.limitText ?? (unanswered && result.text.trim() !== '' ? result.text : 'Claude 구독 사용량 한도'), until: stream.limitUntil }
       : null;
     if (once.review !== undefined) {
       // 리뷰 차례는 한도를 던지지 않는다 — 그 차례가 온전했는지를 보고 `review.ts` 가 정한다
       return { result, modelMissing: stream.modelMissing, limit: signal };
     }
-    if (signal !== null && (result.error || result.text.trim() === '' || result.turns === 0)) {
+    if (signal !== null && unanswered) {
       throw new UsageLimitError(signal.text, this.#noteLimit(signal), stream.toolCalls);
     }
     return { result, modelMissing: stream.modelMissing, limit: null };
