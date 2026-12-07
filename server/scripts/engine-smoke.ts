@@ -228,7 +228,7 @@ const tests: Record<string, () => Promise<void>> = {
 
     /**
      * 이슈 에이전트처럼 돌린다: 주 차례가 온전하지 않으면 한 번 다시. `/code-review` 의 포크가 고르는 명령은 돌 때마다 다르고,
-     * 가끔 권한에 걸리는 꼴(괄호로 묶은 `(git diff …; git diff HEAD) -- …`)을 골라 diff 를 읽지 못한 채 끝난다(실측 5번 중 1번) —
+     * 가끔 권한에 걸리는 꼴(괄호로 묶은 `(git diff …; git diff HEAD) -- …`)을 골라 diff 를 읽지 못한 채 끝난다(실측 6번 중 1번) —
      * 그때 감지기가 「온전하지 않음」으로 가려내는 것이 맞는 동작이다.
      */
     const reviewed = async (name: string, who: ClaudeSdkAgent, level: 'low' | 'medium', rules: string | null): Promise<ReviewRun> => {

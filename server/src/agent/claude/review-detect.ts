@@ -158,7 +158,7 @@ export function detectDiffReview(messages: readonly StreamMessage[], engine: 'bu
  *   (`--stat`·`--name-only` …)이 아니며, 결과에 `diff --git ` 줄이 있다.
  * - **범위를 통계로 확인 + HEAD 까지의 diff 전문**: 기준을 담은 `git diff … --stat` 의 결과(`N files changed`)가 있고, 다른 토막·다른 호출이
  *   `git diff <ref>...HEAD`(또는 `..HEAD`) 전문을 읽었다. medium 은 `git diff main...HEAD; git diff <base>...HEAD --stat` 처럼 읽기도 한다
- *   (실측 4번 중 1번). 그 diff 는 이 범위를 품는다 — 기본 브랜치에는 이 PR 의 커밋이 없으니 그쪽 merge-base 가 이 범위의 기준보다 뒤일 수
+ *   (실측 6번 중 1번). 그 diff 는 이 범위를 품는다 — 기본 브랜치에는 이 PR 의 커밋이 없으니 그쪽 merge-base 가 이 범위의 기준보다 뒤일 수
  *   없다(넘치는 쪽은 부르는 쪽이 「범위 밖」으로 가른다).
  *
  * 참이 아닌 것(실측): `git diff <base>...HEAD --stat` 만 돌린 것, `git diff origin/HEAD...HEAD` 가 `fatal` 로 끝나고 통계만 나온 것,
