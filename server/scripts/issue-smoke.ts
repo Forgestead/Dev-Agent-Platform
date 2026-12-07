@@ -38,11 +38,8 @@ import { loadConfig } from '../src/config/config.ts';
 import { openDatabase } from '../src/db/database.ts';
 import { createHandler } from '../src/http/app.ts';
 import { listen } from '../src/http/listen.ts';
-import { KEY_AUTO_MERGE } from '../src/issue/automation.ts';
 import { parseMergeGate } from '../src/issue/merge-gate.ts';
-import { writeProjectSettings } from '../src/issue/project-settings.ts';
 import { cleanEnv } from '../src/platform/child-env.ts';
-import { Settings } from '../src/setting/settings.ts';
 
 const REPO = 'acme/demo';
 const MODEL = 'haiku';
@@ -351,13 +348,6 @@ const env = {
   GITHUB_API_URL: `http://127.0.0.1:${github.port}`,
 };
 const database = openDatabase(home);
-if (AUTO) {
-  // 조립 전에 적어 둔다(조립의 설정 저장소가 만들어질 때 읽는다): 자동 병합 on + 이 저장소의 배포 브랜치 자동 병합 허용 —
-  // 가짜 저장소에는 main 하나뿐이라 개발 브랜치를 따로 둘 수 없다(관문의 대상 항목이 「개발 브랜치를 정하세요」로 걸린다)
-  const seedSettings = new Settings(database.db);
-  seedSettings.set(KEY_AUTO_MERGE, 'on');
-  writeProjectSettings(seedSettings, REPO, { autoMergeDeploy: true });
-}
 const listener = listen(0);
 const config = { ...loadConfig(env, new Map(), home), port: listener.port };
 let services = createServices(config, database);
@@ -499,6 +489,18 @@ void (async () => {
 })();
 
 try {
+  if (AUTO) {
+    // 화면 API 로 켠다(설정 쓰기 라우트·화면 요청만 받기도 함께 본다): 자동 병합 on + 이 저장소의 배포 브랜치 자동 병합 허용 —
+    // 가짜 저장소에는 main 하나뿐이라 개발 브랜치를 따로 둘 수 없다(관문의 대상 항목이 「개발 브랜치를 정하세요」로 걸린다).
+    // 둘 다 정책 시각을 올리지만 PR 을 올리기 전이라 관문을 막지 않는다.
+    console.log('0) 자동 병합 켜기(화면 API)');
+    const outside = await api('POST', '/api/issue-automation', { which: 'autoMerge', value: 'on' });
+    check('화면 밖(Origin 없음) 자동 병합 설정은 받지 않는다', outside.ok === false, outside.result);
+    const on = await api('POST', '/api/issue-automation', { which: 'autoMerge', value: 'on' }, { Origin: BASE });
+    check('자동 병합 켬', on.ok === true, on.result);
+    const deploy = await api('POST', '/api/project-settings', { path: REPO, autoMergeDeploy: 'true' }, { Origin: BASE });
+    check('배포 브랜치로도 자동 병합 켬', deploy.ok === true, deploy.result);
+  }
   console.log('1) 스캔 → 분석 → 설계 확인');
   const scan = await api('POST', `/api/issues-command?cmd=${encodeURIComponent('스캔')}`);
   check('스캔이 이슈를 큐에 넣는다', scan.result === '이슈 스캔 완료 — 1건 큐 추가.', scan.result);
