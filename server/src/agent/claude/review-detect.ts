@@ -42,7 +42,7 @@ export function codeReviewAvailable(messages: readonly StreamMessage[]): boolean
  * 6. 원문이 읽힌다.
  */
 export function detectCodeReview(messages: readonly StreamMessage[], context: DetectContext): ReviewPass {
-  const denials = countDenials(messages);
+  const { denials, toolErrors } = countDenials(messages);
   const fallbackRaw = finalText(messages);
   const fail = (why: string, raw: string | null = fallbackRaw, findings: ReviewPass['findings'] = null): ReviewPass => ({
     engine: 'code-review',
@@ -52,6 +52,7 @@ export function detectCodeReview(messages: readonly StreamMessage[], context: De
     findings,
     capped: findings !== null && isCapped(findings.length, 'code-review', context.level),
     denials,
+    toolErrors,
   });
 
   // 1
@@ -114,7 +115,7 @@ export function detectCodeReview(messages: readonly StreamMessage[], context: De
   if (findings === null) {
     return fail('리뷰 결과를 읽지 못했습니다', raw);
   }
-  return { engine: 'code-review', ran: true, why: null, raw, findings, capped: isCapped(findings.length, 'code-review', context.level), denials };
+  return { engine: 'code-review', ran: true, why: null, raw, findings, capped: isCapped(findings.length, 'code-review', context.level), denials, toolErrors };
 }
 
 /**
@@ -122,7 +123,7 @@ export function detectCodeReview(messages: readonly StreamMessage[], context: De
  * 읽었고, 원문(마지막 답)이 읽힐 때다.
  */
 export function detectDiffReview(messages: readonly StreamMessage[], engine: 'builtin' | 'rules', context: DetectContext): ReviewPass {
-  const denials = countDenials(messages);
+  const { denials, toolErrors } = countDenials(messages);
   const raw = finalText(messages);
   const findings = raw === null ? null : parseFindings(raw, context.cwd);
   const pass = (ran: boolean, why: string | null): ReviewPass => ({
@@ -133,6 +134,7 @@ export function detectDiffReview(messages: readonly StreamMessage[], engine: 'bu
     findings,
     capped: findings !== null && isCapped(findings.length, engine, context.level),
     denials,
+    toolErrors,
   });
   const result = resultOf(messages);
   if (result === null) {
@@ -301,15 +303,29 @@ function toolResults(messages: readonly StreamMessage[]): Map<string, ToolAnswer
 
 /**
  * 세지 않는 거부: 포크가 결과를 넘기려고 부르는 `ReportFindings` 는 허용 목록 밖이라 늘 거부되고 리뷰는 글로 답한다(위 PR 리뷰의
- * 알려진 흔들림) — 리뷰가 덜 본 것이 아니므로 자동 병합 관문의 「거부 0」에서 뺀다.
+ * 알려진 흔들림) — 리뷰가 덜 본 것이 아니므로 자동 병합 관문의 「거부 0」에서 뺀다. 그 도구의 실패는 도구 오류로도 세지 않는다
+ * (리뷰는 그 도구 없이 글로 답한다 — 판정과 무관하다).
  */
 const UNCOUNTED_DENIALS: ReadonlySet<string> = new Set(['ReportFindings']);
 
 /**
- * 권한 거부·도구 오류 수. 거부 한 건은 세 곳(`system/permission_denied`, 그 도구 결과의 `is_error`, result 의 `permission_denials`)에
- * 나타나므로 도구 호출 id 로 한 번씩 센다. `UNCOUNTED_DENIALS` 의 도구는 세지 않는다(이름은 어느 깊이의 호출에서든 id 로 찾는다).
+ * 거부로 읽는 도구 결과 글. 실측(Claude Code 2.1.337): 권한 방식·Bash 규칙 거부는 `Permission to use Bash with command … has been
+ * denied.`, `Read(~/…)` 규칙 거부는 `File is in a directory that is denied by your permission settings.` — 뒤의 것은
+ * `system/permission_denied` 를 내지 않고 result 의 `permission_denials` 에만 온다. 포크 안의 규칙 거부가 바깥 result 에 오는지는
+ * 재지 않았으므로 글로도 거부를 알아본다(닫힌 쪽 — OS 의 `Permission denied` 같은 실패도 거부로 센다).
  */
-function countDenials(messages: readonly StreamMessage[]): number {
+const DENIED_TEXT = /\bdenied\b/i;
+
+/**
+ * 권한 거부 수와 그 밖의 도구 오류 수. 거부 한 건은 여러 곳(`system/permission_denied`, 그 도구 결과의 `is_error`, result 의
+ * `permission_denials`)에 나타나므로 도구 호출 id 로 한 번씩 센다 — 포크 안의 권한 방식 거부도 앞의 두 곳에 오고 바깥 result 에도
+ * 실린다(고정 자료 `medium-big`). 거부 기록이 없어도 결과 글이 거부 꼴(`DENIED_TEXT`)이면 거부다.
+ * 그 밖에 `is_error` 만 있는 결과는 명령이 돌았다가 실패한 것(도구 오류)이라 따로 센다: low `/code-review` 의
+ * `':!__tests__'` pathspec 이 git 에서 `Unimplemented pathspec magic '_'` 로 끝나고 리뷰어가 다른 꼴로 다시 읽는 일이
+ * 실제 GitHub 실측(2026-12-07)에서 나왔다 — 리뷰가 범위 diff 를 읽었는지는 `readRangeDiff` 가 따로 본다.
+ * `UNCOUNTED_DENIALS` 의 도구는 어느 쪽에도 세지 않는다(이름은 어느 깊이의 호출에서든 id 로 찾는다).
+ */
+function countDenials(messages: readonly StreamMessage[]): { denials: number; toolErrors: number } {
   const ids = new Set<string>();
   const names = new Map<string, string>();
   const named = (id: string, name: unknown): void => {
@@ -336,18 +352,18 @@ function countDenials(messages: readonly StreamMessage[]): number {
       }
     }
   }
+  const failed: string[] = [];
   for (const [id, answer] of toolResults(messages)) {
-    if (answer.isError) {
-      ids.add(id);
+    if (answer.isError && !ids.has(id)) {
+      if (DENIED_TEXT.test(answer.text)) {
+        ids.add(id);
+      } else {
+        failed.push(id);
+      }
     }
   }
-  let count = 0;
-  for (const id of ids) {
-    if (!UNCOUNTED_DENIALS.has(names.get(id) ?? '')) {
-      count++;
-    }
-  }
-  return count;
+  const counted = (id: string): boolean => !UNCOUNTED_DENIALS.has(names.get(id) ?? '');
+  return { denials: [...ids].filter(counted).length, toolErrors: failed.filter(counted).length };
 }
 
 function contentBlocks(m: StreamMessage): Record<string, unknown>[] {

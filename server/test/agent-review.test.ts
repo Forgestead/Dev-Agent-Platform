@@ -255,6 +255,7 @@ describe('주 차례: 내장 리뷰어로 대신', () => {
         findings: [{ file: 'stats.js', line: 3, severity: 'important', summary: '규칙 위반', scenario: '호출하면 NaN' }],
         capped: false,
         denials: 0,
+        toolErrors: 0,
       },
     ]);
     // 명령 목록을 확인한 세션 다음에 내장 리뷰어 하나

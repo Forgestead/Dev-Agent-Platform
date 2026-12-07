@@ -23,6 +23,7 @@ const pass = (over: Partial<ReviewPass> = {}): ReviewPass => ({
   findings: [finding()],
   capped: false,
   denials: 0,
+  toolErrors: 0,
   ...over,
 });
 
@@ -128,9 +129,10 @@ describe('리뷰 판정(judgeReview)', () => {
     expect(j.raw).toHaveLength(200_001);
   });
 
-  test('권한 거부·도구 오류는 판정을 무르지 않고 덧붙임에만 남는다', () => {
-    expect(judgeReview([pass({ findings: [], denials: 1 })], RANGE)).toMatchObject({ verdict: 'pass', ranOk: true, why: '권한 거부·도구 오류 1건' });
-    expect(judgeReview([pass({ findings: [finding({ file: 'x.js' })], denials: 2 })], RANGE).why).toBe('범위 밖 지적 1건(세지 않음) · 권한 거부·도구 오류 2건');
+  test('권한 거부·도구 오류는 판정을 무르지 않고 덧붙임에만 남는다(둘을 따로 적는다)', () => {
+    expect(judgeReview([pass({ findings: [], denials: 1 })], RANGE)).toMatchObject({ verdict: 'pass', ranOk: true, why: '권한 거부 1건' });
+    expect(judgeReview([pass({ findings: [], toolErrors: 1 })], RANGE)).toMatchObject({ verdict: 'pass', ranOk: true, why: '도구 오류 1건' });
+    expect(judgeReview([pass({ findings: [finding({ file: 'x.js' })], denials: 2, toolErrors: 1 })], RANGE).why).toBe('범위 밖 지적 1건(세지 않음) · 권한 거부 2건 · 도구 오류 1건');
   });
 });
 

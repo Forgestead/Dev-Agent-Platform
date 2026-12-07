@@ -140,7 +140,7 @@ export async function runReview(host: ReviewHost, request: ReviewRequest): Promi
       }
       const why = e instanceof AgentTimeoutError ? `규칙 검토가 실행 상한을 넘겼습니다: ${oneLine(e.message)}` : `규칙 검토 세션이 실패했습니다: ${oneLine(e.message)}`;
       emit(listener, 'ERROR', why, e.message);
-      passes.push({ engine: 'rules', ran: false, why, raw: null, findings: null, capped: false, denials: 0 });
+      passes.push({ engine: 'rules', ran: false, why, raw: null, findings: null, capped: false, denials: 0, toolErrors: 0 });
       return { passes, result: { ...total, text: main.pass.raw ?? '', error: false, sessionId: request.sessionId } };
     }
     if (extra.run.limit !== null && !extra.pass.ran) {

@@ -28,7 +28,7 @@ export interface NewPrReview {
   readonly raw: string | null;
   readonly findings: readonly PrReviewFindingView[];
   readonly verdict: ReviewVerdict;
-  /** 그 회차의 권한 거부·도구 오류 수(차례마다의 `denials` 합). 주지 않으면 0 */
+  /** 그 회차의 권한 거부 수(차례마다의 `denials` 합 — 3.7.0 이 적은 행은 도구 오류도 셌다). 주지 않으면 0 */
   readonly denials?: number;
 }
 

@@ -112,6 +112,7 @@ const pass = (findings: readonly ReviewFinding[] | null, over: Partial<ReviewPas
   findings,
   capped: false,
   denials: 0,
+  toolErrors: 0,
   ...over,
 });
 
