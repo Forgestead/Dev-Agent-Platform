@@ -851,7 +851,11 @@ export function reasonReviewRebuttal(text: string): string {
   return `리뷰 지적에 반박 — 사람 판단: ${abbreviate(text, 300)}`;
 }
 
-const TEST_DIRS: ReadonlySet<string> = new Set(['test', 'tests', 'spec', '__tests__', 'fixtures', 'testdata']);
+/**
+ * 시험 폴더 조각. `/code-review` low 가 빼는 목록을 다 알 수 없어 넓게 잡는다(PR #33 리뷰: 넓을수록 관문은 low 가 읽지 않았을 수 있는 파일이
+ * 있다고 보고 medium 으로 돌리거나 보류한다 — 좁으면 low 가 읽지 않은 파일을 읽었다고 본다).
+ */
+const TEST_DIRS: ReadonlySet<string> = new Set(['test', 'tests', 'spec', '__tests__', 'fixtures', '__fixtures__', 'testdata', '__mocks__', '__snapshots__']);
 
 function pathParts(path: string): string[] {
   return path
@@ -871,7 +875,7 @@ export function isTestPath(path: string): boolean {
   if (name === undefined) {
     return false;
   }
-  return parts.some((p) => TEST_DIRS.has(p)) || /(_test|\.test|\.spec)\.[^.]/.test(name);
+  return parts.some((p) => TEST_DIRS.has(p)) || /(_test|\.test|\.spec)\.[^.]/.test(name) || name.endsWith('.snap');
 }
 
 const REVIEW_CONFIG_NAMES: ReadonlySet<string> = new Set(['claude.md', 'claude.local.md', 'agents.md', 'review.md', '.gitattributes']);

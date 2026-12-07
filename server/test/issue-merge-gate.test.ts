@@ -187,6 +187,21 @@ describe('고정 목록(RISK_PATHS_BUILTIN)', () => {
       'karma.conf.js',
       'webpack.config.js',
       'turbo.json',
+      // 안전 리뷰가 실측으로 빠진 것을 찾음(PR #33 리뷰)
+      'requirements/base.txt',
+      'gradle/libs.versions.toml',
+      'buildSrc/src/main/kotlin/Deps.kt',
+      'build.rs',
+      '.yarn/releases/yarn-4.1.0.cjs',
+      '.pnpmfile.cjs',
+      'deno.json',
+      'deno.lock',
+      'native/CMakeLists.txt',
+      'GNUmakefile',
+      'Rakefile',
+      'Directory.Build.props',
+      'nuget.config',
+      'phpunit.xml.dist',
       'tsconfig.json',
       '.eslintrc.json',
       'Gemfile.lock',
@@ -290,6 +305,7 @@ function facts(o: Partial<GateFacts> = {}): GateFacts {
     policyAt: null,
     basis: { dev: 'develop', devSaved: true, deploy: 'main', deployGuessed: false },
     autoMergeDeploy: false,
+    targetProject: true,
     issue: { open: true },
     review: { verdict: 'pass', engine: 'code-review', level: 'low', denials: 0 },
     rangeFiles: ['src/app.ts'],
@@ -349,6 +365,8 @@ describe('관문 판정(judgeGate)', () => {
     expect(held({ policyAt: AT - 60_001 })).toEqual({});
     // 여러 까닭이면 모두
     expect(held({ workType: 'hotfix', mergeManual: true })).toEqual({ target: 'hotfix 작업 · 병합 대기를 거친 세션' });
+    // 대상 프로젝트에서 뺀 저장소의 진행 중인 PR(PR #33 리뷰)
+    expect(held({ targetProject: false })).toEqual({ target: '대상 프로젝트에서 빠진 저장소' });
   });
 
   test('target: 개발 브랜치를 저장하지 않았거나 배포 브랜치와 같으면 걸림 — autoMergeDeploy 면 지난다(추측한 배포 브랜치는 detail 에)', () => {

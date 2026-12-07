@@ -505,6 +505,10 @@ describe('PR 리뷰의 글(3.6.0)', () => {
       'src/a.spec.tsx',
       'src\\Test\\A.java',
       './test/a.js',
+      'src/__mocks__/fs.ts',
+      'src/__snapshots__/a.tsx.snap',
+      'ui/Button.snap',
+      'src/__fixtures__/a.json',
     ]) {
       expect([p, isTestPath(p)]).toEqual([p, true]);
     }

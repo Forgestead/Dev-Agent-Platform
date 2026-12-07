@@ -62,6 +62,12 @@ export const RISK_PATHS_BUILTIN: readonly string[] = [
   '*.mk',
   'Justfile',
   'Taskfile*',
+  'GNUmakefile',
+  'Rakefile',
+  'CMakeLists.txt',
+  '*.cmake',
+  'build.rs',
+  'buildSrc/',
   // 시험 실행기·린트 설정(고치면 CI 가 「도는 척 통과」한다)
   'jest.config*',
   'vitest.config*',
@@ -95,12 +101,17 @@ export const RISK_PATHS_BUILTIN: readonly string[] = [
   '**/bun.lock*',
   '.npmrc',
   '.yarnrc*',
+  '.yarn/', // releases·plugins 는 실행되는 코드다
+  '.pnpmfile.cjs',
+  'deno.json*',
+  'deno.lock',
   // 의존성·빌드 — JVM·래퍼 짝
   '**/pom.xml',
   '**/build.gradle*',
   '**/settings.gradle*',
   '**/gradle.properties',
   'gradle/wrapper/**',
+  'gradle/*.toml', // 버전 목록(libs.versions.toml)
   'gradlew',
   'gradlew.bat',
   'mvnw',
@@ -111,6 +122,7 @@ export const RISK_PATHS_BUILTIN: readonly string[] = [
   '**/go.mod',
   '**/go.sum',
   '**/requirements*.txt',
+  '**/requirements/*.txt', // requirements/base.txt 처럼 폴더에 둔 것
   '**/pyproject.toml',
   'setup.py',
   'Pipfile*',
@@ -122,6 +134,11 @@ export const RISK_PATHS_BUILTIN: readonly string[] = [
   'composer.*',
   '*.csproj',
   '*.sln',
+  'Directory.Build.props',
+  'Directory.Build.targets',
+  'Directory.Packages.props',
+  'nuget.config',
+  'phpunit.xml*',
   // 에이전트 지침
   '**/CLAUDE.md',
   '**/CLAUDE.local.md',
@@ -376,6 +393,8 @@ export interface GateFacts {
   readonly policyAt: number | null;
   readonly basis: { readonly dev: string; readonly devSaved: boolean; readonly deploy: string; readonly deployGuessed: boolean } | GateReadError;
   readonly autoMergeDeploy: boolean;
+  /** 이 저장소가 아직 대상 프로젝트인가(빠진 저장소의 진행 중인 PR 은 자동 병합하지 않는다 — PR #33 리뷰) */
+  readonly targetProject: boolean;
   readonly issue: { readonly open: boolean } | GateReadError;
   /** 이 head 의 마지막 리뷰 행(없으면 null) */
   readonly review: { readonly verdict: string; readonly engine: string; readonly level: string; readonly denials: number } | null;
@@ -432,6 +451,9 @@ function targetItem(f: GateFacts): MergeGateItemView {
       }
     }
     okDetail = `개발 ${b.dev} → 배포 ${b.deploy}${b.deployGuessed ? '(추측)' : ''}${f.autoMergeDeploy ? ' · 배포 브랜치 자동 병합 허용' : ''}`;
+  }
+  if (!f.targetProject) {
+    fails.push('대상 프로젝트에서 빠진 저장소');
   }
   if (f.workType === 'hotfix') {
     fails.push('hotfix 작업');

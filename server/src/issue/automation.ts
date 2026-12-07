@@ -263,6 +263,18 @@ export function issueAutomation(settings: Pick<Settings, 'get' | 'set'>): IssueA
     const n = Number(v);
     return v !== '' && Number.isInteger(n) && n >= r.min && n <= r.max ? n : r.def;
   };
+  /**
+   * 관문의 상한(하루 상한·줄 수·파일 수): 없으면 기본값, 손으로 고친 이상한 값이면 가장 엄한 값(`min`) — 깨진 값이 기본값으로 돌아가
+   * 사용자가 0 으로 꺼 둔 하루 상한이 10 이 되지 않게(PR #33 리뷰: 위험 경로·멈춘 목록·정책 시각처럼 깨지면 걸림 쪽으로).
+   */
+  const gateNum = (key: string, r: Range): number => {
+    const v = raw(key);
+    const n = Number(v);
+    if (v === '') {
+      return r.def;
+    }
+    return Number.isInteger(n) && n >= r.min && n <= r.max ? n : r.min;
+  };
   const setNum = (key: string, r: Range, n: number): boolean => {
     if (!Number.isInteger(n) || n < r.min || n > r.max) {
       return false;
@@ -304,11 +316,11 @@ export function issueAutomation(settings: Pick<Settings, 'get' | 'set'>): IssueA
       settings.set(KEY_AUTO_MERGE, mode);
       return true;
     },
-    mergeDailyCap: () => num(KEY_MERGE_DAILY_CAP, MERGE_DAILY_CAP),
+    mergeDailyCap: () => gateNum(KEY_MERGE_DAILY_CAP, MERGE_DAILY_CAP),
     setMergeDailyCap: (n) => setNum(KEY_MERGE_DAILY_CAP, MERGE_DAILY_CAP, n),
-    maxDiffLines: () => num(KEY_MAX_DIFF_LINES, MAX_DIFF_LINES),
+    maxDiffLines: () => gateNum(KEY_MAX_DIFF_LINES, MAX_DIFF_LINES),
     setMaxDiffLines: (n) => setNum(KEY_MAX_DIFF_LINES, MAX_DIFF_LINES, n),
-    maxDiffFiles: () => num(KEY_MAX_DIFF_FILES, MAX_DIFF_FILES),
+    maxDiffFiles: () => gateNum(KEY_MAX_DIFF_FILES, MAX_DIFF_FILES),
     setMaxDiffFiles: (n) => setNum(KEY_MAX_DIFF_FILES, MAX_DIFF_FILES, n),
     riskPaths: () => settings.get(KEY_RISK_PATHS) ?? '',
     setRiskPaths: (text) => {

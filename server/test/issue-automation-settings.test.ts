@@ -157,7 +157,7 @@ describe('자동 병합 관문 설정(3.7.0) — 읽기와 기본값', () => {
     d.close();
   });
 
-  test('저장된 값을 읽고, 범위 밖·모르는 값은 기본값으로 읽는다', () => {
+  test('저장된 값을 읽고, 모르는 모드는 기본값·범위 밖이나 깨진 상한은 가장 엄한 값으로 읽는다(PR #33 리뷰)', () => {
     const { d, settings, a } = setup();
     settings.set(KEY_AUTO_MERGE, ' ON ');
     settings.set(KEY_MERGE_DAILY_CAP, '0');
@@ -169,7 +169,10 @@ describe('자동 병합 관문 설정(3.7.0) — 읽기와 기본값', () => {
     settings.set(KEY_MERGE_DAILY_CAP, '101');
     settings.set(KEY_MAX_DIFF_LINES, '0');
     settings.set(KEY_MAX_DIFF_FILES, '2.5');
-    expect([a.autoMerge(), a.mergeDailyCap(), a.maxDiffLines(), a.maxDiffFiles()]).toEqual(['observe', 10, 500, 30]);
+    expect([a.autoMerge(), a.mergeDailyCap(), a.maxDiffLines(), a.maxDiffFiles()]).toEqual(['observe', 0, 1, 1]);
+    settings.set(KEY_MERGE_DAILY_CAP, '');
+    settings.set(KEY_MAX_DIFF_LINES, '  ');
+    expect([a.mergeDailyCap(), a.maxDiffLines()]).toEqual([10, 500]); // 비었으면 기본값
     expect([parseAutoMergeMode('Off'), parseAutoMergeMode(null), parseAutoMergeMode('auto')]).toEqual(['off', null, null]);
     d.close();
   });
