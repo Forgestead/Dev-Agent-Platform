@@ -1,0 +1,155 @@
+import type { ReviewEngine } from '../../api/agent.ts';
+import { realPathOr } from '../../platform/real-path.ts';
+import { AgentError, type Listener, type ReviewPass, type ReviewRequest, type ReviewRun, type RunResult, UsageLimitError } from '../coding-agent.ts';
+import { codeReviewAvailable, type DetectContext, detectCodeReview, detectDiffReview } from './review-detect.ts';
+import { builtinReviewPrompt, codeReviewPrompt, rulesReviewPrompt } from './review-prompts.ts';
+import type { StreamMessage } from './stream.ts';
+
+/**
+ * PR 리뷰 한 번(`CodingAgent.review`)의 흐름: 주 차례(`/code-review`, 없으면 내장 리뷰어) → 맞춤 규칙 차례(규칙이 있고 주 차례가 온전했을 때).
+ * 세션을 띄우고 상한·중단·사용량 기록을 맡는 일은 엔진({@link ReviewHost} — `sdk-agent.ts`)이 하고, 여기는 차례를 잇고 결과를 가린다.
+ *
+ * 오류 규약(포트의 `review` 주석과 같다): 온전하지 않게 끝난 차례는 예외가 아니라 `ran=false` 다. 상한은 엔진이 던지는
+ * `AgentTimeoutError` 그대로, 한도 신호를 봤고 주 차례가 온전하지 않으면 `UsageLimitError`, 중단됐으면 `AgentError`(남은 차례를 시작하지 않는다).
+ */
+
+/** 한도 신호(엔진이 스트림에서 읽은 것). */
+export interface LimitSignal {
+  readonly text: string;
+  readonly until: Date | null;
+}
+
+/** 한 차례를 돌린 결과. */
+export interface PassRun {
+  /** 토큰 수는 포크 안의 호출까지 합친 것이다. */
+  readonly result: RunResult;
+  readonly messages: readonly StreamMessage[];
+  /** 고른 모델을 쓸 수 없다는 신호. */
+  readonly modelMissing: boolean;
+  readonly limit: LimitSignal | null;
+}
+
+export interface PassSpec {
+  /** 이 차례의 Claude 세션 id(새 세션). */
+  readonly sessionId: string;
+  readonly prompt: string;
+  /** `/code-review` 를 부르는 차례인가(`Skill` 도구를 켠다). 아니면 다른 단계처럼 슬래시 명령을 끈다. */
+  readonly skill: boolean;
+  readonly model: string;
+  readonly effort: string;
+}
+
+/** 리뷰가 엔진에 시키는 일. */
+export interface ReviewHost {
+  /** REVIEW 단계의 세션 하나를 끝까지 돌린다. 상한 초과·결과 없는 종료는 예외로 온다. 한도는 예외가 아니라 `limit` 으로 온다. */
+  pass(spec: PassSpec): Promise<PassRun>;
+  /** `/code-review` 를 쓸 수 있는가(모르면 null). */
+  support(): Promise<boolean | null>;
+  /** 리뷰 모델·노력(설정). */
+  models(): { readonly model: string; readonly effort: string };
+  /** 모델을 쓸 수 없을 때 대신 쓸 모델. */
+  readonly fallbackModel: string;
+  /** 결과 글이 「그 모델을 쓸 수 없다」는 뜻인가. */
+  modelUnavailable(text: string): boolean;
+  /** 한도에 걸렸음을 적고 리셋 시각을 돌려준다. */
+  noteLimit(limit: LimitSignal): Date;
+  /** 이 리뷰가 중단됐는가(`kill`). */
+  killed(): boolean;
+  newId(): string;
+}
+
+const KILLED = 'claude(agent) 실패 (exit=중단): 리뷰가 중단됐습니다.';
+
+export async function runReview(host: ReviewHost, request: ReviewRequest): Promise<ReviewRun> {
+  const context: DetectContext = { level: request.level, base: request.base, cwd: [...new Set([request.cwd, realPathOr(request.cwd)])] };
+  const listener = request.listener ?? null;
+  let { model, effort } = host.models();
+  let total = emptyResult();
+  /** 요청의 id 는 첫 세션에 쓰고, 그 뒤의 세션(대체 실행·규칙 차례)은 새 id 를 만든다. */
+  let nextId: string | null = request.sessionId;
+  const stopIfKilled = (): void => {
+    if (host.killed()) {
+      throw new AgentError(KILLED);
+    }
+  };
+
+  /** 한 차례를 돌린다(고른 모델을 쓸 수 없으면 대체 모델로 새 세션에서 한 번 더). */
+  const once = async (engine: ReviewEngine, prompt: string): Promise<{ run: PassRun; pass: ReviewPass }> => {
+    for (;;) {
+      stopIfKilled();
+      const run = await host.pass({ sessionId: nextId ?? host.newId(), prompt, skill: engine === 'code-review', model, effort });
+      nextId = null;
+      total = add(total, run.result);
+      stopIfKilled();
+      const unavailable = run.result.error && (run.modelMissing || host.modelUnavailable(run.result.text));
+      if (unavailable && model.toLowerCase() !== host.fallbackModel) {
+        emit(listener, 'ERROR', `⚠ 모델 '${model}' 사용 불가(권한 없음 또는 미지원) → '${host.fallbackModel}' 로 대체 실행`, run.result.text);
+        model = host.fallbackModel;
+        continue;
+      }
+      const pass = engine === 'code-review' ? detectCodeReview(run.messages, context) : detectDiffReview(run.messages, engine, context);
+      return { run, pass };
+    }
+  };
+
+  stopIfKilled();
+  const supported = await host.support();
+
+  // ── 주 차례: /code-review. 쓸 수 없으면(확인된 것이든, 돌려 보니 Skill 도구·명령이 없든) 내장 리뷰어로 대신한다
+  let main: { run: PassRun; pass: ReviewPass } | null = null;
+  if (supported !== false) {
+    main = await once('code-review', codeReviewPrompt(request.level, request.base));
+    if (!main.pass.ran && codeReviewAvailable(main.run.messages) === false) {
+      emit(listener, 'TEXT', `이 Claude Code 에서 /code-review 를 쓸 수 없어 내장 리뷰어로 대신합니다 (${main.pass.why ?? ''})`, null);
+      main = null;
+    }
+  }
+  main ??= await once('builtin', builtinReviewPrompt(request.level, request.base));
+  if (main.run.limit !== null && !main.pass.ran) {
+    const until = host.noteLimit(main.run.limit);
+    throw new UsageLimitError(main.run.limit.text, until, total.toolCalls);
+  }
+  const passes: ReviewPass[] = [main.pass];
+
+  // ── 맞춤 규칙 차례: 규칙이 있고 주 차례가 온전했을 때만(온전하지 않은 리뷰에 규칙 검토를 얹지 않는다)
+  const rules = request.rules?.trim() ?? '';
+  if (rules !== '' && main.pass.ran) {
+    emit(listener, 'TEXT', '맞춤 규칙(PR 리뷰 규칙 스킬)으로 한 번 더 검토합니다', null);
+    const extra = await once('rules', rulesReviewPrompt(request.base, rules));
+    if (extra.run.limit !== null && !extra.pass.ran) {
+      // 주 차례의 결과는 살린다 — 규칙 차례만 온전하지 않은 것으로 돌려준다
+      host.noteLimit(extra.run.limit);
+      passes.push({ ...extra.pass, why: '사용량 한도로 규칙 검토를 마치지 못했습니다' });
+    } else {
+      passes.push(extra.pass);
+    }
+  }
+
+  return { passes, result: { ...total, text: main.pass.raw ?? '', error: false, sessionId: request.sessionId } };
+}
+
+function emptyResult(): RunResult {
+  return { text: '', sessionId: null, error: false, costUsd: 0, turns: 0, toolCalls: 0, elapsedMs: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 };
+}
+
+function add(a: RunResult, b: RunResult): RunResult {
+  return {
+    ...a,
+    costUsd: a.costUsd + b.costUsd,
+    turns: a.turns + b.turns,
+    toolCalls: a.toolCalls + b.toolCalls,
+    elapsedMs: a.elapsedMs + b.elapsedMs,
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
+    cacheCreateTokens: a.cacheCreateTokens + b.cacheCreateTokens,
+  };
+}
+
+function emit(listener: Listener | null, kind: Parameters<Listener>[0], message: string, detail: string | null): void {
+  try {
+    listener?.(kind, message, detail);
+  } catch {
+    // 받는 쪽의 예외는 리뷰를 멈추지 않는다
+  }
+}
