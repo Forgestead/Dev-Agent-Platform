@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 
 import { type AppDatabase, openMemoryDatabase } from '../src/db/database.ts';
 import { IssueSessionStore, type NewSession, sessionView } from '../src/issue/session-store.ts';
-import { ABORTED, ANALYZING, CI_WAIT, DESIGN_WAIT, DONE, FAILED, FIXING, holdsSlot, isPrStage, isWaiting, MERGE_WAIT, MERGING, NEW, PR_FIXING, PREPARING, READY, REVIEW_WAIT } from '../src/issue/session.ts';
+import { ABORTED, ANALYZING, CI_WAIT, DESIGN_WAIT, DONE, FAILED, FIXING, holdsSlot, isPrStage, isWaiting, MERGE_WAIT, MERGING, NEW, PR_FIXING, PR_POLL_STATES, PR_REVIEWING, PREPARING, READY, REVIEW_WAIT } from '../src/issue/session.ts';
 
 const databases: AppDatabase[] = [];
 afterEach(() => {
@@ -116,6 +116,7 @@ describe('이슈 세션 저장소', () => {
       ciSince: new Date(Date.UTC(2026, 10, 16)),
       ciDetail: '{"headSha":"x"}',
       ciFixRounds: 2,
+      reviewFixRounds: 1,
       mergeManual: true,
       waitReason: '까닭',
       mergedAt: new Date(Date.UTC(2026, 10, 17)),
@@ -138,6 +139,7 @@ describe('이슈 세션 저장소', () => {
     expect([r.verifyRounds, r.verifyResult, r.workType, r.baseBranch]).toEqual([0, null, null, null]);
     // PR 뒤 기록도 비운다(새 실행은 새 PR·새 head 로 처음부터)
     expect([r.prNumber, r.headSha, r.pushedShas, r.prAutomation, r.ciState, r.ciSince, r.ciDetail, r.ciFixRounds]).toEqual([null, null, '[]', false, null, null, null, 0]);
+    expect(r.reviewFixRounds).toBe(0);
     expect([r.mergeManual, r.waitReason, r.mergedAt, r.mergeSha, r.mergeKind]).toEqual([false, null, null, null, null]);
     // 병합 시도 기록(N2)·병합 대기 시작 시각(N9)도
     expect([r.mergeAttemptSha, r.mergeAttemptAt, r.mergeWaitSince]).toEqual([null, null, null]);
@@ -229,6 +231,9 @@ describe('이슈 세션 저장소', () => {
     expect([NEW, PREPARING, READY, CI_WAIT, MERGE_WAIT, DONE, ABORTED, FAILED].map((state) => holdsSlot({ state }))).toEqual(Array(8).fill(false));
     expect([CI_WAIT, PR_FIXING, MERGE_WAIT, MERGING].every((state) => isPrStage({ state }))).toBe(true);
     expect(isPrStage({ state: REVIEW_WAIT })).toBe(false);
+    // PR 리뷰(3.6.0): PR 단계이고 칸을 쥐고 사람을 기다리지 않는다. 확인 주기가 읽고 PR 작업트리를 쓴다
+    expect([isPrStage({ state: PR_REVIEWING }), holdsSlot({ state: PR_REVIEWING }), isWaiting({ state: PR_REVIEWING })]).toEqual([true, true, false]);
+    expect(PR_POLL_STATES).toEqual([CI_WAIT, PR_REVIEWING, PR_FIXING, MERGE_WAIT]);
   });
 
   test('findWaiting 은 병합 대기도, findInStates 는 고른 상태만 오래된 순으로', () => {

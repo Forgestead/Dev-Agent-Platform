@@ -81,6 +81,8 @@ export function workspaceHarness(options: WorkspaceHarnessOptions = {}): Workspa
     devEffort: 'medium',
     verifyModel: 'haiku',
     verifyEffort: 'low',
+    reviewModel: 'haiku',
+    reviewEffort: 'low',
   };
   const usage = { limited: false };
   const sent: string[] = [];

@@ -33,7 +33,7 @@
   .scr-settings .crud .it.off { opacity: .55; }
   .scr-settings .frm { display: none; flex-direction: column; gap: 8px; margin-top: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface2); }
   .scr-settings .frm.open { display: flex; }
-  .scr-settings .frm label.l { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+  .scr-settings .frm label.l, .scr-settings .frm span.l { font-size: 11.5px; font-weight: 600; color: var(--muted); }
   .scr-settings .frm .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .scr-settings .frm textarea.in { min-height: 60px; font-family: var(--mono); font-size: 12.5px; }
   .scr-settings .frm textarea.body { min-height: 180px; }
@@ -112,10 +112,11 @@
 .scr-settings .autoRow small { flex-basis: 100%; margin-left: 22px; font-weight: 400; }
 .scr-settings .autoNote { color: var(--warn); }
 .scr-settings .autoSub { font-size: 13px; margin: 16px 0 4px; color: var(--text2); }
-.scr-settings .autoNums { display: grid; grid-template-columns: max-content 6em minmax(0, 1fr); align-items: center; gap: 6px 10px; margin: 8px 0; font-size: 13px; }
+/* 둘째 칸은 숫자 입력과 리뷰 수준 선택 상자(「medium」이 잘리지 않는 폭)가 함께 쓴다 */
+.scr-settings .autoNums { display: grid; grid-template-columns: max-content 7.5em minmax(0, 1fr); align-items: center; gap: 6px 10px; margin: 8px 0; font-size: 13px; }
 .scr-settings .autoNums label { font-weight: 600; }
-.scr-settings .autoNums input { width: 100%; min-width: 0; }
-@media (max-width: 520px) { .scr-settings .autoNums { grid-template-columns: max-content 6em; } .scr-settings .autoNums .hint { grid-column: 1 / -1; margin-top: -2px; } }
+.scr-settings .autoNums input, .scr-settings .autoNums select { width: 100%; min-width: 0; }
+@media (max-width: 520px) { .scr-settings .autoNums { grid-template-columns: max-content 7.5em; } .scr-settings .autoNums .hint { grid-column: 1 / -1; margin-top: -2px; } }
 
 /* 대상 프로젝트 칩의 설정 링크(톱니)와 프로젝트 설정 칸(#s=projects&p=…) */
 .scr-settings .chip .gear { display: inline-flex; align-items: center; color: inherit; opacity: .7; }

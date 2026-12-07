@@ -10,7 +10,9 @@ import type { issueSession } from '../db/schema.ts';
  * 선분석: NEW → PREPARING → READY → (앞 건이 끝난 뒤) DESIGN_WAIT …
  *   PREPARING·READY 는 「활성」 세션으로 치지 않는다 — 아직 사용자에게 보여 주기 전이다.
  * PR 뒤 자동화(`pr_automation`, 3.5.0~): PUSHING → CI_WAIT ─(실패)→ PR_FIXING → (푸시) → CI_WAIT
- *                                              └(통과·사람 판단)→ MERGE_WAIT ─(병합)→ MERGING → DONE
+ *                                              ├(통과, 3.6.0~)→ PR_REVIEWING ─(지적)→ PR_FIXING → (푸시) → CI_WAIT
+ *                                              │                     └(통과·판정 없음)→ MERGE_WAIT
+ *                                              └(사람 판단)→ MERGE_WAIT ─(병합)→ MERGING → DONE
  *   CI_WAIT·MERGE_WAIT 는 동시 처리 칸을 차지하지 않는다(`holdsSlot`).
  * ```
  */
@@ -30,7 +32,9 @@ export const REVIEW_WAIT = 'REVIEW_WAIT';
 export const PUSHING = 'PUSHING';
 /** PR 을 올린 뒤 CI 를 지켜본다(1분 확인). 칸을 차지하지 않는다. */
 export const CI_WAIT = 'CI_WAIT';
-/** PR 에 커밋을 더하는 수정(CI 실패·사람 피드백). */
+/** CI 가 통과한 PR 을 리뷰한다(3.6.0 — 읽기 전용 리뷰 세션). 칸을 차지한다. */
+export const PR_REVIEWING = 'PR_REVIEWING';
+/** PR 에 커밋을 더하는 수정(CI 실패·리뷰 지적·사람 피드백). */
 export const PR_FIXING = 'PR_FIXING';
 /** 사람의 판단(병합·피드백·중단)을 기다린다. 칸을 차지하지 않는다. */
 export const MERGE_WAIT = 'MERGE_WAIT';
@@ -47,9 +51,9 @@ export const NOT_ACTIVE: readonly string[] = [NEW, PREPARING, READY, ...FINISHED
 /** 사람의 확인을 기다리는 상태(병합 대기 포함). */
 export const WAITING: readonly string[] = [DESIGN_WAIT, REVIEW_WAIT, MERGE_WAIT];
 /** PR 을 올린 뒤의 단계. */
-export const PR_STATES: readonly string[] = [CI_WAIT, PR_FIXING, MERGE_WAIT, MERGING];
-/** 1분 확인이 GitHub 를 읽는 상태(MERGE_WAIT 는 10분마다). */
-export const PR_POLL_STATES: readonly string[] = [CI_WAIT, PR_FIXING, MERGE_WAIT];
+export const PR_STATES: readonly string[] = [CI_WAIT, PR_REVIEWING, PR_FIXING, MERGE_WAIT, MERGING];
+/** 1분 확인이 GitHub 를 읽는 상태(MERGE_WAIT 는 10분마다). PR 작업트리를 쓰는 상태이기도 하다(`#prWorktree`). */
+export const PR_POLL_STATES: readonly string[] = [CI_WAIT, PR_REVIEWING, PR_FIXING, MERGE_WAIT];
 
 type StateOnly = Pick<IssueSession, 'state'>;
 
@@ -71,6 +75,14 @@ export function holdsSlot(s: StateOnly): boolean {
 /** PR 을 올린 뒤의 단계인가. */
 export function isPrStage(s: StateOnly): boolean {
   return PR_STATES.includes(s.state);
+}
+
+/**
+ * 칸을 쥐지 않고 기다리는 PR 단계인가(CI 확인·병합 대기) — 화면·상태 글의 「PR 진행 M」이 이것을 센다.
+ * 칸을 쥔 PR 단계(리뷰·수정·병합 중)는 「진행 중 N」에 이미 들어 있다 — 여기서 또 세면 같은 세션이 두 번 보인다.
+ */
+export function waitsOnPr(s: StateOnly): boolean {
+  return isPrStage(s) && !holdsSlot(s);
 }
 
 /** 선분석 중·완료(아직 사용자에게 보여 주기 전). */

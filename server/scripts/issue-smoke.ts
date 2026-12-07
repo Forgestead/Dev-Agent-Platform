@@ -1,7 +1,11 @@
 /**
- * 이슈 에이전트를 처음부터 Draft PR 까지(기본), 그리고 PR 뒤 자동화를 켠 두 번째 이슈를 CI 수정·병합까지 실제로 돌려 본다
+ * 이슈 에이전트를 처음부터 Draft PR 까지(기본), 그리고 PR 뒤 자동화를 켠 두 번째 이슈를 CI 수정·PR 리뷰·병합까지 실제로 돌려 본다
  * (토큰을 쓴다 — CI 에서는 돌리지 않는다).
- * 사용: bun run issue:smoke [--serve]   (--serve: 끝난 뒤 서버를 띄워 둔다 — 결과를 에이전트 화면으로 본다)
+ * 사용: bun run issue:smoke [--no-review] [--rule] [--serve]
+ *   --no-review: PR 리뷰 수준을 off 로 두고 돈다(CI 통과가 곧 병합 대기 — 3.5.x 와 같은 흐름).
+ *   --rule: PR 리뷰 규칙 스킬(단계 review)을 하나 등록하고 돈다 — 둘째 이슈의 변경이 어기기 쉬운 규칙이라 규칙 차례가 지적하고,
+ *     「리뷰 지적 반영 → CI → 리뷰」 경로가 실제로 돈다(평소 실행은 리뷰가 처음부터 통과해 이 경로를 보지 못한다).
+ *   --serve: 끝난 뒤 서버를 띄워 둔다 — 결과를 에이전트 화면으로 본다.
  *
  * 진짜인 것: 기동 조립(`createServices`)·HTTP API·상태 기계·git(clone·worktree·커밋·푸시)·Claude Code(haiku)·PR 확인 주기(1분).
  * 가짜인 것: GitHub API(이 스크립트가 띄우는 작은 서버 — REST·GraphQL·CI 결과·작업 로그)와 원격 저장소(임시 폴더의 bare 저장소).
@@ -13,6 +17,11 @@
  * (저장소에서 읽을 수 있는 규칙은 haiku 가 미리 지켜 처음 head 가 통과했다 — CHANGELOG 항목 검사도, 워크플로에 적힌
  * eslint `prefer-template` 도. 그러면 CI 수정 경로를 볼 수 없다.)
  * PR 확인 주기는 실제 값(첫 확인 20초 뒤, 그 뒤 60초마다)이라 4) 에 몇 분이 걸린다. 재시작은 같은 프로세스에서 조립을 다시 한다.
+ *
+ * PR 리뷰(기본 — 수준 low): CI 가 통과하면 실제 리뷰 세션(Claude Code 의 `/code-review`, haiku)이 PR 을 리뷰한다. 리뷰가 통과하든
+ * (→ 병합 대기) 지적하든(→ 리뷰 지적 반영 → CI → 리뷰 → 병합 대기) 받는다 — haiku 의 판정은 실행마다 다르다. 확인하는 것:
+ * 리뷰 기록(`pr_review`)이 온전히 돈 `/code-review` 의 것인지, PR 코멘트가 회차마다 하나이고 원문·시나리오가 없는지,
+ * 같은 head 를 두 번 리뷰하지 않는지.
  *
  * 로그인된 Claude Code 가 설치돼 있어야 한다. 임시 폴더에서 돌리고, 끝나면 폴더를 지운다.
  */
@@ -31,6 +40,13 @@ const REPO = 'acme/demo';
 const MODEL = 'haiku';
 const STEP_TIMEOUT_MS = 8 * 60_000;
 const startedAt = Date.now();
+/** PR 리뷰를 돌리는가(`--no-review` 면 리뷰 수준 off). */
+const REVIEW = !process.argv.includes('--no-review');
+/** PR 리뷰 규칙 스킬을 심는가(`--rule`) — 리뷰가 지적하는 경로를 실제로 돌려 보려는 것. */
+const RULE = REVIEW && process.argv.includes('--rule');
+const RULE_BODY = '`greet.js` 가 내보내는 모든 함수는 인자 `name` 이 문자열이 아니면 `TypeError` 를 던져야 한다. 이 변경이 더하거나 고친 함수가 그 확인 없이 `name` 을 쓰면 important 로 짚는다.';
+/** 가짜 GitHub 의 PR 번호는 여기서부터 — 실제 GitHub 처럼 이슈 번호(1·2)와 겹치지 않게(둘 다 `/issues/<번호>/comments` 로 코멘트를 받는다). */
+const FIRST_PR = 101;
 
 const root = mkdtempSync(join(tmpdir(), 'dev-agent-issue-smoke-'));
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
@@ -199,7 +215,7 @@ github.serve(async (req) => {
   }
   if (req.method === 'POST' && path === `/repos/${REPO}/pulls`) {
     const pr: FakePull = {
-      number: pulls.length + 1,
+      number: FIRST_PR + pulls.length,
       head: String(body?.head ?? ''),
       base: String(body?.base ?? ''),
       draft: body?.draft === true,
@@ -250,7 +266,7 @@ github.serve(async (req) => {
     return reply(is ?? {});
   }
   if (req.method === 'POST') {
-    return reply({}, 201); // 이슈 코멘트
+    return reply({}, 201); // 이슈·PR 코멘트(`requests` 에 남는다)
   }
   if (req.method !== 'GET') {
     return reply({ message: 'Not Found' }, 404);
@@ -376,9 +392,23 @@ interface SessionJson {
   ciState: string | null;
   ciDetail: string | null;
   ciFixRounds: number;
+  reviewFixRounds: number;
   waitReason: string | null;
   mergeKind: string | null;
   mergeSha: string | null;
+}
+
+/** 세션 상세의 PR 리뷰 한 회차(`api/agent.ts` 의 `PrReviewView` 중 보는 것만). */
+interface ReviewJson {
+  round: number;
+  headSha: string;
+  engine: string;
+  level: string;
+  ranOk: boolean;
+  why: string | null;
+  verdict: string;
+  findings: { file: string; severity: string; summary: string; scenario: string | null; inRange: boolean; disposition: string | null }[];
+  raw: string | null;
 }
 
 interface EventJson {
@@ -392,6 +422,18 @@ let watching = 1;
 
 async function session(id = 1): Promise<SessionJson | null> {
   return (await api('GET', `/api/agent/sessions/${id}?limit=1`)).session;
+}
+
+async function reviewsOf(id: number): Promise<ReviewJson[]> {
+  return (await api('GET', `/api/agent/sessions/${id}?limit=1`)).reviews;
+}
+
+/** 가짜 GitHub 가 받은 PR 코멘트 중 리뷰 코멘트의 본문. */
+function reviewComments(prNumber: number): string[] {
+  return requests
+    .filter((r) => r.method === 'POST' && r.path === `/repos/${REPO}/issues/${prNumber}/comments`)
+    .map((r) => String(r.body?.body ?? ''))
+    .filter((b) => b.includes('Dev Agent 리뷰'));
 }
 
 async function events(id: number): Promise<EventJson[]> {
@@ -473,33 +515,40 @@ try {
     check('Draft PR 을 만들었다', pull !== undefined && pull.body?.draft === true && pull.body.base === 'main' && pull.body.head === branch);
     check('PR 제목은 Draft: 로 시작한다', String(pull?.body?.title ?? '').startsWith('Draft: '), String(pull?.body?.title ?? ''));
     check('이슈에 코멘트를 남겼다', requests.some((p) => p.method === 'POST' && p.path === `/repos/${REPO}/issues/1/comments`));
-    check('세션에 PR 주소가 남았다', s.prUrl === `https://github.example/${REPO}/pull/1`);
+    check('세션에 PR 주소가 남았다', s.prUrl === `https://github.example/${REPO}/pull/${FIRST_PR}`);
     check('자동화를 끈 세션은 CI 를 지켜보지 않는다', s.prAutomation === false && s.headSha === null && s.ciState === null);
     check('작업트리를 치웠다', !existsSync(join(home, 'work', 'acme__demo__wt', 'issue-1')));
     const committed = await api('GET', '/api/agent/sessions/1/diff');
     check('푸시 뒤에는 커밋 diff 를 보여 준다', committed.available === true && String(committed.diff).includes('Hello'));
   }
 
-  console.log('4) PR 뒤 자동화: 일반 PR → CI 실패 → 같은 세션이 고침 → CI 통과 → 병합 대기 → 재시작 → 병합');
+  console.log(`4) PR 뒤 자동화: 일반 PR → CI 실패 → 같은 세션이 고침 → CI 통과 → ${REVIEW ? 'PR 리뷰 → ' : ''}병합 대기 → 재시작 → 병합`);
   const on = await api('POST', '/api/issue-automation', { which: 'pr', on: 'true' });
   check('PR 뒤 자동화를 켠다', on.ok === true && String(on.result).startsWith('PR 뒤 자동화 켬'), on.result);
+  const level = await api('POST', '/api/issue-automation', { which: 'reviewLevel', value: REVIEW ? 'low' : 'off' });
+  check(`PR 리뷰 수준을 ${REVIEW ? 'low' : 'off'} 로 둔다`, level.ok === true && (await api('GET', '/api/issue-automation')).reviewLevel === (REVIEW ? 'low' : 'off'), level.result);
+  if (RULE) {
+    const saved = await api('POST', '/api/skills', { name: 'smoke-review-rule', description: 'smoke: PR 리뷰 규칙', body: RULE_BODY, stages: 'review', enabled: 'true' });
+    check('PR 리뷰 규칙 스킬을 등록한다(단계 review)', saved.ok === true, saved.result);
+  }
   issues.push(ISSUE2);
   const scan2 = await api('POST', `/api/issues-command?cmd=${encodeURIComponent('스캔')}`);
   // 주기 스캔(2분)이 먼저 집었을 수도 있다 — 그때는 0건이고 세션은 이미 있다
   const ov2 = await api('GET', '/api/agent/overview');
   const id2: number = (ov2.sessions as SessionJson[]).find((x) => x.issueNumber === 2)?.id ?? 2;
   check('두 번째 이슈를 큐에 넣는다', scan2.result === '이슈 스캔 완료 — 1건 큐 추가.' || (ov2.sessions as SessionJson[]).some((x) => x.issueNumber === 2), scan2.result);
-  let t = await waitFor(['DESIGN_WAIT', 'REVIEW_WAIT', 'CI_WAIT', 'PR_FIXING', 'MERGE_WAIT'], id2);
+  const PR_STAGE = ['CI_WAIT', 'PR_REVIEWING', 'PR_FIXING', 'MERGE_WAIT'];
+  let t = await waitFor(['DESIGN_WAIT', 'REVIEW_WAIT', ...PR_STAGE], id2);
   if (t.state === 'DESIGN_WAIT') {
     await api('POST', '/api/issues-reply', { text: '진행', sessionId: String(id2) });
-    t = await waitFor(['REVIEW_WAIT', 'CI_WAIT', 'PR_FIXING', 'MERGE_WAIT'], id2);
+    t = await waitFor(['REVIEW_WAIT', ...PR_STAGE], id2);
   }
   if (t.state === 'REVIEW_WAIT') {
     await api('POST', '/api/issues-reply', { text: '진행', sessionId: String(id2) });
     // PR 확인은 1분마다라, 푸시 직후 확인이 돌면 CI_WAIT 를 1초 안에 지나칠 수 있다
-    t = await waitFor(['CI_WAIT', 'PR_FIXING', 'MERGE_WAIT'], id2);
+    t = await waitFor(PR_STAGE, id2);
   }
-  check('PR 을 올리고 CI 를 지켜본다(PR 단계)', ['CI_WAIT', 'PR_FIXING', 'MERGE_WAIT'].includes(t.state) && t.prAutomation, `${t.state} ${t.lastError ?? ''}`);
+  check('PR 을 올리고 CI 를 지켜본다(PR 단계)', PR_STAGE.includes(t.state) && t.prAutomation, `${t.state} ${t.lastError ?? ''}`);
   const pr2 = pulls.find((p) => p.number === t.prNumber);
   const firstHead = pr2?.firstHead ?? '';
   check('Draft 가 아닌 PR', pr2 !== undefined && !pr2.draft && pr2.base === 'main', pr2 === undefined ? '' : `#${pr2.number} ${pr2.head} → ${pr2.base}`);
@@ -535,21 +584,97 @@ try {
       check('수정 커밋의 head 로 CI 를 다시 기다린다', t.headSha !== firstHead && t.headSha === headOf(pr2), t.headSha ?? '');
       await restart();
       const r = await session(id2);
-      check('CI_WAIT 에서 재시작해도 세션이 남는다', r !== null && (r.state === 'CI_WAIT' || r.state === 'MERGE_WAIT') && r.headSha === t.headSha, r?.state ?? '없음');
+      check('CI_WAIT 에서 재시작해도 세션이 남는다', r !== null && ['CI_WAIT', 'PR_REVIEWING', 'MERGE_WAIT'].includes(r.state) && r.headSha === t.headSha, r?.state ?? '없음');
     } else {
       console.log('    (CI_WAIT 를 1초 안에 지나쳐 이번에는 CI_WAIT 재시작을 건너뜀)');
     }
   }
-  t = await waitFor(['MERGE_WAIT'], id2, 4 * 60_000);
-  check('CI 통과 → 병합 대기', t.state === 'MERGE_WAIT' && t.waitReason === 'CI 통과 — 리뷰 미구현, 사람 확인', t.waitReason ?? t.lastError ?? '');
+  // 리뷰가 지적하면 리뷰 지적 반영 → CI → 리뷰를 한 바퀴(상한까지 두 바퀴) 더 돈다(바퀴마다 확인 주기 1분 × 2 + 세션들).
+  // 리뷰 지적 반영 커밋이 가짜 CI 의 머리글 검사에 다시 걸리면 CI 수정도 한 번 더 돈다
+  t = await waitFor(['MERGE_WAIT'], id2, REVIEW ? 20 * 60_000 : 4 * 60_000);
+  // haiku 의 리뷰 판정은 흔들린다: 처음부터 통과하기도, 지적 → 수정 → 통과하기도, 끝까지 지적해(상한·반박) 사람에게 넘어가기도 한다.
+  // 셋 다 흐름은 온전히 돈 것이다 — 리뷰가 지적한 적이 있으면 「리뷰 지적으로 사람에게」도 받는다
+  const reviewPassed = t.waitReason === 'CI·리뷰 통과 — 자동 병합 미구현, 사람 확인';
+  const reviewHandedOver =
+    REVIEW && !reviewPassed && [/^리뷰 지적 — 자동 수정 \d+회를 다 씀$/, /^리뷰 지적에 반박 — 사람 판단: /, /^같은 리뷰 지적에 앞서 반박함 — 사람 판단$/].some((re) => re.test(t.waitReason ?? ''));
+  /** 리뷰가 지적한 회차가 있었다 — 그러면 리뷰 지적 반영 커밋이 CI 에 다시 걸려 CI 수정이 한 번 더 돌았을 수 있다 */
+  let reviewFailedRounds = 0;
+  if (REVIEW) {
+    check('CI 통과 → PR 리뷰 → 병합 대기(리뷰 통과, 또는 리뷰 지적으로 사람에게)', t.state === 'MERGE_WAIT' && (reviewPassed || reviewHandedOver), t.waitReason ?? t.lastError ?? '');
+    if (reviewHandedOver) {
+      console.log(`    (리뷰가 끝까지 지적해 사람에게 넘어감 — ${t.waitReason ?? ''})`);
+    }
+  } else {
+    check('CI 통과 → 병합 대기(리뷰 꺼짐)', t.state === 'MERGE_WAIT' && t.waitReason === 'CI 통과 — 리뷰 꺼짐, 사람 확인', t.waitReason ?? t.lastError ?? '');
+  }
 
   if (t.state === 'MERGE_WAIT' && pr2 !== undefined) {
-    check('CI 수정 1회', t.ciFixRounds === 1 && t.ciState === 'success', `${t.ciFixRounds}회 ${t.ciState}`);
+    const reviews = await reviewsOf(id2);
+    const comments = reviewComments(pr2.number);
+    if (!REVIEW) {
+      check('리뷰를 껐으면 리뷰 기록·리뷰 코멘트가 없다', reviews.length === 0 && comments.length === 0, `기록 ${reviews.length} · 코멘트 ${comments.length}`);
+    } else {
+      const evs = await events(id2);
+      const last = reviews[0];
+      console.log(`    리뷰 ${reviews.length}회차: ${[...reviews].reverse().map((r) => `${r.round}회차 ${r.engine}/${r.level} ${r.verdict}(지적 ${r.findings.length})`).join(' → ')}`);
+      check('리뷰 기록이 있다(pr_review)', reviews.length >= 1, `${reviews.length}행`);
+      // /code-review 가 범위 diff 를 읽지 못하고 끝나면 엔진이 내장 리뷰어로 대신한다 — 그것도 온전한 리뷰다
+      check(
+        '리뷰가 온전히 돌았다(/code-review 또는 내장 리뷰어)',
+        reviews.every((r) => (r.engine === 'code-review' || r.engine === 'builtin') && r.ranOk && (r.verdict === 'pass' || r.verdict === 'fail')),
+        reviews.map((r) => `${r.engine} ${r.ranOk} ${r.verdict} ${r.why ?? ''}`).join(' / '),
+      );
+      // 마지막 리뷰는 지금 head 의 것이다: 통과로 끝났으면 통과, 리뷰 지적으로 사람에게 넘어갔으면 그 지적
+      check(
+        reviewHandedOver ? '마지막 리뷰는 지금 head 의 지적이다(사람에게 넘어감)' : '마지막 리뷰는 지금 head 를 통과시켰다',
+        last !== undefined && last.verdict === (reviewHandedOver ? 'fail' : 'pass') && last.headSha === t.headSha,
+        `${last?.verdict ?? '-'} ${last?.headSha.slice(0, 7) ?? ''}`,
+      );
+      check('같은 head 를 두 번 리뷰하지 않았다', new Set(reviews.map((r) => r.headSha)).size === reviews.length, reviews.map((r) => r.headSha.slice(0, 7)).join(', '));
+      check('회차 번호가 1부터 이어진다', reviews.map((r) => r.round).join(',') === reviews.map((_, i) => reviews.length - i).join(','), reviews.map((r) => r.round).join(','));
+      check('활동 로그: PR 리뷰 1회차', evs.some((e) => (e.message ?? '').startsWith('▶ PR 리뷰 1회차 시작')) && evs.some((e) => (e.message ?? '').startsWith('■ PR 리뷰 1회차 완료')));
+      check('PR 코멘트가 회차마다 하나', comments.length === reviews.length && comments.every((b) => b.startsWith('🤖 **Dev Agent 리뷰 ')), `코멘트 ${comments.length} · 회차 ${reviews.length}`);
+      // 원문·실패 시나리오는 화면에만 있다 — PR 코멘트에는 요약의 첫 문장만 나간다
+      const leaked = reviews.flatMap((r) => [
+        ...(r.raw !== null && r.raw.trim().length > 60 ? [r.raw.trim()] : []),
+        ...r.findings.flatMap((f) => (f.scenario !== null && f.scenario.trim().length > 30 ? [f.scenario.trim()] : [])),
+      ]);
+      check('PR 코멘트에 원문·시나리오가 없다', leaked.every((text) => comments.every((b) => !b.includes(text.slice(0, 80)))), `견준 글 ${leaked.length}개`);
+      check('PR 코멘트에 이 PC 의 경로가 없다', comments.every((b) => !b.includes(root) && !b.includes(home)));
+      const failed = reviews.filter((r) => r.verdict === 'fail');
+      reviewFailedRounds = failed.length;
+      if (failed.length === 0) {
+        console.log('    (리뷰가 처음부터 통과 — 이번에는 리뷰 지적 반영 경로를 보지 못함)');
+        check('리뷰 지적 수정 회차 0', t.reviewFixRounds === 0, String(t.reviewFixRounds));
+      } else {
+        const subjects = git(origin, 'log', '--format=%s', `main..${pr2.head}`).split('\n');
+        // 수정으로 넘긴 리뷰 행에는 처리(고침·반박)가 적힌다. 상한에 닿아 사람에게 넘어간 마지막 지적은 수정으로 넘기지 않았으니 처리가 없다
+        const handled = failed.filter((r) => r.findings.some((f) => f.disposition === 'fix' || f.disposition === 'rebutted'));
+        const fixedRows = failed.filter((r) => r.findings.some((f) => f.disposition === 'fix'));
+        const dispositions = failed.map((r) => r.findings.map((f) => f.disposition ?? '-').join(',')).join(' / ');
+        check('리뷰 지적을 같은 수정 세션에 넘겼다(회차 = 처리를 적은 리뷰 행)', t.reviewFixRounds >= 1 && t.reviewFixRounds <= failed.length && handled.length === t.reviewFixRounds, `${t.reviewFixRounds}회 · 지적한 리뷰 ${failed.length}회 · 처리 ${dispositions}`);
+        if (fixedRows.length > 0) {
+          check('고친 지적은 커밋을 더했다', subjects.includes('fix: 리뷰 지적 반영 (#2, 1회차)'), subjects.join(' | '));
+        } else {
+          console.log('    (수정 세션이 지적에 반박만 함 — 이번에는 리뷰 지적 반영 커밋이 없음)');
+        }
+        check('활동 로그: 리뷰 지적 반영 1회차(세션 이어서)', evs.some((e) => (e.message ?? '').startsWith('▶ 리뷰 지적 반영 1회차 시작') && (e.message ?? '').includes('세션 이어서')));
+      }
+    }
+  }
+
+  if (t.state === 'MERGE_WAIT' && pr2 !== undefined) {
+    // 리뷰 지적 반영 커밋이 가짜 CI 의 머리글 검사에 다시 걸리면 CI 수정이 한 번 더 돈다 — 지적 경로가 돌았으면 1회 이상을 받는다
+    check(
+      reviewFailedRounds > 0 ? 'CI 수정 1회 이상(리뷰 지적 반영 뒤 다시 걸렸을 수 있다)' : 'CI 수정 1회',
+      (reviewFailedRounds > 0 ? t.ciFixRounds >= 1 : t.ciFixRounds === 1) && t.ciState === 'success',
+      `${t.ciFixRounds}회 ${t.ciState}`,
+    );
     check('세션의 head 가 원격 PR 브랜치 head 다', t.headSha === headOf(pr2), t.headSha ?? '');
     const count = Number(git(origin, 'rev-list', '--count', `main..${pr2.head}`).trim());
     check('같은 브랜치에 커밋을 더했다(강제 푸시 없이)', count >= 2 && gitOk(origin, 'merge-base', '--is-ancestor', firstHead, pr2.head), `커밋 ${count}개`);
-    const subject = git(origin, 'log', '-1', '--format=%s', pr2.head).trim();
-    check('CI 수정 커밋 메시지', subject === 'fix: CI 실패 수정 (#2, 1회차)', subject);
+    const subjects = git(origin, 'log', '--format=%s', `main..${pr2.head}`).trim().split('\n');
+    check('CI 수정 커밋 메시지', subjects.includes('fix: CI 실패 수정 (#2, 1회차)'), subjects.join(' | '));
     check('수정 세션이 로그에 적힌 머리글을 넣었다', policyErrors(headOf(pr2)).length === 0, git(origin, 'show', `${headOf(pr2)}:greet.js`).split('\n')[0] ?? '');
     check('같은 수정 세션을 이어 썼다', fixSession !== null && t.claudeSessionId === fixSession);
     const evs = await events(id2);
@@ -569,6 +694,11 @@ try {
     await Bun.sleep(25_000);
     const kept = await session(id2);
     check('MERGE_WAIT 에서 재시작해도 병합 대기가 남는다', kept?.state === 'MERGE_WAIT' && kept.headSha === t.headSha && kept.waitReason === t.waitReason, kept?.state ?? '없음');
+    if (REVIEW) {
+      // 재시작 뒤의 확인이 같은 head 를 다시 리뷰하지 않는다
+      const after = await reviewsOf(id2);
+      check('재시작 뒤에도 리뷰를 다시 돌리지 않는다', after.length === reviewComments(pr2.number).length && new Set(after.map((r) => r.headSha)).size === after.length, `${after.length}행`);
+    }
     check('재시작 뒤 새 조립이 PR 을 다시 확인했다', graphqlAuth.length > before, `${graphqlAuth.length - before}회`);
     check('활동 로그: 재기동 뒤 이어 감', (await events(id2)).some((e) => (e.message ?? '').startsWith('봇 재기동 — PR 확인·병합 대기를 이어 갑니다')));
 

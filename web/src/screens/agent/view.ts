@@ -1,4 +1,4 @@
-import type { AgentDiff, AgentOverview, CiCheckView, CiDetail, IssueSessionView, OpenIssueItem, OpenIssueList, RunningInfo } from '@api/agent.ts';
+import type { AgentDiff, AgentOverview, CiCheckView, CiDetail, IssueSessionView, OpenIssueItem, OpenIssueList, PrReviewView, RunningInfo } from '@api/agent.ts';
 import type { IssueEventView } from '@api/common.ts';
 import { RESEARCH_EVENT_BASE } from '@api/research.ts';
 import type { RepoListItem } from '@api/settings.ts';
@@ -20,19 +20,23 @@ export const STEPS: readonly { readonly k: string; readonly n: string; readonly 
   { k: 'DONE', n: '완료' },
 ];
 export const ORDER: Readonly<Record<string, number>> = { NEW: 0, PREPARING: 1, ANALYZING: 1, READY: 2, DESIGN_WAIT: 2, FIXING: 3, VERIFYING: 4, REVIEW_WAIT: 5, PUSHING: 6, DONE: 7 };
-/** PR 뒤 자동화를 켠 세션의 스테퍼(§7): … 푸시 · PR → CI(↔ PR 수정, 「n회차」) → 병합 확인 → 완료. 리뷰 칸은 3단계에서. */
+/**
+ * PR 뒤 자동화를 켠 세션의 스테퍼(§7, 열 칸): … 푸시 · PR → CI(↔ PR 수정, 「n회차」) → 리뷰(3.6.0, 「n회차」) → 병합 확인 → 완료.
+ * 리뷰 수준이 「끔」이거나 CI 가 통과하지 못해 리뷰 없이 병합 대기로 간 세션은 리뷰 칸을 시간 없이 지나간다(자동으로 넘어간 설계 확인 칸과 같다).
+ */
 export const PR_STEPS: readonly { readonly k: string; readonly n: string; readonly wait?: true }[] = [
   ...STEPS.slice(0, -1),
   { k: 'CI_WAIT', n: 'CI' },
+  { k: 'PR_REVIEWING', n: '리뷰' },
   { k: 'MERGE_WAIT', n: '병합 확인', wait: true },
   { k: 'DONE', n: '완료' },
 ];
-export const PR_ORDER: Readonly<Record<string, number>> = { ...ORDER, CI_WAIT: 7, PR_FIXING: 7, MERGE_WAIT: 8, MERGING: 8, DONE: 9 };
-/** 스테퍼에서 다른 칸에 함께 드는 상태: PR 수정은 CI 칸, 병합 중은 병합 확인 칸. */
+export const PR_ORDER: Readonly<Record<string, number>> = { ...ORDER, CI_WAIT: 7, PR_FIXING: 7, PR_REVIEWING: 8, MERGE_WAIT: 9, MERGING: 9, DONE: 10 };
+/** 스테퍼에서 다른 칸에 함께 드는 상태: PR 수정(CI 실패·리뷰 지적·피드백)은 CI 칸, 병합 중은 병합 확인 칸. */
 const STEP_OF_STATE: Readonly<Record<string, string>> = { PR_FIXING: 'CI_WAIT', MERGING: 'MERGE_WAIT' };
-const PR_STATES: ReadonlySet<string> = new Set(['CI_WAIT', 'PR_FIXING', 'MERGE_WAIT', 'MERGING']);
+const PR_STATES: ReadonlySet<string> = new Set(['CI_WAIT', 'PR_REVIEWING', 'PR_FIXING', 'MERGE_WAIT', 'MERGING']);
 
-type StepSession = Pick<IssueSessionView, 'state'> & Partial<Pick<IssueSessionView, 'prAutomation' | 'ciFixRounds'>>;
+type StepSession = Pick<IssueSessionView, 'state'> & Partial<Pick<IssueSessionView, 'prAutomation' | 'ciFixRounds' | 'reviewFixRounds'>>;
 
 /** 세션의 스테퍼 칸과 순서. PR 뒤 자동화를 켜고 PR 을 올린 세션(PUSHING 에서 떠 둔 `prAutomation`)만 긴 스테퍼다. */
 export function stepsFor(s: StepSession): { readonly steps: typeof STEPS; readonly order: Readonly<Record<string, number>> } {
@@ -144,6 +148,8 @@ export interface SessionData {
    * 실시간 이벤트는 커서를 옮기지 않는다 — 조회 중에 놓친 이벤트가 있어도 다음 조회가 메운다.
    */
   readonly lastEventId: number;
+  /** PR 리뷰 기록(최근 순 — 세션 상세 응답의 것 그대로). 조회할 때마다 통째로 바꾼다 */
+  readonly reviews: readonly PrReviewView[];
 }
 
 /**
@@ -171,8 +177,16 @@ export function byId(events: readonly IssueEventView[]): IssueEventView[] {
  * 조회 결과를 합친다. 같은 세션이면 가지고 있던 이벤트(실시간으로 받은 것 포함)와 섞어 id 순으로 — 다시 연결된 뒤 밀린 이벤트를
  * 읽어 와도 그 사이 실시간으로 먼저 온 것보다 앞에 놓인다. `full` 이면 조회 결과가 기준이고, 가지고 있던 것 중 조회 범위 밖
  * (받은 가장 큰 id 보다 새 것)만 남긴다. 다른 세션이면 새로 시작한다.
+ * 리뷰 기록(`reviews`)은 응답의 것으로 통째로 바꾼다(증분이 없다 — 최근 20건). 응답에 없으면(배열이 아님) 같은 세션의 것을 그대로 둔다.
  */
-export function mergeSession(prev: SessionData | null, id: number, session: IssueSessionView, events: readonly IssueEventView[], full: boolean): SessionData {
+export function mergeSession(
+  prev: SessionData | null,
+  id: number,
+  session: IssueSessionView,
+  events: readonly IssueEventView[],
+  full: boolean,
+  reviews?: readonly PrReviewView[] | null,
+): SessionData {
   const same = prev !== null && prev.id === id;
   const fetchedMax = events.reduce((a, e) => Math.max(a, e.id), 0);
   let merged: IssueEventView[];
@@ -184,7 +198,7 @@ export function mergeSession(prev: SessionData | null, id: number, session: Issu
     merged = byId([...prev.events, ...events]);
   }
   const lastEventId = Math.max(fetchedMax, same && !full ? prev.lastEventId : 0);
-  return { id, session, events: merged, lastEventId };
+  return { id, session, events: merged, lastEventId, reviews: Array.isArray(reviews) ? reviews : same ? prev.reviews : [] };
 }
 
 /** 실시간 이벤트를 더한다(이 세션의 것이 아니거나 이미 있으면 그대로 돌려준다). 조회 커서는 옮기지 않는다. */
@@ -231,11 +245,18 @@ export interface StepModel {
 
 /**
  * 「▶ <작업> 시작 (model/effort, …)」 의 작업 이름으로 단계를 정한다(분석·선분석·재설계 → 분석, 수정 → 코드 수정, 리뷰 → 검증,
- * PR 수정(CI 수정·PR 피드백·PR 검사) → CI).
+ * PR 리뷰(「PR 리뷰 n회차」) → 리뷰, PR 수정(CI 수정·리뷰 지적 반영·PR 피드백·PR 검사) → CI).
+ * PR 단계의 이름은 앞머리로만 본다(뒤의 회차·덧붙임 글자가 달라져도 같은 칸) — 「리뷰」·「수정」 낱말 규칙보다 먼저.
  */
 export function stepOfLabel(label: string): string | null {
-  if (/^(CI 수정|PR 피드백|PR 검사)/.test(label)) {
-    return 'CI_WAIT'; // PR 수정(S11 의 이름) — 「수정」 글자에 끌려 코드 수정 칸으로 가지 않게 맨 앞에서
+  if (/^PR 리뷰/.test(label)) {
+    return 'PR_REVIEWING'; // 「리뷰」 글자에 끌려 검증 칸(독립 리뷰어)으로 가지 않게
+  }
+  if (/^(CI 수정|리뷰 지적|PR 피드백|PR 검사)/.test(label)) {
+    return 'CI_WAIT'; // PR 수정(S11 의 이름) — 「수정」·「리뷰」 글자에 끌려 코드 수정·검증 칸으로 가지 않게 맨 앞에서
+  }
+  if (/^설계 수정/.test(label)) {
+    return 'ANALYZING'; // 재설계(「설계 수정 n」) — 「수정」 글자에 끌려 코드 수정 칸으로 가지 않게
   }
   if (/리뷰/.test(label)) {
     return 'VERIFYING';
@@ -286,16 +307,37 @@ export interface StepView {
   readonly du: string;
   /** 단계에서 쓴 모델(노드 툴팁) */
   readonly title: string | null;
-  /** CI 칸의 「n회차」 — 걸린 시간 아래에 그린다(노드 위는 아바타가 서는 자리). 없으면 '' */
+  /** CI 칸(자동 PR 수정 회차)·리뷰 칸(리뷰 회차)의 「n회차」 — 걸린 시간 아래에 그린다(노드 위는 아바타가 서는 자리). 없으면 '' */
   readonly round: string;
+}
+
+/**
+ * 지금까지의 리뷰 회차: 리뷰 기록(`pr_review` 행)의 가장 큰 회차와 활동 줄 「▶ PR 리뷰 n회차 시작」의 가장 큰 n 중 큰 쪽.
+ * 기록은 리뷰가 끝난 뒤에 생기므로 도는 중인 회차는 활동 줄에서 읽는다. 없으면 0.
+ */
+export function reviewRound(events: readonly Pick<IssueEventView, 'kind' | 'message'>[], reviews: readonly Pick<PrReviewView, 'round'>[] = []): number {
+  let n = reviews.reduce((a, r) => Math.max(a, Number.isInteger(r.round) ? r.round : 0), 0);
+  for (const e of events) {
+    const m = e.kind === 'CLAUDE' ? /^▶\s*PR 리뷰\s*(\d+)\s*회차/.exec(e.message ?? '') : null;
+    if (m !== null) {
+      n = Math.max(n, Number(m[1]));
+    }
+  }
+  return n;
 }
 
 /**
  * 스테퍼: 단계마다 상태·머문 시간·쓴 모델, 진행선 비율(0~1). 머문 시간은 상태 이벤트(STATE — `detail` 이 상태, 없으면 글의 → 뒤)
  * 사이의 간격이고, 진행 중인 마지막 단계는 지금까지. 실패·중단이면 실패한 단계에 ! 를 단다.
- * 칸은 세션마다 다르다(`stepsFor` — PR 뒤 자동화 세션은 CI·병합 확인 칸이 더 있다). PR 수정에 머문 시간은 CI 칸에 든다.
+ * 칸은 세션마다 다르다(`stepsFor` — PR 뒤 자동화 세션은 CI·리뷰·병합 확인 칸이 더 있다). PR 수정에 머문 시간은 CI 칸에 든다.
+ * 「n회차」: CI 칸은 자동 PR 수정 회차(CI 수정 + 리뷰 지적 반영), 리뷰 칸은 리뷰 회차(`reviews` — 세션 상세의 리뷰 기록, 없으면 활동 줄만 본다).
  */
-export function stepsView(s: StepSession, events: readonly Pick<IssueEventView, 'kind' | 'message' | 'detail' | 'createdAt'>[], now: number): { readonly steps: StepView[]; readonly progress: number } {
+export function stepsView(
+  s: StepSession,
+  events: readonly Pick<IssueEventView, 'kind' | 'message' | 'detail' | 'createdAt'>[],
+  now: number,
+  reviews: readonly Pick<PrReviewView, 'round'>[] = [],
+): { readonly steps: StepView[]; readonly progress: number } {
   const { steps: list, order } = stepsFor(s);
   const cur = order[s.state] ?? 0;
   const terminal = s.state === 'FAILED' || s.state === 'ABORTED';
@@ -322,6 +364,8 @@ export function stepsView(s: StepSession, events: readonly Pick<IssueEventView, 
   }
   const failOrder = failAt === null ? null : (order[failAt] ?? null);
   const models = stepModels(events);
+  const fixRounds = (s.ciFixRounds ?? 0) + (s.reviewFixRounds ?? 0);
+  const reviewed = list === PR_STEPS ? reviewRound(events, reviews) : 0;
   const steps = list.map((x, i): StepView => {
     const o = order[x.k] ?? 0;
     let cls = '';
@@ -342,18 +386,25 @@ export function stepsView(s: StepSession, events: readonly Pick<IssueEventView, 
     }
     const m = models.get(x.k);
     const ms = spent.get(x.k);
-    const round = x.k === 'CI_WAIT' && (s.ciFixRounds ?? 0) > 0 ? `${s.ciFixRounds}회차` : '';
-    return { k: x.k, n: x.n, cls, mark, du: ms ? dur(ms) : '', title: m === undefined ? null : `${m.model} / ${m.effort} · ${m.runs}회 실행`, round };
+    if (x.k === 'PR_REVIEWING' && cls === 'done' && ms === undefined && reviewed === 0) {
+      // 리뷰 없이 지나갔다(CI 수정 상한·충돌·리뷰 끔·설정 파일·크기 …) — ✓ 는 「리뷰 통과」로 읽힌다
+      cls = 'done skip';
+      mark = '–';
+    }
+    const n = x.k === 'CI_WAIT' ? fixRounds : x.k === 'PR_REVIEWING' ? reviewed : 0;
+    const round = n > 0 ? `${n}회차` : '';
+    const title = cls === 'done skip' ? '리뷰하지 않고 지나감' : m === undefined ? null : `${m.model} / ${m.effort} · ${m.runs}회 실행`;
+    return { k: x.k, n: x.n, cls, mark, du: ms ? dur(ms) : '', title, round };
   });
   const segs = list.length - 1;
   const prog = s.state === 'DONE' ? segs : Math.max(0, Math.min(segs, terminal ? (failOrder !== null ? failOrder - 1 : 0) : cur - 1));
   return { steps, progress: prog / segs };
 }
 
-export const STAGE_KO: Readonly<Record<string, string>> = { ANALYZE: '기획 · 분석/설계', FIX: '개발 · 코드 수정', VERIFY: '테스트 · 독립 리뷰' };
-const STAGE_STEP: Readonly<Record<string, string>> = { ANALYZE: 'ANALYZING', FIX: 'FIXING', VERIFY: 'VERIFYING' };
-/** 단계별 통상 소요(분석 6분·개발 40분·검증 8분) — 지나면 85% 근처에서 멈춘다 */
-const STAGE_TAU: Readonly<Record<string, number>> = { ANALYZE: 6 * 60e3, FIX: 40 * 60e3, VERIFY: 8 * 60e3 };
+export const STAGE_KO: Readonly<Record<string, string>> = { ANALYZE: '기획 · 분석/설계', FIX: '개발 · 코드 수정', VERIFY: '테스트 · 독립 리뷰', REVIEW: '리뷰 · PR 리뷰' };
+const STAGE_STEP: Readonly<Record<string, string>> = { ANALYZE: 'ANALYZING', FIX: 'FIXING', VERIFY: 'VERIFYING', REVIEW: 'PR_REVIEWING' };
+/** 단계별 통상 소요(분석 6분·개발 40분·검증 8분·PR 리뷰 3분) — 지나면 85% 근처에서 멈춘다 */
+const STAGE_TAU: Readonly<Record<string, number>> = { ANALYZE: 6 * 60e3, FIX: 40 * 60e3, VERIFY: 8 * 60e3, REVIEW: 3 * 60e3 };
 
 export interface RiderView {
   /** run(실행 중 — 통통 튄다) · idle(확인 대기 — 조는 모습) */
@@ -377,9 +428,11 @@ export function riderView(s: StepSession, ri: RunningInfo | null, events: readon
     return null;
   }
   const { steps: list, order } = stepsFor(s);
-  // PR 수정의 실행 단계는 FIX 지만 아바타는 CI 칸에 선다
-  const stepKey = s.state === 'PR_FIXING' ? 'CI_WAIT' : ri === null ? undefined : STAGE_STEP[ri.stage];
-  let idx = stepKey !== undefined ? list.findIndex((x) => x.k === stepKey) : (order[s.state] || 1) - 1;
+  // PR 수정의 실행 단계는 FIX(봇 검사 뒤의 재수정 포함)지만 아바타는 CI 칸에, PR 리뷰는 어느 차례든 리뷰 칸에 선다.
+  // 실행 단계의 칸이 이 세션의 스테퍼에 없으면(-1) 상태의 칸으로
+  const stepKey = s.state === 'PR_FIXING' ? 'CI_WAIT' : s.state === 'PR_REVIEWING' ? 'PR_REVIEWING' : ri === null ? undefined : STAGE_STEP[ri.stage];
+  const byStage = stepKey !== undefined ? list.findIndex((x) => x.k === stepKey) : -1;
+  let idx = byStage >= 0 ? byStage : (order[s.state] || 1) - 1;
   idx = Math.max(0, Math.min(list.length - 1, idx));
   const used = [...stepModels(events).values()];
   const model = ri !== null ? ri.model : (used[used.length - 1]?.model ?? 'opus');
@@ -615,7 +668,7 @@ export function prView(s: IssueSessionView, now: number): PrView | null {
     url: httpUrl(s.prUrl),
     title: `PR #${s.prNumber ?? '?'} · ${s.branchName ?? '?'} → ${s.baseBranch ?? s.defaultBranch ?? '?'}`,
     head: sha7(s.headSha),
-    ci: s.prAutomation && s.ciFixRounds > 0 ? `${ci} · 자동 수정 ${s.ciFixRounds}회` : ci,
+    ci: s.prAutomation && s.ciFixRounds > 0 ? `${ci} · CI 수정 ${s.ciFixRounds}회` : ci,
     ciCls,
     since: s.prAutomation && s.ciSince ? `${fmt(s.ciSince)} (${ago(s.ciSince, now)})` : null,
     presence: d?.presence ? `${PRESENCE[d.presence.kind] ?? d.presence.kind}${d.presence.names.length ? `: ${d.presence.names.join(', ')}` : ''}` : null,
@@ -627,6 +680,118 @@ export function prView(s: IssueSessionView, now: number): PrView | null {
     reason: s.state === 'MERGE_WAIT' ? s.waitReason : null,
     merged: s.mergeKind !== null ? `${MERGE_KIND[s.mergeKind] ?? s.mergeKind} · ${sha7(s.mergeSha)}${s.mergedAt ? ` · ${fmt(s.mergedAt)}` : ''}` : null,
   };
+}
+
+// ---------------------------------------------------------------- PR 탭의 「리뷰」 절(3.6.0)
+
+const ENGINE_NAME: Readonly<Record<string, string>> = { 'code-review': '/code-review', builtin: '내장 리뷰어', rules: '맞춤 규칙' };
+/** 심각도 → [글, 색]. important 만 병합을 막는다(판정에 센다). */
+const SEVERITY: Readonly<Record<string, readonly [string, string]>> = {
+  important: ['중요', 'err'],
+  pre_existing: ['기존 버그', 'wait'],
+  nit: ['사소', 'gray'],
+};
+const SEVERITY_RANK: Readonly<Record<string, number>> = { important: 0, pre_existing: 1, nit: 2 };
+const VERDICT: Readonly<Record<string, readonly [string, string]>> = {
+  pass: ['통과', 'ok'],
+  fail: ['지적 있음', 'err'],
+  none: ['판정 없음', 'wait'],
+};
+const DISPOSITION: Readonly<Record<string, readonly [string, string]>> = { fix: ['고침', 'ok'], rebutted: ['반박', 'wait'] };
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : v === null || v === undefined ? '' : String(v));
+const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v : null);
+
+export interface ReviewFindingRow {
+  readonly severity: string;
+  readonly severityCls: string;
+  /** `파일:줄`(줄을 모르면 파일만) */
+  readonly where: string;
+  readonly summary: string;
+  readonly scenario: string | null;
+  /** 주 차례가 아닌 차례가 낸 지적의 이름표(맞춤 규칙). 주 차례면 null */
+  readonly source: string | null;
+  /** 이 PR 이 바꾸지 않은 파일의 지적 — 판정에 세지 않는다(흐리게) */
+  readonly outOfRange: boolean;
+  /** 처리 [글, 색]: 고침 · 반박 · (범위 밖) 세지 않음. 없으면 null */
+  readonly disposition: readonly [string, string] | null;
+}
+
+export interface ReviewRoundView {
+  readonly id: number;
+  /** `리뷰 2회차` */
+  readonly title: string;
+  /** `/code-review · low` */
+  readonly engine: string;
+  readonly sha7: string;
+  readonly headSha: string;
+  /** 지금 head 를 리뷰한 회차인가(아니면 앞 커밋의 리뷰) */
+  readonly current: boolean;
+  readonly verdict: string;
+  readonly verdictCls: string;
+  /** 온전히 돌지 못했다 — `why` 를 경고로 보인다 */
+  readonly incomplete: boolean;
+  readonly why: string | null;
+  /** `지적 3건 · 병합을 막는 지적 1건 · 범위 밖 1건`(지적이 없으면 `지적 없음`) */
+  readonly counts: string;
+  readonly findings: readonly ReviewFindingRow[];
+  readonly rebuttal: string | null;
+  readonly raw: string | null;
+  readonly at: string;
+}
+
+/**
+ * 「PR」 탭의 리뷰 절: 회차마다(최근 위) 머리(엔진/수준·SHA·판정)·지적·반박·원문. 지적은 범위 안의 것을 심각도 순으로 먼저, 범위 밖을 뒤에.
+ * **요약·시나리오·까닭·반박·원문·파일 이름은 모델이 쓴 글이다** — 이 함수는 글자를 그대로 넘기고 HTML 을 만들지 않는다
+ * (화면은 React 의 글 노드로만 그린다). 모양이 다른 값(옛 행·깨진 JSON)은 빈 값으로 읽는다(화면이 내려가지 않게).
+ */
+export function reviewsView(reviews: readonly PrReviewView[] | null | undefined, s: Pick<IssueSessionView, 'headSha'>): ReviewRoundView[] {
+  if (!Array.isArray(reviews)) {
+    return [];
+  }
+  return [...reviews]
+    .filter((r): r is PrReviewView => r !== null && typeof r === 'object')
+    .sort((a, b) => (b.round ?? 0) - (a.round ?? 0) || (b.id ?? 0) - (a.id ?? 0))
+    .map((r): ReviewRoundView => {
+      const raw = Array.isArray(r.findings) ? r.findings.filter((f) => f !== null && typeof f === 'object') : [];
+      const ranked = raw
+        .map((f, i) => ({ f, i, key: (f.inRange === false ? 10 : 0) + (SEVERITY_RANK[f.severity] ?? 3) }))
+        .sort((a, b) => a.key - b.key || a.i - b.i);
+      const findings = ranked.map(({ f }): ReviewFindingRow => {
+        const out = f.inRange === false;
+        const [severity, severityCls] = SEVERITY[f.severity] ?? [str(f.severity) || '?', 'gray'];
+        return {
+          severity,
+          severityCls,
+          where: `${str(f.file) || '(파일 없음)'}${typeof f.line === 'number' ? `:${f.line}` : ''}`,
+          summary: str(f.summary),
+          scenario: strOrNull(f.scenario),
+          source: f.source === 'rules' ? (ENGINE_NAME.rules ?? null) : null,
+          outOfRange: out,
+          disposition: out ? ['세지 않음', 'gray'] : f.disposition ? (DISPOSITION[f.disposition] ?? null) : null,
+        };
+      });
+      const blocking = raw.filter((f) => f.inRange !== false && f.severity === 'important').length;
+      const outside = raw.filter((f) => f.inRange === false).length;
+      const [verdict, verdictCls] = VERDICT[r.verdict] ?? [str(r.verdict) || '?', 'gray'];
+      return {
+        id: r.id,
+        title: `리뷰 ${r.round}회차`,
+        engine: `${ENGINE_NAME[r.engine] ?? str(r.engine)} · ${str(r.level)}`,
+        sha7: sha7(r.headSha),
+        headSha: str(r.headSha),
+        current: !!s.headSha && r.headSha === s.headSha,
+        verdict,
+        verdictCls,
+        incomplete: r.ranOk !== true,
+        why: strOrNull(r.why),
+        counts: raw.length === 0 ? '지적 없음' : [`지적 ${raw.length}건`, `병합을 막는 지적 ${blocking}건`, ...(outside > 0 ? [`범위 밖 ${outside}건`] : [])].join(' · '),
+        findings,
+        rebuttal: strOrNull(r.rebuttal),
+        raw: strOrNull(r.raw),
+        at: fmt(r.createdAt),
+      };
+    });
 }
 
 export interface MergeCardView {

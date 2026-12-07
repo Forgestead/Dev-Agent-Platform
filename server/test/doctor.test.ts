@@ -17,6 +17,7 @@ import {
   legacyEnvCheck,
   loginCheck,
   messengerCheck,
+  reviewCheck,
   summarize,
   toolCheck,
   workDirCheck,
@@ -235,6 +236,75 @@ describe('설치 점검 — 항목', () => {
     }
   });
 
+  test('PR 리뷰: 꺼져 있으면 /code-review 유무를 묻지 않는다', async () => {
+    let asked = 0;
+    const agent = {
+      reviewSupport: async () => {
+        asked++;
+        return true;
+      },
+    };
+    expect(await reviewCheck(agent, false)).toEqual({ key: 'review', name: 'PR 리뷰', status: 'off', detail: 'PR 뒤 자동화의 리뷰가 꺼져 있음' });
+    expect(asked).toBe(0);
+    expect(await reviewCheck(agent, true)).toEqual({ key: 'review', name: 'PR 리뷰', status: 'ok', detail: '/code-review 사용 가능' });
+    expect(asked).toBe(1);
+  });
+
+  test('PR 리뷰: 명령이 없으면 warn(내장 리뷰어로 대신), 모르면 warn(확인하지 못함)', async () => {
+    const none = await reviewCheck({ reviewSupport: async () => false }, true);
+    expect(none.status).toBe('warn');
+    expect(none.detail).toBe('/code-review 없음 — 내장 리뷰어로 대신합니다');
+    expect(none.hint).toContain('Claude Code 를 올리세요');
+
+    const unknown = await reviewCheck({ reviewSupport: async () => null }, true);
+    expect(unknown.status).toBe('warn');
+    expect(unknown.detail).toBe('/code-review 를 쓸 수 있는지 확인하지 못함');
+    expect(unknown.hint).toContain('코딩 에이전트 항목');
+    // 그 확인을 내놓지 않는 구현체도 모르는 것으로 본다
+    expect((await reviewCheck({}, true)).detail).toBe('/code-review 를 쓸 수 있는지 확인하지 못함');
+  });
+
+  test('PR 리뷰: 설치된 Claude Code 의 major·minor 가 감지기의 기준 버전과 다르면 설명에 알린다(patch 차이는 조용히)', async () => {
+    const agent = (cliVersion: string | undefined, expectedCliVersion: string | undefined) => ({
+      reviewSupport: async () => true,
+      health: () => health('claude-agent-sdk', 'ok', '대기', { ...(cliVersion ? { cliVersion } : {}), ...(expectedCliVersion ? { expectedCliVersion } : {}) }),
+    });
+    const differs = await reviewCheck(agent('2.2.3', '2.1.336'), true);
+    expect(differs.status).toBe('ok');
+    expect(differs.detail).toBe('/code-review 사용 가능 · Claude Code 2.2.3 — 감지기는 2.1.336 기준입니다. 리뷰가 「온전하지 않음」으로 끝나면 버전을 맞추세요');
+    expect('hint' in differs).toBe(false);
+    expect((await reviewCheck(agent('3.0.0', '2.1.336'), true)).detail).toContain('Claude Code 3.0.0 — 감지기는 2.1.336 기준');
+    expect((await reviewCheck(agent('2.0.99', '2.1.336'), true)).detail).toContain('Claude Code 2.0.99 — 감지기는 2.1.336 기준');
+    // Claude Code 는 스스로 자주 올라간다 — 같은 2.1.x 안의 차이(앞서든 뒤지든)는 알리지 않는다
+    expect((await reviewCheck(agent('2.1.337', '2.1.336'), true)).detail).toBe('/code-review 사용 가능');
+    expect((await reviewCheck(agent('2.1.400', '2.1.336'), true)).detail).toBe('/code-review 사용 가능');
+    expect((await reviewCheck(agent('2.1.12', '2.1.336'), true)).detail).toBe('/code-review 사용 가능');
+    // `2.10` 은 `2.1` 이 아니다
+    expect((await reviewCheck(agent('2.10.1', '2.1.336'), true)).detail).toContain('Claude Code 2.10.1');
+    // 번호로 읽히지 않는 값은 글자가 다르면 알린다
+    expect((await reviewCheck(agent('nightly', '2.1.336'), true)).detail).toContain('Claude Code nightly');
+    // 같거나, 어느 쪽이든 모르면 붙이지 않는다
+    expect((await reviewCheck(agent('2.1.336', '2.1.336'), true)).detail).toBe('/code-review 사용 가능');
+    expect((await reviewCheck(agent(undefined, '2.1.336'), true)).detail).toBe('/code-review 사용 가능');
+    expect((await reviewCheck(agent('2.2.3', undefined), true)).detail).toBe('/code-review 사용 가능');
+    // 명령이 없으면 내장 리뷰어가 돈다 — 감지기 기준 버전은 상관없다
+    const none = await reviewCheck({ ...agent('2.2.3', '2.1.336'), reviewSupport: async () => false }, true);
+    expect(none.detail).toBe('/code-review 없음 — 내장 리뷰어로 대신합니다');
+  });
+
+  test('PR 리뷰: 버전은 코딩 에이전트의 확인(--version)이 끝난 뒤에 읽는다', async () => {
+    let cliVersion: string | undefined;
+    const agent = {
+      reviewSupport: async () => true,
+      health: () => health('claude-agent-sdk', 'ok', '대기', { expectedCliVersion: '2.1.336', ...(cliVersion ? { cliVersion } : {}) }),
+    };
+    const probed = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      cliVersion = '2.2.3';
+    };
+    expect((await reviewCheck(agent, true, probed)).detail).toContain('Claude Code 2.2.3 — 감지기는 2.1.336 기준');
+  });
+
   test('요약: 가장 나쁜 상태와 개수', () => {
     const c = (status: 'ok' | 'warn' | 'fail' | 'off') => ({ key: 'k', name: 'n', status, detail: '' });
     expect(summarize([c('ok'), c('off')])).toEqual({ status: 'ok', fail: 0, warn: 0, total: 2 });
@@ -248,7 +318,7 @@ describe('설치 점검 — 전체', () => {
     writeFileSync(join(root, '.env'), 'GITLAB_ENABLED=true\nGITHUB_TOKEN=secret-token-value\n');
     const r = await new Doctor(deps()).report();
     expect(Object.keys(r)).toEqual(['status', 'fail', 'warn', 'total', 'checks', 'envFile']);
-    expect(r.checks.map((c) => c.key)).toEqual(['runtime', 'db', 'agent', 'login', 'git', 'messenger', 'github', 'legacyEnv', 'workdir', 'node']);
+    expect(r.checks.map((c) => c.key)).toEqual(['runtime', 'db', 'agent', 'login', 'git', 'messenger', 'github', 'review', 'legacyEnv', 'workdir', 'node']);
     expect(r.envFile).toBe(join(root, '.env'));
     const by = Object.fromEntries(r.checks.map((c) => [c.key, c]));
     expect(by.runtime!.detail).toBe(`Linux · Bun ${Bun.version} · 홈 ${root}`);
@@ -256,13 +326,55 @@ describe('설치 점검 — 전체', () => {
     expect(by.login!.status).toBe('warn'); // 로그인 파일 없음(Linux)
     expect(by.git!.detail).toBe('git version 2.50.1');
     expect(by.github!.status).toBe('warn'); // 꺼짐 — GitHub 를 부르지 않는다
+    // PR 리뷰가 켜져 있다고 알려 주지 않으면 꺼진 것으로 본다(끔은 경고로 세지 않는다)
+    expect(by.review).toEqual({ key: 'review', name: 'PR 리뷰', status: 'off', detail: 'PR 뒤 자동화의 리뷰가 꺼져 있음' });
     expect(by.legacyEnv!.detail).toContain('GITLAB_ENABLED');
     expect(by.workdir!.detail).toBe(join(root, 'work'));
     expect(by.node!.detail).toBe('v22.11.0');
-    expect(r).toMatchObject({ status: 'warn', fail: 0, total: 10 });
+    expect(r).toMatchObject({ status: 'warn', fail: 0, total: 11 });
     expect(r.warn).toBe(r.checks.filter((c) => c.status === 'warn').length);
     // 응답 어디에도 토큰 값이 없다(.env 의 값은 읽지 않고 키 이름만 본다)
     expect(JSON.stringify(r)).not.toContain('secret-token-value');
+  });
+
+  test('PR 리뷰가 켜져 있으면 /code-review 를 확인하고, --version 은 한 번만 돌린다', async () => {
+    let versions = 0;
+    let supports = 0;
+    const agent = {
+      provider: 'fake',
+      selfTest: async () => {
+        versions++;
+        return { ok: true, message: 'Claude Code CLI 2.1.336 (Claude Code)', elapsedMs: 3 };
+      },
+      reviewSupport: async () => {
+        supports++;
+        return false;
+      },
+    };
+    const off = await new Doctor(deps({ agent })).report();
+    expect(off.checks.find((c) => c.key === 'review')!.status).toBe('off');
+    expect([versions, supports]).toEqual([1, 0]);
+
+    const on = await new Doctor(deps({ agent, reviewWanted: () => true })).report();
+    const review = on.checks.find((c) => c.key === 'review')!;
+    expect(review.status).toBe('warn');
+    expect(review.detail).toBe('/code-review 없음 — 내장 리뷰어로 대신합니다');
+    expect([versions, supports]).toEqual([2, 1]);
+    expect(on.warn).toBe(off.warn + 1);
+  });
+
+  test('PR 리뷰 확인이 예외로 끝나도 다른 항목은 낸다', async () => {
+    const agent = {
+      provider: 'fake',
+      selfTest: async () => ({ ok: true, message: 'Claude Code CLI 2.1.336 (Claude Code)', elapsedMs: 3 }),
+      reviewSupport: () => Promise.reject(new Error('token=secret-in-error')),
+    };
+    const r = await new Doctor(deps({ agent, reviewWanted: () => true })).report();
+    const review = r.checks.find((c) => c.key === 'review')!;
+    expect(review.status).toBe('fail');
+    expect(review.detail).toBe('점검 중 오류(Error)');
+    expect(JSON.stringify(r)).not.toContain('secret-in-error');
+    expect(r.checks.find((c) => c.key === 'agent')!.status).toBe('ok');
   });
 
   test('Windows 면 Git Bash 를 마지막에 더하고, Git 이 없으면 fail', async () => {
@@ -327,7 +439,7 @@ describe('설치 점검 — 전체', () => {
     };
     const agent = { provider: 'fake', selfTest: () => Promise.reject(new TypeError('boom')) };
     const r = await new Doctor(deps({ messenger, agent })).report();
-    expect(r.total).toBe(10);
+    expect(r.total).toBe(11);
     expect(r.checks.find((c) => c.key === 'messenger')).toMatchObject({ status: 'fail', detail: '점검 중 오류(Error)' });
     expect(r.checks.find((c) => c.key === 'agent')).toMatchObject({ status: 'fail', detail: '점검 중 오류(TypeError)' });
     expect(JSON.stringify(r)).not.toContain('SECRET');

@@ -25,6 +25,24 @@ export function prAutomationNote(info: IssueAutomationView): string | null {
   return info.prAutomation && !info.createPr ? 'ISSUE_CREATE_PR=false 라 PR 을 만들지 않아 PR 뒤 자동화가 적용되지 않습니다.' : null;
 }
 
+/** 리뷰 수준의 선택지(값 · 이름). */
+export const REVIEW_LEVELS: readonly { readonly value: IssueAutomationView['reviewLevel']; readonly label: string }[] = [
+  { value: 'off', label: '끔' },
+  { value: 'low', label: 'low' },
+  { value: 'medium', label: 'medium' },
+];
+
+/** 고른 리뷰 수준이 무엇을 보는지(선택 상자 아래 안내). 모르는 값이면 low 의 글. */
+export function reviewLevelNote(level: string): string {
+  if (level === 'off') {
+    return '끔 — CI 가 통과하면 리뷰 없이 병합 대기로 알립니다.';
+  }
+  if (level === 'medium') {
+    return 'medium — 바뀐 줄의 버그에 더해 대상 저장소의 CLAUDE.md 규칙 위반도 짚고 시험 파일도 봅니다. low 보다 오래 걸리고 토큰을 더 씁니다.';
+  }
+  return 'low — 바뀐 줄의 버그만 봅니다. 시험 파일과 CLAUDE.md 는 보지 않습니다(시험 파일만 바뀐 PR 은 그 회차만 medium 으로 돕니다).';
+}
+
 /** 숫자 칸의 값: 정수이고 [min, max] 안이면 그 수, 아니면 null(서버도 같은 범위를 본다 — 정한 것 (ab)). */
 export function rangeValue(raw: string, min: number, max: number): number | null {
   const t = raw.trim();
@@ -38,7 +56,8 @@ export function rangeValue(raw: string, min: number, max: number): number | null
 /**
  * 「이슈 자동화」 구획: Draft PR 을 올리기 전의 두 확인(설계·리뷰)을 조건이 맞을 때 묻지 않고 넘긴다(바로 저장, 기본 꺼짐).
  * 검증이나 독립 리뷰어가 꺼진 설치는 PASS 판정이 생기지 않아 리뷰 확인 자동이 돌지 않는다고 알린다.
- * PR 뒤 자동화(켜기·CI 대기 상한·CI 수정 반복 상한·병합 뒤 브랜치 지우기, 3.5.0): 켜고 끄기는 바로 저장, 숫자 둘은 「숫자 저장」.
+ * PR 뒤 자동화(켜기·CI 대기 상한·CI 수정 반복 상한·병합 뒤 브랜치 지우기, 3.5.0): 켜고 끄기는 바로 저장, 숫자는 「숫자 저장」.
+ * PR 리뷰(3.6.0): 리뷰 수준(끔·low·medium — 고르면 바로 저장)과 리뷰 수정 반복 상한(0~5 — 「숫자 저장」의 세 번째 숫자).
  * 다른 브라우저 탭에서 바꿨을 수 있으니 다시 보일 때 다시 읽는다.
  */
 export function AutomationCard({ reload }: { readonly reload: number }) {
@@ -47,8 +66,9 @@ export function AutomationCard({ reload }: { readonly reload: number }) {
   /** 숫자 칸의 입력 글(저장 전) */
   const [timeout, setTimeoutText] = useState('');
   const [fixMax, setFixMax] = useState('');
+  const [reviewMax, setReviewMax] = useState('');
   /** 입력칸에 마지막으로 채운 서버 값 — 사람이 고치지 않은 칸만 새 값으로 바꾼다 */
-  const filled = useRef<{ readonly timeout: string; readonly fixMax: string } | null>(null);
+  const filled = useRef<{ readonly timeout: string; readonly fixMax: string; readonly reviewMax: string } | null>(null);
   const seq = useRef(0);
   // 마지막 요청의 응답만 반영한다 — 다시 보일 때의 조회와 바꾼 뒤의 조회가 겹쳐도 늦게 온 옛 응답이 방금 바꾼 상태를 덮지 않게
   // 숫자 칸은 고치지 않았을 때만 서버 값으로 채운다(켜고 끈 뒤·다시 보일 때의 조회가 쓰던 숫자를 지우지 않게). `force` 는 숫자 저장 뒤.
@@ -62,11 +82,12 @@ export function AutomationCard({ reload }: { readonly reload: number }) {
     }
     if (my === seq.current) {
       const prev = filled.current;
-      const next = { timeout: String(v.ciTimeoutMin), fixMax: String(v.ciFixMax) };
+      const next = { timeout: String(v.ciTimeoutMin), fixMax: String(v.ciFixMax), reviewMax: String(v.reviewFixMax) };
       filled.current = next;
       setInfo(v);
       setTimeoutText((t) => (force || prev === null || t === prev.timeout ? next.timeout : t));
       setFixMax((t) => (force || prev === null || t === prev.fixMax ? next.fixMax : t));
+      setReviewMax((t) => (force || prev === null || t === prev.reviewMax ? next.reviewMax : t));
     }
   }, []);
   useEffect(() => {
@@ -91,15 +112,34 @@ export function AutomationCard({ reload }: { readonly reload: number }) {
     void load();
   };
 
-  /** 숫자 둘을 저장한다. 바뀐 것만 보낸다. 범위 밖이면 보내지 않고 알린다. */
+  /** 리뷰 수준: 고르면 바로 저장한다(켜고 끄기와 같은 길 — 쓰던 숫자는 그대로 둔다). */
+  const setLevel = async (value: string) => {
+    const level = REVIEW_LEVELS.find((x) => x.value === value)?.value;
+    if (busy || info === null || level === undefined || level === info.reviewLevel) {
+      return;
+    }
+    setBusy(true);
+    seq.current += 1;
+    try {
+      const r = await api.setIssueReviewLevel(level);
+      toast(r.result, r.ok ? 'ok' : 'err');
+    } catch {
+      toast('저장 실패', 'err');
+    }
+    setBusy(false);
+    void load();
+  };
+
+  /** 숫자 셋을 저장한다. 바뀐 것만 보낸다. 범위 밖이면 보내지 않고 알린다. */
   const saveNumbers = async () => {
     if (busy || info === null) {
       return;
     }
     const t = rangeValue(timeout, 5, 1440);
     const f = rangeValue(fixMax, 0, 10);
-    if (t === null || f === null) {
-      toast(t === null ? 'CI 대기 상한은 5~1440분입니다.' : 'CI 수정 반복 상한은 0~10회입니다.', 'err');
+    const rv = rangeValue(reviewMax, 0, 5);
+    if (t === null || f === null || rv === null) {
+      toast(t === null ? 'CI 대기 상한은 5~1440분입니다.' : f === null ? 'CI 수정 반복 상한은 0~10회입니다.' : '리뷰 수정 반복 상한은 0~5회입니다.', 'err');
       return;
     }
     setBusy(true);
@@ -109,6 +149,7 @@ export function AutomationCard({ reload }: { readonly reload: number }) {
       for (const [which, value, old] of [
         ['ciTimeoutMin', t, info.ciTimeoutMin],
         ['ciFixMax', f, info.ciFixMax],
+        ['reviewFixMax', rv, info.reviewFixMax],
       ] as const) {
         if (value !== old) {
           sent += 1;
@@ -181,8 +222,8 @@ export function AutomationCard({ reload }: { readonly reload: number }) {
         <input type="checkbox" id="autoPrChk" checked={info?.prAutomation ?? false} disabled={info === null || busy} onChange={(e) => void toggle('pr', e.target.checked)} />
         PR 뒤 자동화
         <small className="hint">
-          켜면 PR 을 Draft 가 아닌 일반 PR 로 올리고(리뷰 요청·팀 알림이 바로 갑니다) CI 를 지켜봅니다 — 실패하면 같은 수정 세션이 고쳐 커밋을 더하고, 통과하면 병합 대기로
-          알립니다. 병합은 사람이 합니다(에이전트 화면의 「병합」 버튼·메신저 「병합」). 다음에 PR 을 올리는 세션부터 적용
+          켜면 PR 을 Draft 가 아닌 일반 PR 로 올리고(리뷰 요청·팀 알림이 바로 갑니다) CI 를 지켜봅니다 — 실패하면 같은 수정 세션이 고쳐 커밋을 더하고, 통과하면 PR 을
+          리뷰한 뒤(아래 리뷰 수준이 「끔」이면 리뷰 없이) 병합 대기로 알립니다. 병합은 사람이 합니다(에이전트 화면의 「병합」 버튼·메신저 「병합」). 다음에 PR 을 올리는 세션부터 적용
         </small>
       </label>
       {prNote === null ? null : (
@@ -215,11 +256,39 @@ export function AutomationCard({ reload }: { readonly reload: number }) {
           onKeyDown={onNumKey}
         />
         <span className="hint">회(0~10) · 0 이면 CI 가 실패할 때 늘 사람에게</span>
+        <label htmlFor="autoReviewLevel">리뷰 수준</label>
+        <select id="autoReviewLevel" className="in sel" value={info?.reviewLevel ?? 'low'} disabled={info === null || busy} onChange={(e) => void setLevel(e.target.value)}>
+          {REVIEW_LEVELS.map((x) => (
+            <option key={x.value} value={x.value}>
+              {x.label}
+            </option>
+          ))}
+        </select>
+        <span className="hint">CI 가 통과한 PR 을 병합 대기 전에 리뷰 · 고르면 바로 저장</span>
+        <label htmlFor="autoReviewFixMax">리뷰 수정 반복 상한</label>
+        <input
+          id="autoReviewFixMax"
+          className="in"
+          inputMode="numeric"
+          autoComplete="off"
+          value={reviewMax}
+          disabled={info === null || busy}
+          onChange={(e) => setReviewMax(e.target.value)}
+          onKeyDown={onNumKey}
+        />
+        <span className="hint">회(0~5) · 0 이면 리뷰 지적이 있을 때 늘 사람에게</span>
       </div>
       <div className="row" style={{ justifyContent: 'flex-end' }}>
         <button type="button" className="btn" id="autoNumSave" disabled={info === null || busy} onClick={() => void saveNumbers()}>
           숫자 저장
         </button>
+      </div>
+      <div className="hint" id="autoReviewLevelNote">
+        리뷰 수준 {reviewLevelNote(info?.reviewLevel ?? 'low')}
+      </div>
+      <div className="hint">
+        리뷰에서 병합을 막는 지적이 나오면 같은 수정 세션이 고쳐 커밋을 더한 뒤 다시 CI·리뷰를 거칩니다(상한까지). 리뷰 기록은 에이전트 화면의 「PR」 탭과 PR 코멘트에 남습니다. PR 뒤
+        자동화가 꺼져 있으면 리뷰도 돌지 않습니다.
       </div>
       <label className="autoRow">
         <input

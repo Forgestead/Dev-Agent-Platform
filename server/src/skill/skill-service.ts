@@ -4,8 +4,11 @@ import { join } from 'node:path';
 import { log } from '../log.ts';
 import type { Settings } from '../setting/settings.ts';
 import { DEFAULT_SKILLS } from './default-skills.ts';
-import { type AgentSkill, appliesTo, INLINE_MAX, NOTE_MAX, type SkillInput, validate } from './skill.ts';
+import { type AgentSkill, appliesTo, INLINE_MAX, NOTE_MAX, REVIEW_STAGE, type SkillInput, validate } from './skill.ts';
 import type { SkillStore } from './skill-store.ts';
+
+/** PR 리뷰의 맞춤 규칙으로 넘기는 글의 상한(리뷰마다 프롬프트에 그대로 실린다). */
+export const REVIEW_RULES_MAX = 6_000;
 
 /** 기본 스킬을 이미 심었다는 표시(`bot_setting`). 있으면 다시 심지 않는다 — 사용자가 지운 스킬이 재시작 때 되살아나지 않게. */
 export const SEEDED_KEY = 'skills_seeded';
@@ -95,7 +98,7 @@ export class SkillService {
    * 단계에 적용되는 스킬 + 이름으로 따로 고른 스킬(작업 공간마다 고른 것 — 단계와 무관하게 싣는다)을 시스템 프롬프트용 블록으로.
    * 없으면 빈 글. 꺼 둔 스킬은 골라도 싣지 않는다.
    *
-   * @param stageKey analyze | fix | verify | research | maintain | workspace
+   * @param stageKey analyze | fix | verify | research | maintain | workspace (`review` 는 프롬프트에 싣지 않는다 — {@link reviewRules})
    */
   promptNote(stageKey: string, extraNames: readonly string[] = []): string {
     const skills = this.#cache.filter((s) => appliesTo(s, stageKey) || (s.enabled && extraNames.includes(s.name)));
@@ -113,6 +116,44 @@ export class SkillService {
       }
     }
     return out;
+  }
+
+  /**
+   * PR 리뷰의 맞춤 규칙: 단계에 `review` 를 **고른** 켜진 스킬의 본문을 `## <이름>` 아래에 이어 붙인 글. 없으면 null(규칙 차례를 돌리지 않는다).
+   * 상한({@link REVIEW_RULES_MAX})은 **스킬 경계에서** 지킨다: 목록 순서(이름순)대로 통째로 들어가는 스킬까지만 싣고, 넘치는 스킬부터는
+   * 싣지 않는다(뒤의 짧은 스킬로 건너뛰지 않는다 — 무엇이 빠졌는지 알기 쉽게). 규칙 문장 중간에서 자르면 뜻이 바뀐다
+   * (「X 를 하지 말 것, 단 Y 면 예외」→「X 를 하지 말 것」). 첫 스킬 하나가 상한을 넘을 때만 그것을 잘라 싣는다(규칙이 하나도 없는 것보다 낫다).
+   * 싣지 않은 규칙은 검토되지 않는다 — 로그에 이름을 남긴다. 규칙은 짧게 쓴다.
+   */
+  reviewRules(): string | null {
+    const skills = this.#cache.filter((s) => appliesTo(s, REVIEW_STAGE));
+    if (skills.length === 0) {
+      return null;
+    }
+    const parts: string[] = [];
+    const dropped: string[] = [];
+    let size = 0;
+    let full = false;
+    for (const s of skills) {
+      const part = `## ${s.name}\n${s.body.trim()}`;
+      const next = size + (parts.length === 0 ? 0 : 2) + part.length;
+      if (!full && next <= REVIEW_RULES_MAX) {
+        parts.push(part);
+        size = next;
+        continue;
+      }
+      full = true;
+      if (parts.length === 0) {
+        parts.push(part.slice(0, REVIEW_RULES_MAX));
+        log.warn(`PR 리뷰 규칙 스킬 '${s.name}' 이 상한(${REVIEW_RULES_MAX}자)을 넘어 앞부분만 실었습니다.`);
+      } else {
+        dropped.push(s.name);
+      }
+    }
+    if (dropped.length > 0) {
+      log.warn(`PR 리뷰 규칙이 상한(${REVIEW_RULES_MAX}자)을 넘어 스킬 ${dropped.length}개를 싣지 않았습니다: ${dropped.join(', ')}`);
+    }
+    return parts.join('\n\n');
   }
 
   file(name: string): string {

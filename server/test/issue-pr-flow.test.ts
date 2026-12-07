@@ -5,12 +5,13 @@ import { join } from 'node:path';
 import { AgentError, AgentTimeoutError, UsageLimitError } from '../src/agent/coding-agent.ts';
 import type { WaitTarget } from '../src/issue/notifier.ts';
 import { writeProjectSettings } from '../src/issue/project-settings.ts';
-import { REASON_MERGE_UNKNOWN, REASON_NO_REVIEW, reasonCheckError, reasonHeadBehind } from '../src/issue/texts.ts';
+import { REASON_CI_PASSED, REASON_MERGE_UNKNOWN, REASON_REVIEW_OFF, reasonCheckError, reasonHeadBehind } from '../src/issue/texts.ts';
 import { type AgentStep, ciRun, DESIGN, editing, fakeSha, type Harness, harness, type HarnessOptions, issue, result, SHA1, SUMMARY } from './support/issue-harness.ts';
 
 /**
  * PR 뒤 자동화(3.5.0) 상태 기계 시험: PR 올리기 → CI_WAIT → CI 판정 → PR_FIXING / MERGE_WAIT → 병합 → DONE.
  * 가짜 GitHub 의 PR 상태는 가짜 git 의 푸시가 head 를 옮기고, 시험이 `setPr` 로 체크·병합 상태를 바꾼다.
+ * PR 리뷰(3.6.0)는 꺼 두고 본다(리뷰 수준 off — CI 통과가 곧 병합 대기). 리뷰가 켜진 흐름은 `issue-pr-review.test.ts`.
  */
 
 const PASS = result('## 판정\nPASS\n## 근거\n- 요구 사항을 충족한다');
@@ -21,6 +22,7 @@ function setup(options: HarnessOptions = {}, issues = [issue(1)]): Harness {
   const h = harness(options);
   h.github.add('acme/shop', issues);
   h.automation.setPrAutomation(true);
+  h.automation.setReviewLevel('off');
   open.push(h);
   return h;
 }
@@ -254,15 +256,15 @@ async function until(cond: () => boolean, what: string): Promise<void> {
 }
 
 describe('PR 확인(S9)', () => {
-  test('CI 통과 → 병합 대기(리뷰 미구현, 사람 확인) — 대기 세대·SHA·기준 브랜치가 알림에 실린다', async () => {
+  test('CI 통과 → 병합 대기(리뷰 꺼짐, 사람 확인) — 대기 세대·SHA·기준 브랜치가 알림에 실린다', async () => {
     const h = setup();
     await toCiWait(h);
     h.github.setPr(1, { checks: [ciRun('test', 'SUCCESS')] });
     await check(h);
     const s = h.session(1);
-    expect(s).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: 'CI 통과 — 리뷰 미구현, 사람 확인', mergeManual: true });
+    expect(s).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: 'CI 통과 — 리뷰 꺼짐, 사람 확인', mergeManual: true });
     const sent = h.sent.at(-1)!;
-    expect(sent.text.split('\n')[0]).toBe('[이슈] 병합 대기 acme/shop#1: CI 통과 — 리뷰 미구현, 사람 확인');
+    expect(sent.text.split('\n')[0]).toBe('[이슈] 병합 대기 acme/shop#1: CI 통과 — 리뷰 꺼짐, 사람 확인');
     expect(sent.text).toContain('CI: 통과 1');
     expect(sent.wait).toMatchObject({ sessionId: 1, state: 'MERGE_WAIT', sha: SHA1, base: 'develop', blocked: false });
     expect(sent.wait!.generation).toBeGreaterThan(2); // 설계·리뷰 대기 다음 세대
@@ -434,7 +436,7 @@ describe('PR 확인(S9)', () => {
     h.clock.now += 11 * 60_000;
     await check(h);
     const s = h.session(1);
-    expect(s).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: 'CI 통과 — 리뷰 미구현, 사람 확인' });
+    expect(s).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: 'CI 통과 — 리뷰 꺼짐, 사람 확인' });
     const d = JSON.parse(s.ciDetail!);
     expect(d.checks.map((c: { name: string; outcome: string }) => `${c.name}:${c.outcome}`)).toEqual(['test:pass', 'lint:pass']);
     expect(d.presence).toEqual({ kind: 'none', names: [] }); // 같은 head — 앞 판정을 둔다
@@ -447,7 +449,7 @@ describe('PR 확인(S9)', () => {
     // 앞 작업만 끝난 틈에 「CI 통과」로 병합 대기에 갔다 — 뒤 작업의 체크는 그 뒤에 생겨 실패한다
     h.github.setPr(1, { checks: [ciRun('build', 'SUCCESS')] });
     await check(h);
-    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_NO_REVIEW });
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_REVIEW_OFF });
     const passed = h.sent.at(-1)!.wait!; // 「CI 통과」 알림의 버튼
     const since = h.session(1).mergeWaitSince!.getTime();
     const fixes = h.agent.requests.filter((r) => r.stage === 'FIX').length;
@@ -459,7 +461,7 @@ describe('PR 확인(S9)', () => {
     expect(h.agent.requests.filter((r) => r.stage === 'FIX')).toHaveLength(fixes); // 수정 세션을 띄우지 않는다
     expect(lastSent(h)).toStartWith('[이슈] 병합 대기 acme/shop#1: CI 결과가 바뀌었습니다 — 실패: test');
     expect(lastSent(h)).toContain('CI: 통과 1 · 실패 1');
-    expect(h.log(1)).toContain('REMOTE 병합 대기 중 CI 결과가 바뀜: CI 통과 — 리뷰 미구현, 사람 확인 → CI 결과가 바뀌었습니다 — 실패: test');
+    expect(h.log(1)).toContain('REMOTE 병합 대기 중 CI 결과가 바뀜: CI 통과 — 리뷰 꺼짐, 사람 확인 → CI 결과가 바뀌었습니다 — 실패: test');
     // 「CI 통과」를 보고 누른 앞 버튼은 받지 않는다
     expect(h.service.replyFromChoice(passed.sessionId, passed.state, passed.generation, '병합', passed.sha ?? '')).not.toBeNull();
     await h.settle();
@@ -482,9 +484,10 @@ describe('PR 확인(S9)', () => {
     h.github.setPr(1, { checks: [ciRun('build', 'SUCCESS'), ciRun('test', 'SUCCESS'), ciRun('e2e', 'SUCCESS')] });
     h.clock.now += 11 * 60_000;
     await check(h);
-    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_NO_REVIEW });
+    // 실패·도는 중에서 통과로 바뀐 것은 「늦게 끝남」으로 적는다 — 리뷰를 돌리지 않고 사람에게(리뷰하지 않았다고 적는다)
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_CI_PASSED });
     expect(h.sent.length).toBe(sent + 1);
-    expect(lastSent(h)).toStartWith('[이슈] 병합 대기 acme/shop#1: CI 통과 — 리뷰 미구현, 사람 확인');
+    expect(lastSent(h)).toStartWith('[이슈] 병합 대기 acme/shop#1: CI 통과(늦게 끝남) — 리뷰 안 함, 사람 확인\n');
     // 바뀐 결과의 버튼으로 병합한다
     const card = h.sent.at(-1)!.wait!;
     expect(card.generation).not.toBe(passed.generation);
@@ -506,7 +509,12 @@ describe('PR 확인(S9)', () => {
     h.github.setPr(1, { checks: [ciRun('test', 'SUCCESS')] });
     h.clock.now += 11 * 60_000;
     await check(h);
-    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_NO_REVIEW });
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_CI_PASSED });
+    expect(h.sent.length).toBe(sent + 1);
+    // 그 뒤의 확인은 통과 그대로 — 까닭을 다시 쓰지도 알리지도 않는다
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ ciState: 'success', waitReason: REASON_CI_PASSED });
     expect(h.sent.length).toBe(sent + 1);
   });
 
@@ -880,7 +888,7 @@ describe('GitHub 에서 처리된 PR(S9)', () => {
     expect(h.sent.length).toBe(sent + 1);
     expect(lastSent(h)).toStartWith('[이슈] ⚠️ PR 상태를 읽지 못함 acme/shop#1 — 30분 넘게 GitHub 에서 읽지 못했습니다: GitHub 404 Not Found');
     expect(h.notifications.recent()[0]).toMatchObject({ level: 'warn' });
-    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: REASON_NO_REVIEW });
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: REASON_REVIEW_OFF });
     h.clock.now += 40 * 60_000;
     await check(h);
     expect(h.sent.length).toBe(sent + 1); // 이어지는 동안 한 번만
@@ -938,7 +946,7 @@ describe('GitHub 에서 처리된 PR(S9)', () => {
     expect(h.session(1).state).toBe('CI_WAIT');
     h.github.setPr(1, { checks: [ciRun('test', 'SUCCESS')], checksError: null });
     await check(h);
-    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_NO_REVIEW });
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_REVIEW_OFF });
   });
 
   test('끝맺음은 칸을 기다리는 그 세션의 답변 뒤에 줄 서지 않는다(N4)', async () => {
@@ -989,7 +997,7 @@ describe('CI 가 없을 때 로컬 검사(S10)', () => {
     await toCiWait(h);
     await noCiCheck(h);
     const s = h.session(1);
-    expect(s).toMatchObject({ state: 'MERGE_WAIT', ciState: 'local_success', waitReason: '검사 명령 통과(CI 없음) — 리뷰 미구현, 사람 확인' });
+    expect(s).toMatchObject({ state: 'MERGE_WAIT', ciState: 'local_success', waitReason: '검사 명령 통과(CI 없음) — 리뷰 꺼짐, 사람 확인' });
     expect(h.verifier.commandRuns).toHaveLength(1);
     expect(h.verifier.commandRuns[0]!.worktree).toBe(`${h.git.sessionDir('acme/shop', 1)}__check`);
     expect(h.git.calls).toEqual(expect.arrayContaining(['mergeTreeConflicts develop', 'checkTree develop', 'disposeCheck']));
@@ -1423,7 +1431,7 @@ describe('PR 수정: CI 실패(S11)', () => {
   });
 });
 
-/** toCiWait → CI 통과 → MERGE_WAIT(「CI 통과 — 리뷰 미구현, 사람 확인」). */
+/** toCiWait → CI 통과 → MERGE_WAIT(「CI 통과 — 리뷰 꺼짐, 사람 확인」). */
 async function toMergeWait(h: Harness, next: readonly AgentStep[] = []): Promise<void> {
   await toCiWait(h, 1, next);
   h.github.setPr(1, { checks: [ciRun('test', 'SUCCESS')] });
@@ -2078,7 +2086,7 @@ describe('PR 단계의 중단·재기동·한도(S13)', () => {
       return s;
     };
     const ci = make(1, 'CI_WAIT', { ciState: 'pending', ciSince: new Date(h.clock.now) });
-    const waiting = make(2, 'MERGE_WAIT', { waitReason: REASON_NO_REVIEW });
+    const waiting = make(2, 'MERGE_WAIT', { waitReason: REASON_REVIEW_OFF });
     const fixing = make(3, 'PR_FIXING');
     const merging = make(4, 'MERGING');
     const tried = make(5, 'MERGING', { headSha: 'b'.repeat(40), mergeAttemptSha: 'b'.repeat(40), mergeAttemptAt: new Date(h.clock.now) });
@@ -2086,7 +2094,7 @@ describe('PR 단계의 중단·재기동·한도(S13)', () => {
     h.git.changed = ['A.java'];
     await h.service.start();
     expect(h.session(ci.id).state).toBe('CI_WAIT');
-    expect(h.session(waiting.id)).toMatchObject({ state: 'MERGE_WAIT', waitReason: REASON_NO_REVIEW });
+    expect(h.session(waiting.id)).toMatchObject({ state: 'MERGE_WAIT', waitReason: REASON_REVIEW_OFF });
     expect(h.session(fixing.id)).toMatchObject({ state: 'MERGE_WAIT', waitReason: '재시작으로 수정이 끊김 — 안 올린 변경: A.java', mergeManual: true });
     expect(h.session(merging.id)).toMatchObject({ state: 'MERGE_WAIT', waitReason: REASON_MERGE_UNKNOWN });
     expect(h.session(tried.id)).toMatchObject({ state: 'MERGE_WAIT', mergeAttemptSha: 'b'.repeat(40) });

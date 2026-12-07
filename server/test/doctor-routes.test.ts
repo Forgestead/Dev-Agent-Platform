@@ -79,7 +79,7 @@ describe('설치 점검 API', () => {
       expect(Object.keys(body)).toEqual(['status', 'fail', 'warn', 'total', 'checks', 'envFile']);
       expect(body.envFile).toBe(join(root, '.env'));
       const checks = body.checks as Record<string, unknown>[];
-      expect(checks).toHaveLength(10);
+      expect(checks).toHaveLength(11);
       for (const c of checks) {
         expect(Object.keys(c).slice(0, 4)).toEqual(['key', 'name', 'status', 'detail']);
         // hint 는 글이거나 키 자체가 없다(화면이 한 줄로 접는 기준) — null 로 나가지 않는다. 정상 항목에는 없다

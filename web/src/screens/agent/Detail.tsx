@@ -1,4 +1,4 @@
-import type { AgentOverview, IssueSessionView, RunningInfo } from '@api/agent.ts';
+import type { AgentOverview, IssueSessionView, PrReviewView, RunningInfo } from '@api/agent.ts';
 import type { IssueEventView } from '@api/common.ts';
 import { type CSSProperties, type KeyboardEvent, useMemo, useState } from 'react';
 
@@ -36,7 +36,7 @@ import {
 
 /**
  * 오른쪽 본문: 고른 세션의 머리(프로젝트·상태·제목·링크·합계) · 진행 단계(스테퍼 + 모델 아바타) · 확인 카드(진행·피드백·중단) ·
- * 탭(활동 로그·설계안·변경 요약·검증·PR·Diff·서브 에이전트·타임라인)과 보기 도구(글자 크기·집중 보기).
+ * 탭(활동 로그·설계안·변경 요약·검증·PR(CI·리뷰 기록)·Diff·서브 에이전트·타임라인)과 보기 도구(글자 크기·집중 보기).
  * 고른 탭·로그 거르기는 세션을 바꿔도 그대로 둔다(옛 화면과 같다). 확인 카드의 입력칸은 세션마다 새로.
  * 「PR」 탭은 PR 뒤 자동화 세션(`prAutomation`)에만 있다 — 그 탭을 고른 채 다른 세션으로 옮기면 활동 로그를 보인다.
  */
@@ -87,6 +87,8 @@ export function Detail({
   const pct = `${Math.round((FONT_SCALES[fz] ?? 1) * 100)}%`;
   // 고른 탭은 Agent.tsx 가 세션과 따로 들고 있다 — PR 탭이 없는 세션에서는 활동 로그를(빈 칸이 보이지 않게)
   const shown: Tab = tab === 'pr' && !s.prAutomation ? 'log' : tab;
+  // PR 탭의 수: 자동 PR 수정 전체(CI 수정 + 리뷰 지적 반영) — 스테퍼 CI 칸의 「n회차」와 같은 수
+  const prFixes = s.ciFixRounds + (s.reviewFixRounds ?? 0);
 
   const tabBtn = (t: Tab, label: string, cnt?: { readonly id: string; readonly n: string | number | null }) => (
     <button type="button" className={`tab ${shown === t ? 'sel' : ''}`} data-p={t} onClick={() => setTab(t)}>
@@ -105,7 +107,7 @@ export function Detail({
   return (
     <>
       <Hero s={s} events={events} onWorkspace={actions.onWorkspace} />
-      <Flow s={s} events={events} running={running} />
+      <Flow s={s} events={events} running={running} reviews={data.reviews} />
       {s.lastError && (s.state === 'FAILED' || s.state === 'ABORTED') ? (
         <div className="callout err errbox" id="dErr">
           <span className="ic">
@@ -121,7 +123,7 @@ export function Detail({
           {tabBtn('design', '설계안')}
           {tabBtn('summary', '변경 요약')}
           {tabBtn('verify', '검증', { id: 'cntVerify', n: s.verifyRounds ? `${s.verifyRounds}회` : null })}
-          {s.prAutomation ? tabBtn('pr', 'PR', { id: 'cntPr', n: s.ciFixRounds ? `${s.ciFixRounds}회` : null }) : null}
+          {s.prAutomation ? tabBtn('pr', 'PR', { id: 'cntPr', n: prFixes ? `${prFixes}회` : null }) : null}
           {tabBtn('diff', 'Diff')}
           {tabBtn('sub', '서브 에이전트', { id: 'cntSub', n: subCount || null })}
           {tabBtn('tl', '타임라인', { id: 'cntTl', n: tlCount })}
@@ -176,7 +178,7 @@ export function Detail({
         />
       </div>
       <div className={`pane ${shown === 'pr' ? 'sel' : ''}`} data-pane="pr">
-        {s.prAutomation ? <PrPane s={s} /> : null}
+        {s.prAutomation ? <PrPane s={s} reviews={data.reviews} /> : null}
       </div>
       <div className={`pane ${shown === 'diff' ? 'sel' : ''}`} data-pane="diff">
         <DiffPane sessionId={s.id} version={s.updatedAt} shown={shown === 'diff'} session={s} />
@@ -330,13 +332,23 @@ function Stats({ s, events }: { readonly s: IssueSessionView; readonly events: r
 
 // ---------------------------------------------------------------- 진행 단계
 
-function Flow({ s, events, running }: { readonly s: IssueSessionView; readonly events: readonly IssueEventView[]; readonly running: RunningInfo | null }) {
+function Flow({
+  s,
+  events,
+  running,
+  reviews,
+}: {
+  readonly s: IssueSessionView;
+  readonly events: readonly IssueEventView[];
+  readonly running: RunningInfo | null;
+  readonly reviews: readonly PrReviewView[];
+}) {
   const now = useNow(5000, isActive(s.state));
   // 시계는 5초마다만 고친다 — 상태 이벤트가 막 왔으면 그 시각이 시계보다 늦어 새 단계의 시간이 비거나 줄어 보이므로 지금 시각으로 센다
-  const v = useMemo(() => stepsView(s, events, Math.max(now, Date.now())), [s, events, now]);
+  const v = useMemo(() => stepsView(s, events, Math.max(now, Date.now()), reviews), [s, events, now, reviews]);
   return (
     <section className="flow">
-      {/* 칸 수는 세션마다(PR 뒤 자동화 세션은 아홉 칸) — CSS 가 --n 으로 나눈다 */}
+      {/* 칸 수는 세션마다(PR 뒤 자동화 세션은 열 칸) — CSS 가 --n 으로 나눈다 */}
       <div className="steps" id="steps" style={{ '--n': v.steps.length } as CSSProperties}>
         <div className="bar" style={{ width: `calc((100% - 100% / ${v.steps.length}) * ${v.progress})` }} />
         {v.steps.map((x) => (
@@ -344,7 +356,7 @@ function Flow({ s, events, running }: { readonly s: IssueSessionView; readonly e
             <div className="node">{x.mark}</div>
             <div className="nm">{x.n}</div>
             <div className="du">{x.du}</div>
-            {/* 「n회차」는 노드 아래에 — 노드 위는 아바타가 서는 자리라 PR 수정 중에 가린다 */}
+            {/* 「n회차」(CI 칸 = 자동 PR 수정, 리뷰 칸 = 리뷰)는 노드 아래에 — 노드 위는 아바타가 서는 자리라 PR 수정 중에 가린다 */}
             {x.round !== '' ? <div className="rnd">{x.round}</div> : null}
           </div>
         ))}
@@ -421,6 +433,8 @@ function ActionCard({ s, overview, ready, actions }: { readonly s: IssueSessionV
     return null;
   }
   const mc = mergeCardView(s);
+  /** 자동 PR 수정 전체(CI 수정 + 리뷰 지적 반영) */
+  const prFixes = s.ciFixRounds + (s.reviewFixRounds ?? 0);
 
   const reply = async (text: string, withNote: string | undefined) => {
     if (sending || !ready) {
@@ -502,7 +516,7 @@ function ActionCard({ s, overview, ready, actions }: { readonly s: IssueSessionV
         <b>변경 내용을 확인해 주세요.</b> 「진행」이면 이슈 브랜치(<code>fix/이슈번호</code> 등)로 커밋·푸시하고{' '}
         {/* 세션의 prAutomation 은 PUSHING 에서 떠 두므로 리뷰 확인에서는 지금 설정을 본다(§7) */}
         {overview?.prAutomation
-          ? 'PR 을 올린 뒤 CI 를 지켜봅니다(통과하면 병합 대기로 알립니다 — 병합은 사람이 합니다).'
+          ? 'PR 을 올린 뒤 CI 와 리뷰를 지켜봅니다(통과하면 병합 대기로 알립니다 — 병합은 사람이 합니다).'
           : 'Draft PR을 만듭니다.'}{' '}
         입력칸에 글을 쓴 채 「진행」을 누르면 푸시하지 않고 그 내용부터 반영합니다. 피드백을 보내면 추가 수정하고, 「검증」「재검증」이라고만 보내면 수정 없이 검증만 다시 돌립니다.
       </>
@@ -522,14 +536,21 @@ function ActionCard({ s, overview, ready, actions }: { readonly s: IssueSessionV
   } else if (s.state === 'CI_WAIT') {
     q = (
       <>
-        <b>CI 확인 중</b> — 1분마다 PR 의 CI 를 봅니다{s.ciFixRounds ? `(자동 수정 ${s.ciFixRounds}회 함)` : ''}. 실패하면 같은 수정 세션이 고쳐 커밋을 더하고, 통과하면 병합
-        대기로 알립니다. 「PR」 탭에서 체크를 볼 수 있습니다.
+        <b>CI 확인 중</b> — 1분마다 PR 의 CI 를 봅니다{prFixes ? `(자동 수정 ${prFixes}회 함)` : ''}. 실패하면 같은 수정 세션이 고쳐 커밋을 더하고, 통과하면
+        리뷰(리뷰 수준이 「끔」이면 건너뜁니다)를 거쳐 병합 대기로 알립니다. 「PR」 탭에서 체크와 리뷰 기록을 볼 수 있습니다.
+      </>
+    );
+  } else if (s.state === 'PR_REVIEWING') {
+    q = (
+      <>
+        <b>PR 리뷰 중</b> — CI 가 통과해 이 PR 의 변경을 리뷰하고 있습니다. 병합을 막는 지적이 있으면 같은 수정 세션이 고쳐 커밋을 더하고(다시 CI → 리뷰), 없으면 병합
+        대기로 알립니다. 끝나면 「PR」 탭에 리뷰 기록이 남습니다.
       </>
     );
   } else if (s.state === 'PR_FIXING') {
     q = (
       <>
-        <b>PR 수정 중</b> — CI 실패나 피드백을 같은 수정 세션이 고쳐 PR 에 커밋을 더합니다. 활동 로그에서 실시간으로 볼 수 있습니다.
+        <b>PR 수정 중</b> — CI 실패·리뷰 지적·피드백을 같은 수정 세션이 고쳐 PR 에 커밋을 더합니다. 활동 로그에서 실시간으로 볼 수 있습니다.
       </>
     );
   } else if (s.state === 'MERGING') {

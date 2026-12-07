@@ -115,7 +115,7 @@ function harness(env: Record<string, string> = {}, repoDir?: string, gitFn?: Git
     agent,
     events,
     notifications,
-    models: () => ({ designModel: 'opus', designEffort: 'high', devModel: 'sonnet', devEffort: 'medium', verifyModel: 'haiku', verifyEffort: 'low' }),
+    models: () => ({ designModel: 'opus', designEffort: 'high', devModel: 'sonnet', devEffort: 'medium', verifyModel: 'haiku', verifyEffort: 'low', reviewModel: 'haiku', reviewEffort: 'low' }),
     usage: { isLimited: () => usage.limited, limitUntilText: () => '14:20' },
     newId: () => `sid-${++ids}`,
     now,

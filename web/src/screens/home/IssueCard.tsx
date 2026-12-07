@@ -24,6 +24,7 @@ const ORDER: Readonly<Record<string, number>> = {
   REVIEW_WAIT: 5,
   PUSHING: 6,
   CI_WAIT: 6,
+  PR_REVIEWING: 6,
   PR_FIXING: 6,
   MERGE_WAIT: 6,
   MERGING: 6,

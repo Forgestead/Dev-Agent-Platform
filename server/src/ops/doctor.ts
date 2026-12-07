@@ -32,6 +32,7 @@ import { type GitHubProbe, githubCheck } from './github-check.ts';
  * - 작업 디렉터리: 홈 기준으로 풀고, 그 폴더 자신의 CLAUDE.md 도 본다(세션은 그 아래 폴더에서 돈다 — Java 는 상위만 봤다).
  * - 메신저: 어댑터가 요약 끝에 고치는 방법을 붙여 주면(Telegram 페어링 안내) 설명에서는 떼어 고치는 방법에만 싣는다.
  * - Git 설치 안내를 OS 마다(macOS 에 apt 를 안내하지 않는다). Git Bash 는 Claude Code 가 보는 `CLAUDE_CODE_GIT_BASH_PATH` 도 본다.
+ * - PR 리뷰(3.6.0): 리뷰가 켜져 있을 때만 `/code-review` 를 쓸 수 있는지 묻는다(GitHub 항목 다음).
  */
 
 /** 결과를 기억하는 시간. */
@@ -55,8 +56,16 @@ export interface DoctorDeps {
   readonly projects: () => readonly string[];
   /** PR 뒤 자동화가 켜져 있는가(PR 만들기 + 설정) — 켜져 있으면 GitHub 항목이 CI 읽기 권한도 본다. */
   readonly prAutomation: () => boolean;
-  /** 코딩 에이전트 포트. 토큰 없는 `selfTest()`(Claude Code `--version`)만 부른다. */
-  readonly agent: Pick<CodingAgent, 'provider' | 'selfTest'>;
+  /**
+   * 코딩 에이전트 포트. 토큰 없는 것만 부른다: `selfTest()`(Claude Code `--version`), PR 리뷰가 켜져 있으면 `reviewSupport()`,
+   * 버전 안내에 쓸 `health()`(즉시 응답).
+   */
+  readonly agent: Pick<CodingAgent, 'provider' | 'selfTest'> & Partial<Pick<CodingAgent, 'reviewSupport' | 'health'>>;
+  /**
+   * PR 리뷰가 도는 설정인가(PR 뒤 자동화가 켜져 있고 리뷰 수준이 꺼짐이 아니다). 없으면 꺼진 것으로 본다 —
+   * 그때는 `reviewSupport()` 를 부르지 않는다(Claude Code 를 한 번 띄운다).
+   */
+  readonly reviewWanted?: () => boolean;
   /** 메신저 상태(`MessengerService`). 즉시 답하는 `health()` 만 부른다. */
   readonly messenger: { health(): PortHealth };
   readonly database: Pick<AppDatabase, 'db' | 'file'>;
@@ -116,14 +125,18 @@ export class Doctor {
     const d = this.#deps;
     const env = d.osEnv ?? process.env;
     const windows = this.#os === 'Windows';
+    // `--version` 은 한 번만 돌린다(코딩 에이전트 항목과 PR 리뷰 항목이 함께 기다린다)
+    let probing: ReturnType<CodingAgent['selfTest']> | null = null;
+    const agent = { provider: d.agent.provider, selfTest: () => (probing ??= d.agent.selfTest()) };
     const items: Promise<Check>[] = [
       this.#safe('runtime', '실행 환경', () => runtimeCheck(this.#os, d.home)),
       this.#safe('db', '데이터베이스', () => databaseCheck(d.database, d.home)),
-      this.#safe('agent', '코딩 에이전트', () => agentCheck(d.agent)),
+      this.#safe('agent', '코딩 에이전트', () => agentCheck(agent)),
       this.#safe('login', 'Claude 로그인', () => this.#login()),
       this.#safe('git', 'Git', () => toolCheck(this.#run, 'git', 'Git', ['git', '--version'], 'fail', gitHint(this.#os))),
       this.#safe('messenger', '메신저', () => messengerCheck(d.messenger.health())),
       this.#safe('github', 'GitHub', () => githubCheck(d.issue, d.github, d.githubClient, d.projects(), new Date(this.#now()), { prAutomation: d.prAutomation() })),
+      this.#safe('review', 'PR 리뷰', () => reviewCheck(d.agent, d.reviewWanted?.() ?? false, () => agent.selfTest())),
       this.#safe('legacyEnv', '옛 설정 키', () => legacyEnvCheck(findLegacyKeys(readEnvFile(join(d.home, ENV_FILE)).keys(), Object.keys(env)))),
       this.#safe('workdir', '작업 디렉터리', () => workDirCheck(resolve(d.home, d.issue.workDir || 'work'), this.#isFile)),
       this.#safe('node', 'Node.js', () =>
@@ -217,6 +230,58 @@ export async function agentCheck(agent: Pick<CodingAgent, 'provider' | 'selfTest
       ? null
       : 'Claude Code 를 설치하세요(npm i -g @anthropic-ai/claude-code 또는 공식 설치 프로그램). 위치가 특이하면 .env 의 CLAUDE_EXE_COMMAND 에 실행 파일 경로를 적습니다.',
   );
+}
+
+/**
+ * PR 리뷰(3.6.0): 구현체의 전용 리뷰 명령(Claude Code 의 `/code-review`)을 쓸 수 있는가. 리뷰가 꺼져 있으면 묻지 않는다.
+ * 없어도 리뷰는 돈다(내장 리뷰어) — 그래서 fail 이 아니라 warn 이다. 포트만 본다(구현체를 가져오지 않는다):
+ * 버전 안내는 포트 상태의 `details.cliVersion`·`details.expectedCliVersion` 이 둘 다 있고 **major·minor 가 다를 때만** 붙인다 —
+ * Claude Code 는 스스로 자주 올라가 patch 는 거의 늘 다르다(같은 `2.1.x` 안의 차이까지 알리면 모든 설치에 늘 붙는 안내가 된다).
+ *
+ * @param probed 코딩 에이전트의 `selfTest()` 가 끝나기를 기다린다(구현체가 그때 실행 파일의 버전을 알게 된다). 결과는 쓰지 않는다.
+ */
+export async function reviewCheck(
+  agent: Partial<Pick<CodingAgent, 'reviewSupport' | 'health'>>,
+  wanted: boolean,
+  probed: () => Promise<unknown> = () => Promise.resolve(),
+): Promise<Check> {
+  if (!wanted) {
+    return check('review', 'PR 리뷰', 'off', 'PR 뒤 자동화의 리뷰가 꺼져 있음');
+  }
+  const [support] = await Promise.all([agent.reviewSupport?.() ?? null, probed().catch(() => null)]);
+  if (support === false) {
+    return check(
+      'review',
+      'PR 리뷰',
+      'warn',
+      '/code-review 없음 — 내장 리뷰어로 대신합니다',
+      'Claude Code 를 올리세요(claude update 또는 설치 프로그램). 올리면 PR 리뷰가 /code-review 로 돕니다.',
+    );
+  }
+  const details = agent.health?.().details ?? {};
+  const actual = typeof details.cliVersion === 'string' ? details.cliVersion : null;
+  const expected = typeof details.expectedCliVersion === 'string' ? details.expectedCliVersion : null;
+  const version =
+    actual !== null && expected !== null && !sameMinor(actual, expected)
+      ? ` · Claude Code ${actual} — 감지기는 ${expected} 기준입니다. 리뷰가 「온전하지 않음」으로 끝나면 버전을 맞추세요`
+      : '';
+  if (support === true) {
+    return check('review', 'PR 리뷰', 'ok', `/code-review 사용 가능${version}`);
+  }
+  return check(
+    'review',
+    'PR 리뷰',
+    'warn',
+    `/code-review 를 쓸 수 있는지 확인하지 못함${version}`,
+    'Claude Code 가 실행되는지(코딩 에이전트 항목) 확인한 뒤 다시 점검하세요. 확인하지 못해도 리뷰는 돌려 보고, 명령이 없으면 내장 리뷰어로 대신합니다.',
+  );
+}
+
+/** 두 버전의 major·minor 가 같은가(`2.1.337` 과 `2.1.336`). 어느 쪽이든 그 꼴로 읽히지 않으면 글자가 같을 때만 같다. */
+function sameMinor(a: string, b: string): boolean {
+  const head = (v: string): string | null => /^\s*v?(\d+\.\d+)(?:\.|$)/.exec(v)?.[1] ?? null;
+  const [x, y] = [head(a), head(b)];
+  return x !== null && y !== null ? x === y : a === b;
 }
 
 /**

@@ -1,16 +1,19 @@
-import type { IssueSessionView } from '@api/agent.ts';
+import type { IssueSessionView, PrReviewView } from '@api/agent.ts';
+import { useMemo } from 'react';
 
 import { useNow } from '../../lib/awake.tsx';
-import { prView } from './view.ts';
+import { isActive, prView, type ReviewRoundView, reviewsView } from './view.ts';
 
 /**
- * 「PR」 탭(§7): PR 링크·head·CI 체크(또는 CI 가 없을 때의 검사 명령 결과)·실패 로그 끝·병합 대기 까닭·병합 기록.
+ * 「PR」 탭(§7): PR 링크·head·CI 체크(또는 CI 가 없을 때의 검사 명령 결과)·실패 로그 끝·병합 대기 까닭·병합 기록·리뷰 기록(3.6.0).
  * 체크·로그는 지금 head 의 것만 보인다(앞 커밋의 것이면 「이 커밋의 CI 결과 없음」 안내 — 고침 I2).
- * 서버가 준 글(체크 이름·로그·까닭)은 React 가 이스케이프한다. 주소는 `prView` 가 http(s) 만 남긴다.
+ * 서버가 준 글(체크 이름·로그·까닭·리뷰의 요약·시나리오·반박·원문)은 React 가 이스케이프한다 — 이 파일은 `dangerouslySetInnerHTML` 을 쓰지 않는다.
+ * 주소는 `prView` 가 http(s) 만 남긴다.
  */
-export function PrPane({ s }: { readonly s: IssueSessionView }) {
+export function PrPane({ s, reviews }: { readonly s: IssueSessionView; readonly reviews: readonly PrReviewView[] }) {
   const now = useNow(30_000, s.active);
   const v = prView(s, now);
+  const rounds = useMemo(() => reviewsView(reviews, s), [reviews, s]);
   if (v === null) {
     return (
       <div className="md" id="prPane">
@@ -125,6 +128,94 @@ export function PrPane({ s }: { readonly s: IssueSessionView }) {
           <pre>{l.tail ?? '(로그를 읽지 못했습니다 — 링크에서 보세요)'}</pre>
         </details>
       ))}
+      <Reviews rounds={rounds} state={s.state} />
     </div>
+  );
+}
+
+/**
+ * 리뷰 기록: 회차마다(최근 위) 머리(엔진/수준·SHA·판정)·온전하지 않은 까닭·지적 표·반박·원문.
+ * 요약·시나리오·까닭·반박·원문·파일 이름은 **모델이 쓴 글**이다 — 글 노드로만 그린다(HTML 로 넣지 않는다, 링크로도 만들지 않는다).
+ * 기록이 없으면 끝나지 않은 세션에만 안내를 둔다(리뷰가 없던 옛 세션·끝난 세션에는 절을 두지 않는다).
+ */
+function Reviews({ rounds, state }: { readonly rounds: readonly ReviewRoundView[]; readonly state: string }) {
+  if (rounds.length === 0) {
+    return isActive(state) ? (
+      <section className="prreviews" id="prReviews">
+        <h3>리뷰</h3>
+        <div className="hint" id="prReviewNone">
+          {state === 'PR_REVIEWING'
+            ? '리뷰 중입니다 — 끝나면 여기에 판정과 지적을 보여 줍니다. 진행은 활동 로그에서 볼 수 있습니다.'
+            : state === 'MERGE_WAIT' || state === 'MERGING'
+              ? '이 PR 은 리뷰하지 않았습니다 — 까닭은 위의 병합 대기 까닭을 보세요(CI 가 통과하지 않았거나, 리뷰 수준이 「끔」이거나, 리뷰하지 않는 변경입니다).'
+              : '아직 리뷰 기록이 없습니다. CI 가 통과하면 이 PR 의 변경을 리뷰합니다(설정 → 이슈 자동화의 리뷰 수준이 「끔」이면 리뷰하지 않습니다).'}
+        </div>
+      </section>
+    ) : null;
+  }
+  return (
+    <section className="prreviews" id="prReviews">
+      <h3>리뷰</h3>
+      {state === 'PR_REVIEWING' ? (
+        <div className="hint" id="prReviewRunning">
+          새 회차를 리뷰하는 중입니다 — 끝나면 맨 위에 더합니다. 아래는 앞 회차의 기록입니다.
+        </div>
+      ) : null}
+      {rounds.map((r, i) => (
+        // 가장 최근 회차만 펼쳐 둔다
+        <details key={r.id} className="rvround" data-round={r.id} open={i === 0}>
+          <summary>
+            <b>{r.title}</b>
+            <span className={`badge ${r.verdictCls}`}>{r.verdict}</span>
+            <span className="rvmeta">{r.engine}</span>
+            <code title={r.headSha}>{r.sha7}</code>
+            {r.current ? null : <span className="rvmeta">앞 커밋</span>}
+            <span className="rvmeta">{r.counts}</span>
+            <span className="rvmeta">{r.at}</span>
+          </summary>
+          {r.why !== null ? <div className={r.incomplete ? 'callout warn rvwhy' : 'hint rvwhy'}>{r.incomplete ? `온전히 돌지 못함 — ${r.why}` : r.why}</div> : null}
+          {r.why === null && r.incomplete ? <div className="callout warn rvwhy">온전히 돌지 못함 — 판정에 쓰지 않았습니다.</div> : null}
+          {r.findings.length > 0 ? (
+            <table className="rvfindings">
+              <thead>
+                <tr>
+                  <th>심각도</th>
+                  <th>지적</th>
+                  <th>처리</th>
+                </tr>
+              </thead>
+              <tbody>
+                {r.findings.map((f, j) => (
+                  <tr key={j} className={f.outOfRange ? 'out' : undefined}>
+                    <td>
+                      <span className={`badge ${f.severityCls}`}>{f.severity}</span>
+                    </td>
+                    <td>
+                      <code className="rvwhere">{f.where}</code>
+                      {f.source !== null ? <span className="rvsrc">{f.source}</span> : null}
+                      <div className="rvsum">{f.summary}</div>
+                      {f.scenario !== null ? <div className="rvscn">{f.scenario}</div> : null}
+                    </td>
+                    <td>{f.disposition !== null ? <span className={`badge ${f.disposition[1]}`}>{f.disposition[0]}</span> : null}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : null}
+          {r.rebuttal !== null ? (
+            <div className="rvrebut">
+              <div className="rvlbl">수정 세션의 반박</div>
+              <pre>{r.rebuttal}</pre>
+            </div>
+          ) : null}
+          {r.raw !== null ? (
+            <details className="rvraw">
+              <summary>리뷰 원문</summary>
+              <pre>{r.raw}</pre>
+            </details>
+          ) : null}
+        </details>
+      ))}
+    </section>
   );
 }

@@ -6,9 +6,9 @@ import { join, resolve } from 'node:path';
 import type { Stage } from '../src/agent/coding-agent.ts';
 import { locateClaude } from '../src/agent/claude/locator.ts';
 import { describeTool, firstLines, parseResult, resultText } from '../src/agent/claude/stream.ts';
-import { allowList, askFreeNames, disallowedTools, EDIT_TOOLS, permissionMode, skillStageKey, stageNote } from '../src/agent/claude/tools.ts';
+import { allowList, askFreeNames, disallowedTools, EDIT_TOOLS, permissionMode, REVIEW_SECRET_READS, REVIEW_TOOLS, skillStageKey, stageNote } from '../src/agent/claude/tools.ts';
 
-const STAGES: readonly Stage[] = ['ANALYZE', 'FIX', 'VERIFY'];
+const STAGES: readonly Stage[] = ['ANALYZE', 'FIX', 'VERIFY', 'REVIEW'];
 const deny = (stage: Stage, maintain: boolean) => disallowedTools(stage, maintain, true, true);
 const decide = async () => ({ allow: true });
 
@@ -279,6 +279,75 @@ describe('금지 목록', () => {
     }
     // 긴 빌드를 기다리는 도구는 남긴다
     expect(deny('FIX', false)).not.toContain('Monitor');
+  });
+});
+
+describe('PR 리뷰(REVIEW) 단계', () => {
+  test('읽기 전용이다: 허용 목록 밖은 모두 거부', () => {
+    expect(permissionMode(null, 'REVIEW', false)).toBe('dontAsk');
+    expect(stageNote('REVIEW')).toBe('');
+    expect(skillStageKey('REVIEW', 'agent')).toBe('review');
+  });
+
+  test('금지: 편집·밖으로 나가는 길(웹·gh·원격 git·curl)과 공통 금지', () => {
+    const d = deny('REVIEW', false);
+    expect(d).toEqual(expect.arrayContaining([...EDIT_TOOLS]));
+    expect(d).toEqual(
+      expect.arrayContaining(['WebFetch', 'WebSearch', 'Bash(gh:*)', 'Bash(git push:*)', 'Bash(git fetch:*)', 'Bash(git pull:*)', 'Bash(curl:*)', 'Bash(wget:*)']),
+    );
+    expect(d).toEqual(expect.arrayContaining(['PowerShell', 'Read(**/.env)', 'Bash(cat *.env)', 'CronCreate', 'EnterWorktree', 'AskUserQuestion']));
+    // 다른 읽기 전용 단계에는 리뷰만의 금지가 붙지 않는다
+    expect(deny('VERIFY', false)).not.toContain('WebFetch');
+    expect(deny('ANALYZE', false)).not.toContain('Bash(git fetch:*)');
+  });
+
+  test('금지: 작업트리 밖을 읽는 길 — `git diff --no-index` 와 홈의 흔한 비밀 자리', () => {
+    const d = deny('REVIEW', false);
+    // 허용한 `git diff` 로 저장소와 무관한 파일을 읽지 못하게(옵션이 앞에 끼어도)
+    expect(d).toEqual(expect.arrayContaining(['Bash(git diff --no-index:*)', 'Bash(git diff * --no-index*)']));
+    // `~/` 는 Claude Code 권한 규칙의 홈 기준 표기다(engine smoke 가 같은 꼴의 규칙이 실제로 막는지 본다)
+    expect([...REVIEW_SECRET_READS]).toEqual([
+      'Read(~/.ssh/**)',
+      'Read(~/.config/gh/**)',
+      'Read(~/.git-credentials)',
+      'Read(~/.netrc)',
+      'Read(~/.aws/**)',
+      'Read(~/.claude/.credentials.json)',
+      'Read(~/.npmrc)',
+      'Read(~/.docker/config.json)',
+    ]);
+    expect(d).toEqual(expect.arrayContaining([...REVIEW_SECRET_READS]));
+    // 리뷰만의 금지다 — 다른 단계(사용자의 도구를 쓰는 작업 공간·플랫폼 관리 포함)에는 붙지 않는다
+    for (const other of [deny('ANALYZE', false), deny('VERIFY', false), deny('FIX', false), deny('FIX', true)]) {
+      expect(other.filter((t) => t.includes('--no-index') || t.startsWith('Read(~/'))).toEqual([]);
+    }
+  });
+
+  test('서브·팀 에이전트는 설정 토글과 무관하게 금지', () => {
+    // 둘 다 허용으로 둔 설치에서도
+    const d = disallowedTools('REVIEW', false, true, true);
+    expect(d).toEqual(expect.arrayContaining(['Agent', 'Task', 'Workflow', 'SendMessage', 'TeamCreate', 'TeamDelete']));
+    // 다른 단계는 토글을 따른다
+    expect(disallowedTools('VERIFY', false, true, true)).not.toContain('Agent');
+  });
+
+  test('허용 목록은 읽기 도구와 읽기 전용 git 뿐이다', () => {
+    expect([...REVIEW_TOOLS]).toEqual([
+      'Read',
+      'Grep',
+      'Glob',
+      'Bash(git diff:*)',
+      'Bash(git log:*)',
+      'Bash(git show:*)',
+      'Bash(git merge-base:*)',
+      'Bash(git rev-parse:*)',
+      'Bash(git blame:*)',
+      'Bash(git status:*)',
+    ]);
+    // 넓히면 쓰기가 열리는 것(`sort -o`·`git branch -m`)은 넣지 않는다
+    expect(REVIEW_TOOLS.filter((t) => /sort|uniq|git branch|git add|git checkout/.test(t))).toEqual([]);
+    // 금지 목록과 겹치지 않는다(겹치면 금지가 이긴다)
+    expect(REVIEW_TOOLS.filter((t) => deny('REVIEW', false).includes(t))).toEqual([]);
   });
 });
 

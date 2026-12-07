@@ -208,7 +208,9 @@ export const api = {
   platform: () => getJson<PlatformInfo>('/api/platform'),
   platformTest: (port: string) => postForm<TestResult>('/api/platform/test', { port }),
   agentModels: () => getJson<AgentModelsInfo>('/api/agent-models'),
-  saveAgentModels: (m: AgentModels) => postForm<ResultText>('/api/agent-models', { ...m }),
+  /** 리뷰 두 칸은 뺄 수 있다 — 빠진 칸은 서버가 그대로 둔다(정한 적 없으면 계속 테스트 값을 따른다). */
+  saveAgentModels: (m: Omit<AgentModels, 'reviewModel' | 'reviewEffort'> & Partial<Pick<AgentModels, 'reviewModel' | 'reviewEffort'>>) =>
+    postForm<ResultText>('/api/agent-models', { ...m }),
   setSubagents: (on: boolean) => postForm<ResultText>('/api/agent-subagents', { on }),
   setTeams: (on: boolean) => postForm<ResultText>('/api/agent-teams', { on }),
   /** 「이슈 자동화」 구획: PR 전 두 확인(설계·리뷰)의 자동 통과 · PR 뒤 자동화 · 병합 뒤 브랜치 지우기. */
@@ -216,7 +218,9 @@ export const api = {
   /** 「이슈 자동화」 구획: PR 전 두 확인의 자동 통과 · PR 뒤 자동화 · 병합 뒤 브랜치 지우기(켜고 끄기). */
   setIssueAutomation: (which: 'design' | 'review' | 'pr' | 'deleteBranch', on: boolean) => postForm<ActionResult>('/api/issue-automation', { which, on }),
   /** 「이슈 자동화」 구획의 숫자 둘(CI 대기 상한 5~1440분 · CI 수정 반복 상한 0~10회). 범위 밖이면 `ok:false`. */
-  setIssueAutomationValue: (which: 'ciTimeoutMin' | 'ciFixMax', value: number) => postForm<ActionResult>('/api/issue-automation', { which, value }),
+  setIssueAutomationValue: (which: 'ciTimeoutMin' | 'ciFixMax' | 'reviewFixMax', value: number) => postForm<ActionResult>('/api/issue-automation', { which, value }),
+  /** PR 리뷰 수준(3.6.0): `which=reviewLevel` + `value=off|low|medium` */
+  setIssueReviewLevel: (value: IssueAutomationView['reviewLevel']) => postForm<ActionResult>('/api/issue-automation', { which: 'reviewLevel', value }),
   /** 대상 프로젝트 한 개의 설정(개발·배포 브랜치·검사 명령·병합 방식). */
   projectSettings: {
     get: (path: string) => getJson<ProjectSettingsView>(`/api/project-settings?path=${encodeURIComponent(path)}`),

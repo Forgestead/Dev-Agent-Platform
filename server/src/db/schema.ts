@@ -42,6 +42,7 @@ export const botSetting = sqliteTable('bot_setting', {
  * 이슈 에이전트 세션(이슈 1건 = 1행).
  * 상태: NEW → ANALYZING → DESIGN_WAIT → FIXING → VERIFYING → REVIEW_WAIT → PUSHING → DONE (ABORTED/FAILED)
  *   PR 뒤 자동화(3.5.0~): PUSHING → CI_WAIT ⇄ PR_FIXING → MERGE_WAIT → MERGING → DONE
+ *   PR 리뷰(3.6.0~): CI_WAIT ─(CI 통과)→ PR_REVIEWING ─(지적)→ PR_FIXING → CI_WAIT / ─(통과·판정 없음)→ MERGE_WAIT
  */
 export const issueSession = sqliteTable(
   'issue_session',
@@ -90,6 +91,8 @@ export const issueSession = sqliteTable(
     ciDetail: text('ci_detail'),
     /** 자동 CI 수정 회차(사람 피드백 회차는 세지 않는다) */
     ciFixRounds: integer('ci_fix_rounds').notNull().default(0),
+    /** 자동 리뷰 지적 수정 회차(사람 피드백 회차는 세지 않는다, 3.6.0) */
+    reviewFixRounds: integer('review_fix_rounds').notNull().default(0),
     /** 사람이 한 번 불려 왔다(MERGE_WAIT 를 거침) — 4단계 자동 병합 관문 1 이 읽는다 */
     mergeManual: bool('merge_manual').notNull().default(false),
     /** MERGE_WAIT 의 까닭(화면·재촉) */
@@ -111,6 +114,42 @@ export const issueSession = sqliteTable(
     updatedAt: updatedAt(),
   },
   (t) => [uniqueIndex('uq_issue_session_issue').on(t.projectPath, t.issueNumber)],
+);
+
+/**
+ * PR 리뷰 기록(3.6.0) — 리뷰 회차마다 한 행. 끝난 세션을 다시 시작하면 그 세션의 행을 지운다.
+ * `findings` 는 JSON(`api/agent.ts` 의 `PrReviewFindingView[]`), `raw` 는 리뷰 원문(화면에서만 — PR 코멘트에 싣지 않는다).
+ */
+export const prReview = sqliteTable(
+  'pr_review',
+  {
+    id: id(),
+    sessionId: integer('session_id').notNull(),
+    /** 이 세션의 리뷰 회차(1부터) */
+    round: integer('round').notNull(),
+    /** 리뷰한 PR head(전체 40자) */
+    headSha: text('head_sha').notNull(),
+    /** 비교 기준(merge-base, 전체 40자) */
+    baseSha: text('base_sha').notNull(),
+    /** 범위 diff 의 patch-id(4단계의 리뷰 재사용 자리 — 지금은 기록만) */
+    patchId: text('patch_id'),
+    /** 주 차례의 엔진: code-review · builtin */
+    engine: text('engine').notNull(),
+    /** 실제로 돈 수준: low · medium */
+    level: text('level').notNull(),
+    /** 모든 차례가 온전히 돌았다 */
+    ranOk: bool('ran_ok').notNull().default(false),
+    /** 온전하지 않은 까닭·덧붙임 */
+    why: text('why'),
+    raw: text('raw'),
+    findings: text('findings').notNull().default('[]'),
+    /** pass · fail · none */
+    verdict: text('verdict').notNull(),
+    /** 리뷰 지적 수정 세션의 반박 글 */
+    rebuttal: text('rebuttal'),
+    createdAt: createdAt(),
+  },
+  (t) => [index('idx_pr_review_session').on(t.sessionId, t.id)],
 );
 
 /**

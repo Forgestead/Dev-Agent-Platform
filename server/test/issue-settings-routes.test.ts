@@ -96,6 +96,8 @@ describe('이슈 자동화 API', () => {
       ciTimeoutMin: 60,
       ciFixMax: 2,
       deleteBranch: true,
+      reviewLevel: 'low',
+      reviewFixMax: 2,
     });
     expect((await call('POST', '/api/issue-automation', { which: 'design', on: 'true' })).body.result).toStartWith('설계 확인 자동 켬');
     expect(automation.autoDesign()).toBe(true);
@@ -132,6 +134,33 @@ describe('이슈 자동화 API', () => {
     expect((await call('POST', '/api/issue-automation', { which: 'design', on: 'true' })).body.ok).toBe(true);
     const after = (await call('GET', '/api/issue-automation')).body;
     expect([after.prAutomation, after.deleteBranch, after.ciTimeoutMin, after.ciFixMax]).toEqual([true, false, 90, 0]);
+  });
+
+  test('PR 리뷰 수준·리뷰 지적 수정 반복 상한(3.6.0)', async () => {
+    const { call, automation } = setup();
+    expect((await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'medium' })).body).toEqual({
+      ok: true,
+      result: 'PR 리뷰 수준 medium — CI 가 통과하면 버그와 CLAUDE.md 규칙을 봅니다(더 오래 걸림, 다음 리뷰부터)',
+    });
+    expect(automation.reviewLevel()).toBe('medium');
+    expect((await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'off' })).body.result).toStartWith('PR 리뷰 끔');
+    expect((await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'low' })).body.result).toStartWith('PR 리뷰 수준 low');
+    // 내지 않는 수준(high)·모르는 글·빠진 값은 400 — 저장하지 않는다
+    expect((await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'high' })).status).toBe(400);
+    expect((await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'true' })).status).toBe(400);
+    expect((await call('POST', '/api/issue-automation', { which: 'reviewLevel' })).status).toBe(400);
+    expect(automation.reviewLevel()).toBe('low');
+    expect((await call('POST', '/api/issue-automation', { which: 'reviewFixMax', value: '5' })).body).toEqual({ ok: true, result: '리뷰 수정 반복 상한 5회' });
+    expect((await call('POST', '/api/issue-automation', { which: 'reviewFixMax', value: '0' })).body).toEqual({
+      ok: true,
+      result: '리뷰 수정 반복 상한 0회(리뷰가 지적하면 늘 사람에게)',
+    });
+    expect((await call('POST', '/api/issue-automation', { which: 'reviewFixMax', value: '6' })).body).toEqual({ ok: false, result: '리뷰 수정 반복 상한은 0~5회입니다.' });
+    expect((await call('POST', '/api/issue-automation', { which: 'reviewFixMax', value: '-1' })).body.ok).toBe(false);
+    expect((await call('POST', '/api/issue-automation', { which: 'reviewFixMax', value: 'x' })).status).toBe(400);
+    expect((await call('POST', '/api/issue-automation', { which: 'reviewFixMax' })).status).toBe(400);
+    const after = (await call('GET', '/api/issue-automation')).body;
+    expect([after.reviewLevel, after.reviewFixMax]).toEqual(['low', 0]);
   });
 
   test('ISSUE_CREATE_PR=false 면 켜도 적용되지 않는다고 알린다', async () => {

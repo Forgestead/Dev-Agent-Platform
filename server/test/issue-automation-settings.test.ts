@@ -1,7 +1,21 @@
 import { describe, expect, test } from 'bun:test';
 
 import { openMemoryDatabase } from '../src/db/database.ts';
-import { CI_FIX_MAX, CI_TIMEOUT_MIN, KEY_CI_FIX_MAX, KEY_CI_TIMEOUT_MIN, KEY_DELETE_BRANCH, KEY_PR_AUTOMATION, issueAutomation } from '../src/issue/automation.ts';
+import {
+  CI_FIX_MAX,
+  CI_TIMEOUT_MIN,
+  KEY_CI_FIX_MAX,
+  KEY_CI_TIMEOUT_MIN,
+  KEY_DELETE_BRANCH,
+  KEY_PR_AUTOMATION,
+  KEY_REVIEW_FIX_MAX,
+  KEY_REVIEW_LEVEL,
+  issueAutomation,
+  parseReviewLevel,
+  prReviewWanted,
+  REVIEW_FIX_MAX,
+  REVIEW_LEVEL_DEFAULT,
+} from '../src/issue/automation.ts';
 import { Settings } from '../src/setting/settings.ts';
 
 /** PR 뒤 자동화 설정(설계서 §6-3): `bot_setting` 의 키 넷 — 기본값·저장·범위·이상한 값. */
@@ -59,6 +73,55 @@ describe('PR 뒤 자동화 설정(§6-3)', () => {
     settings.set(KEY_CI_FIX_MAX, '1.5');
     settings.set(KEY_DELETE_BRANCH, '');
     expect([a.ciTimeoutMin(), a.ciFixMax(), a.deleteBranch()]).toEqual([60, 2, true]);
+    d.close();
+  });
+});
+
+describe('PR 리뷰 설정(3.6.0)', () => {
+  test('기본값: 수준 low · 리뷰 지적 수정 2회', () => {
+    const { d, a } = setup();
+    expect([a.reviewLevel(), a.reviewFixMax()]).toEqual(['low', 2]);
+    expect([REVIEW_LEVEL_DEFAULT, REVIEW_FIX_MAX.def, REVIEW_FIX_MAX.min, REVIEW_FIX_MAX.max]).toEqual(['low', 2, 0, 5]);
+    d.close();
+  });
+
+  test('수준은 off·low·medium 만 저장한다 — high 는 내지 않는다', () => {
+    const { d, settings, a } = setup();
+    expect(a.setReviewLevel('medium')).toBe(true);
+    expect(settings.get(KEY_REVIEW_LEVEL)).toBe('medium');
+    expect(a.setReviewLevel(' OFF ')).toBe(true);
+    expect([settings.get(KEY_REVIEW_LEVEL), a.reviewLevel()]).toEqual(['off', 'off']);
+    for (const bad of ['high', 'max', '', 'true', 'lowest']) {
+      expect(a.setReviewLevel(bad)).toBe(false);
+    }
+    expect(a.reviewLevel()).toBe('off');
+    expect([parseReviewLevel('Low'), parseReviewLevel(null), parseReviewLevel('high')]).toEqual(['low', null, null]);
+    d.close();
+  });
+
+  test('상한은 0~5 의 정수만, 손으로 고친 이상한 값은 기본값으로 읽는다', () => {
+    const { d, settings, a } = setup();
+    expect([a.setReviewFixMax(0), a.reviewFixMax()]).toEqual([true, 0]);
+    expect([a.setReviewFixMax(5), a.reviewFixMax()]).toEqual([true, 5]);
+    expect([a.setReviewFixMax(6), a.setReviewFixMax(-1), a.setReviewFixMax(1.5), a.setReviewFixMax(Number.NaN)]).toEqual([false, false, false, false]);
+    expect(settings.get(KEY_REVIEW_FIX_MAX)).toBe('5');
+    settings.set(KEY_REVIEW_FIX_MAX, '99');
+    settings.set(KEY_REVIEW_LEVEL, 'high'); // 옛 값·손으로 고친 값
+    expect([a.reviewFixMax(), a.reviewLevel()]).toEqual([2, 'low']);
+    d.close();
+  });
+
+  test('리뷰가 도는 설치인가(설치 점검의 PR 리뷰 항목): 이슈 에이전트·PR 만들기·PR 뒤 자동화가 모두 켜져 있고 수준이 off 가 아닐 때만', () => {
+    const { d, a } = setup();
+    const on = { enabled: true, createPr: true };
+    expect(prReviewWanted(on, a)).toBe(false); // PR 뒤 자동화는 기본 꺼짐
+    a.setPrAutomation(true);
+    expect(prReviewWanted(on, a)).toBe(true);
+    // 이슈 에이전트를 끈 설치는 저장된 설정이 켜져 있어도 리뷰가 돌 일이 없다 — /code-review 를 재지 않는다
+    expect(prReviewWanted({ enabled: false, createPr: true }, a)).toBe(false);
+    expect(prReviewWanted({ enabled: true, createPr: false }, a)).toBe(false);
+    a.setReviewLevel('off');
+    expect(prReviewWanted(on, a)).toBe(false);
     d.close();
   });
 });

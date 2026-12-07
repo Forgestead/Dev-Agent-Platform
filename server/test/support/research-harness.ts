@@ -105,6 +105,8 @@ export function researchHarness(options: ResearchHarnessOptions = {}): ResearchH
     devEffort: 'medium',
     verifyModel: 'haiku',
     verifyEffort: 'low',
+    reviewModel: 'haiku',
+    reviewEffort: 'low',
   };
   const usage = { limited: false, untilText: null as string | null };
   const sent: string[] = [];
