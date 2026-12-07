@@ -236,6 +236,23 @@ describe('자동 병합 관문: 모드', () => {
     expect(wait.text).toContain('자동 병합 관문: 보류\n· 위험 규칙 — 위험 경로: package.json');
     expect(h.log(1)).toContain('INFO 자동 병합 관문: 보류 — 위험 규칙');
   });
+
+  test('PR 본문·「PR 올림」 알림: on 이면 봇이 병합한다고, observe·off 면 사람이 병합한다고 적는다', async () => {
+    for (const mode of ['on', 'observe', 'off'] as const) {
+      const h = setup(mode);
+      await toCiWait(h);
+      const body = h.github.pulls[0]!.description;
+      const sent = h.sent.find((m) => m.text.startsWith('[이슈] PR 올림'))!.text;
+      if (mode === 'on') {
+        expect(body).toContain('CI 와 리뷰를 확인하고 조건을 모두 지나면 봇이 병합합니다(아니면 병합 대기로 알립니다).');
+        expect(body).not.toContain('병합은 사람이 합니다');
+        expect(sent).toContain('\nCI·리뷰를 지켜보다가 자동 병합 조건을 모두 지나면 봇이 병합합니다(아니면 병합 대기로 알립니다).');
+      } else {
+        expect(body).toContain('CI 를 확인한 뒤 병합 대기로 알립니다(병합은 사람이 합니다).');
+        expect(sent).toContain('\nCI 를 지켜보다가 통과하면 병합 대기로 알립니다.');
+      }
+    }
+  });
 });
 
 describe('자동 병합 관문: 평가하는 사이의 변화', () => {
