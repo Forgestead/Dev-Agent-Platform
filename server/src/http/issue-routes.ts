@@ -69,7 +69,8 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
         events: s === null ? [] : service.events(id, params.int('afterId', 0), params.int('limit', 1000)),
         busy: service.isBusy(),
         running: service.runningInfo().get(id) ?? null,
-        reviews: [],
+        // PR 리뷰 기록(최근 순, 최대 20 — 원문까지). 15초 목록에는 싣지 않는다
+        reviews: s === null ? [] : service.reviewsOf(id),
       } satisfies AgentSessionDetail);
     });
 

@@ -125,6 +125,35 @@ describe('에이전트 화면 API', () => {
     expect((await get(handler, '/api/agent/sessions/1?limit=x')).body).toEqual({ ok: false, result: '정수가 아닙니다: limit' });
   });
 
+  test('세션 상세의 PR 리뷰 기록: 최근 순, 지적·원문까지 — 다른 세션의 것은 싣지 않고 목록(overview)에는 없다', async () => {
+    const { h, handler } = setup();
+    await toDesignWait(h);
+    expect((await get(handler, '/api/agent/sessions/1')).body.reviews).toEqual([]);
+    const head = 'a'.repeat(40);
+    const finding = { source: 'code-review' as const, file: 'A.java', line: 10, severity: 'important' as const, summary: '널 확인 누락', scenario: 'user 가 null', inRange: true, disposition: 'fix' as const };
+    const row = { sessionId: 1, headSha: head, baseSha: 'b'.repeat(40), patchId: null, engine: 'code-review' as const, level: 'low', ranOk: true, why: null };
+    h.reviews.insert({ ...row, round: 1, raw: 'A.java:10 — important — 널 확인 누락', findings: [finding], verdict: 'fail' });
+    h.reviews.insert({ ...row, round: 2, headSha: 'c'.repeat(40), raw: '(none)', findings: [], verdict: 'pass' });
+    h.reviews.insert({ ...row, sessionId: 2, round: 1, raw: null, findings: [], verdict: 'pass' });
+    const reviews = (await get(handler, '/api/agent/sessions/1')).body.reviews;
+    expect(reviews.map((r: any) => [r.round, r.verdict, r.headSha.slice(0, 1)])).toEqual([
+      [2, 'pass', 'c'],
+      [1, 'fail', 'a'],
+    ]);
+    expect(Object.keys(reviews[1]).sort()).toEqual(['createdAt', 'engine', 'findings', 'headSha', 'id', 'level', 'ranOk', 'raw', 'rebuttal', 'round', 'verdict', 'why']);
+    expect(reviews[1]).toMatchObject({ engine: 'code-review', level: 'low', ranOk: true, why: null, raw: 'A.java:10 — important — 널 확인 누락', rebuttal: null, findings: [finding] });
+    // 상한 20행
+    for (let round = 3; round <= 25; round++) {
+      h.reviews.insert({ ...row, round, raw: null, findings: [], verdict: 'pass' });
+    }
+    const many = (await get(handler, '/api/agent/sessions/1')).body.reviews;
+    expect(many).toHaveLength(20);
+    expect(many[0].round).toBe(25);
+    const overview = (await get(handler, '/api/agent/overview')).body;
+    expect(JSON.stringify(overview)).not.toContain('널 확인 누락');
+    expect(overview.sessions[0].reviewFixRounds).toBe(0);
+  });
+
   test('변경 내용과 중단', async () => {
     const { h, handler } = setup();
     await toDesignWait(h);
