@@ -861,12 +861,18 @@ describe('PR 리뷰: 리뷰 중의 중단·GitHub 쪽 끝맺음(P4)', () => {
       h.agent.running.set(req.sessionId, { model: 'haiku', effort: 'low', stage: 'REVIEW', startedAt: 1000 });
       expect(h.service.runningInfo().get(1)).toEqual({ model: 'haiku', effort: 'low', stage: 'REVIEW', startedAt: 1000 });
       expect(h.service.slotIds()).toEqual([1]); // 리뷰는 칸을 쥔다
+      // 칸을 쥔 PR 단계는 「PR 진행」에 또 세지 않는다 — 홈의 「진행 중 N · PR 진행 M」이 같은 세션을 두 번 세지 않게
+      expect(h.service.prIds()).toEqual([]);
+      expect(h.service.statusText()).toStartWith('진행 중 1/1건\n');
       h.agent.running.delete(req.sessionId);
       return CLEAN();
     });
     await passCi(h);
     expect(h.service.runningInfo().get(1)).toBeUndefined();
+    // 병합 대기는 칸을 쥐지 않는 PR 단계다
     expect(h.service.slotIds()).toEqual([]);
+    expect(h.service.prIds()).toEqual([1]);
+    expect(h.service.statusText()).toStartWith('진행 중 0/1건 · PR 진행 1건\n');
   });
 });
 

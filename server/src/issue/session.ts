@@ -77,6 +77,14 @@ export function isPrStage(s: StateOnly): boolean {
   return PR_STATES.includes(s.state);
 }
 
+/**
+ * 칸을 쥐지 않고 기다리는 PR 단계인가(CI 확인·병합 대기) — 화면·상태 글의 「PR 진행 M」이 이것을 센다.
+ * 칸을 쥔 PR 단계(리뷰·수정·병합 중)는 「진행 중 N」에 이미 들어 있다 — 여기서 또 세면 같은 세션이 두 번 보인다.
+ */
+export function waitsOnPr(s: StateOnly): boolean {
+  return isPrStage(s) && !holdsSlot(s);
+}
+
 /** 선분석 중·완료(아직 사용자에게 보여 주기 전). */
 export function isPending(s: StateOnly): boolean {
   return s.state === PREPARING || s.state === READY;

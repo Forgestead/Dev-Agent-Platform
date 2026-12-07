@@ -73,6 +73,7 @@ import {
   sessionRef,
   VERIFYING,
   WAITING,
+  waitsOnPr,
 } from './session.ts';
 import {
   ABORT,
@@ -1160,9 +1161,9 @@ export class IssueAgentService {
     if (active.length === 0) {
       out = `진행 중인 이슈: 없음 (동시 ${this.#concurrency}건)`;
     } else {
-      // 칸(동시 처리 수)은 CI_WAIT·MERGE_WAIT 를 빼고 센다 — PR 단계는 따로 적는다
+      // 칸(동시 처리 수)은 CI_WAIT·MERGE_WAIT 를 빼고 센다 — 칸을 쥐지 않는 PR 단계는 따로 적는다(리뷰·수정 중인 PR 은 칸 쪽에만)
       const slots = active.filter(holdsSlot).length;
-      const pr = active.filter(isPrStage).length;
+      const pr = active.filter(waitsOnPr).length;
       out = `진행 중 ${slots}/${this.#concurrency}건${pr > 0 ? ` · PR 진행 ${pr}건` : ''}`;
       for (const s of active) {
         out +=
@@ -2563,10 +2564,13 @@ export class IssueAgentService {
       .map((s) => s.id);
   }
 
-  /** PR 단계 세션 id(화면 「PR 진행 M」). */
+  /**
+   * 칸을 쥐지 않고 기다리는 PR 단계 세션 id(CI_WAIT·MERGE_WAIT — 화면 「PR 진행 M」). 칸을 쥔 PR 단계(PR_REVIEWING·PR_FIXING·MERGING)는
+   * `slotIds` 에 있다 — 둘에 함께 넣으면 홈의 「진행 중 N · PR 진행 M」이 같은 세션을 두 번 센다.
+   */
   prIds(): number[] {
     return this.activeSessions()
-      .filter(isPrStage)
+      .filter(waitsOnPr)
       .map((s) => s.id);
   }
 
