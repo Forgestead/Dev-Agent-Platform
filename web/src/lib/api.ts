@@ -9,6 +9,7 @@ import type {
   AgentModelsInfo,
   BundleImportResult,
   DoctorReport,
+  IssueAutomationStats,
   IssueAutomationView,
   McpServerList,
   ProjectList,
@@ -217,20 +218,39 @@ export const api = {
   issueAutomation: () => getJson<IssueAutomationView>('/api/issue-automation'),
   /** 「이슈 자동화」 구획: PR 전 두 확인의 자동 통과 · PR 뒤 자동화 · 병합 뒤 브랜치 지우기(켜고 끄기). */
   setIssueAutomation: (which: 'design' | 'review' | 'pr' | 'deleteBranch', on: boolean) => postForm<ActionResult>('/api/issue-automation', { which, on }),
-  /** 「이슈 자동화」 구획의 숫자 둘(CI 대기 상한 5~1440분 · CI 수정 반복 상한 0~10회). 범위 밖이면 `ok:false`. */
-  setIssueAutomationValue: (which: 'ciTimeoutMin' | 'ciFixMax' | 'reviewFixMax', value: number) => postForm<ActionResult>('/api/issue-automation', { which, value }),
+  /**
+   * 「이슈 자동화」 구획의 숫자 칸: CI 대기 상한 5~1440분 · CI 수정 반복 상한 0~10회 · 리뷰 수정 반복 상한 0~5회,
+   * 자동 병합(3.7.0)의 하루 상한 0~100건 · 줄 수 상한 1~20000 · 파일 수 상한 1~500. 범위 밖이면 `ok:false`.
+   */
+  setIssueAutomationValue: (which: 'ciTimeoutMin' | 'ciFixMax' | 'reviewFixMax' | 'mergeDailyCap' | 'maxDiffLines' | 'maxDiffFiles', value: number) =>
+    postForm<ActionResult>('/api/issue-automation', { which, value }),
   /** PR 리뷰 수준(3.6.0): `which=reviewLevel` + `value=off|low|medium` */
   setIssueReviewLevel: (value: IssueAutomationView['reviewLevel']) => postForm<ActionResult>('/api/issue-automation', { which: 'reviewLevel', value }),
-  /** 대상 프로젝트 한 개의 설정(개발·배포 브랜치·검사 명령·병합 방식). */
+  /** 자동 병합 모드(3.7.0): `which=autoMerge` + `value=off|observe|on` */
+  setAutoMerge: (value: IssueAutomationView['autoMerge']) => postForm<ActionResult>('/api/issue-automation', { which: 'autoMerge', value }),
+  /** 사용자가 더한 위험 경로(글 전체 — 빈 글이면 사용자 줄 없음). 받지 않는 줄이 있으면 `ok:false` 와 몇 번째 줄인지 */
+  setRiskPaths: (text: string) => postForm<ActionResult>('/api/issue-automation', { which: 'riskPaths', value: text }),
+  /** 「예상하지 못한 병합」으로 멈춘 저장소의 자동 병합 다시 켜기 */
+  resumeMerge: (project: string) => postForm<ActionResult>('/api/issue-automation', { which: 'mergeResume', project }),
+  /** 자동 병합 관문의 통계(3.7.0, 기간 1~365일 — PR 을 올린 시각 기준) */
+  issueAutomationStats: (days: number) => getJson<IssueAutomationStats>(`/api/issue-automation/stats?days=${days}`),
+  /** 대상 프로젝트 한 개의 설정(개발·배포 브랜치·검사 명령·병합 방식·배포 브랜치로도 자동 병합). */
   projectSettings: {
     get: (path: string) => getJson<ProjectSettingsView>(`/api/project-settings?path=${encodeURIComponent(path)}`),
     /**
      * 빈 글은 그 값을 지운다(개발 = 기본 브랜치, 배포 = 자동, 검사 = .env·자동 감지). 보내지 않은 키는 그대로.
      * 병합 방식은 auto·merge·squash·rebase(auto = 저장소가 허용하는 것 중 merge → squash → rebase).
+     * `autoMergeDeploy`(3.7.0)는 바꿀 때만 싣는다(켜는 것은 자동 병합을 약하게 하는 변경이라 서버가 정책 시각을 새로 적는다).
      */
     save: (
       path: string,
-      values: { readonly devBranch?: string; readonly deployBranch?: string; readonly verifyCommand?: string; readonly mergeMethod?: string },
+      values: {
+        readonly devBranch?: string;
+        readonly deployBranch?: string;
+        readonly verifyCommand?: string;
+        readonly mergeMethod?: string;
+        readonly autoMergeDeploy?: boolean;
+      },
     ) => postForm<ActionResult>('/api/project-settings', { path, ...values }),
   },
   projects: {

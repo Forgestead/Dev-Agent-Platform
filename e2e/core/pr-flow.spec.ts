@@ -6,7 +6,7 @@ import { openScreen, reloadScreen } from '../support/screen.ts';
 // PR flow (3.5.0): the agent screen's long stepper, 「PR」 tab and merge-wait card on a page-level fake API
 // (the real GitHub is never called, the app's sessions never change), and the settings for the PR flow (real API).
 // PR review (3.6.0): the review step, the 「리뷰」 section of the PR tab (model-written text is drawn as text only)
-// and the review settings.
+// and the review settings. Auto merge (3.7.0): the 「병합 관문」 section of the PR tab and the merge-wait card's gate line.
 
 const ID = 901;
 const SHA = 'abc1234' + '0'.repeat(33);
@@ -157,6 +157,8 @@ interface FakeState {
   mergeReply: { ok: boolean; result: string };
   /** The third review is still running (PR_REVIEWING): no merge-wait event yet, the first two review rows only. */
   reviewing?: boolean;
+  /** Session fields to replace (the merge gate, CI state, merge result …) — applied last. */
+  extra?: Record<string, unknown>;
 }
 
 // One issue session in MERGE_WAIT — or in PR_REVIEWING — (every IssueSessionView field — the screen reads them).
@@ -207,6 +209,7 @@ function session(state: FakeState): Record<string, unknown> {
     mergeGate: null,
     mergeAttemptKind: null,
     prOpenedAt: new Date(STARTED + 1000 * 60_000).toISOString(),
+    ...state.extra,
   };
 }
 
@@ -240,7 +243,7 @@ async function fakeAgent(page: Page, state: FakeState) {
       activeRef: `${PROJECT}#12`,
       nextRef: null,
       subscribers: 0,
-      sessions: [{ ...s, ciDetail: null }], // the list carries no ci_detail (like the server)
+      sessions: [{ ...s, ciDetail: null, mergeGate: null }], // the list carries no ci_detail nor merge gate (like the server)
     });
   });
   await page.route(new RegExp(`/api/agent/sessions/${ID}(\\?|$)`), (route) => {
@@ -766,5 +769,139 @@ test('TC-050 설정: 에이전트의 「리뷰」 모델 줄, 스킬의 「PR �
   await expect(ui.locator('#sfStages')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await shot(page, testInfo, 'review-stage-narrow');
+  expect(errors).toEqual([]);
+});
+
+// The merge gate (3.7.0): the last evaluation of a session (MergeGateView as JSON). The item details are server text with
+// values (branch names, paths, check names) — drawn as text only. A path with no place to break (the 390px check must still fit).
+const gate = (over: Record<string, unknown> = {}) =>
+  JSON.stringify({
+    headSha: SHA,
+    mode: 'observe',
+    wouldMerge: false,
+    at: new Date(STARTED + 1076 * 60_000).toISOString(),
+    items: [
+      { key: 'target', name: '자동 병합 대상', ok: true, detail: 'develop 으로 올린 PR · 개발 브랜치는 프로젝트 설정에 있음' },
+      { key: 'same', name: '같은 변경', ok: true, detail: '리뷰한 head abc1234 그대로' },
+      { key: 'ci', name: 'CI 통과', ok: true, detail: '필수 체크 1/1 통과' },
+      { key: 'review', name: '리뷰 통과', ok: true, detail: '3회차 통과' },
+      { key: 'risk', name: '위험 규칙', ok: false, detail: `위험 경로: ${LONG_PATH} ${XSS}` },
+      { key: 'state', name: '병합 가능 상태', ok: false, detail: 'UNSTABLE' },
+      { key: 'brake', name: '브레이크', ok: true, detail: '오늘 자동 병합 0/10' },
+    ],
+    ...over,
+  });
+
+test('TC-054 병합 관문: PR 탭의 관문 표(관찰·켬·보류), 앞 커밋·평가 뒤 CI 변화·첫 평가, 병합 대기 카드의 한 줄, 자동 병합 기록', { tag: ['@core'] }, async ({ page }, testInfo) => {
+  const errors = collectConsoleErrors(page);
+  const state: FakeState = {
+    mergeState: 'UNSTABLE',
+    head: SHA,
+    mergeReply: { ok: false, result: '' },
+    extra: {
+      mergeGate: gate({ first: { headSha: PREV_SHA, wouldMerge: true, at: new Date(STARTED + 1061 * 60_000).toISOString() } }),
+      waitReason: '관찰 모드 — 자동이었다면 보류(위험 규칙, 병합 가능 상태), 사람 확인',
+    },
+  };
+  await fakeAgent(page, state);
+  let ui = await openScreen(page, `/agent#s=${ID}`);
+
+  // Observe mode, held: the merge-wait card names the held items in one line (the 「병합」 button stays — a person merges).
+  await expect(ui.locator('#aGate')).toHaveText('병합 관문: 관찰 모드 — 자동이었다면 보류(위험 규칙, 병합 가능 상태)');
+  await expect(ui.locator('#btnMerge')).toContainText('abc1234');
+
+  await ui.locator('.tab[data-p="pr"]').click();
+  const g = ui.locator('#prGate');
+  await expect(g).toHaveAttribute('data-mode', 'observe');
+  await expect(g.locator('#prGateVerdict')).toHaveText('관찰 모드 — 자동이었다면 보류');
+  await expect(g.locator('#prGateVerdict')).toHaveClass(/wait/);
+  await expect(g.locator('.pghead code')).toHaveText('abc1234');
+  await expect(g.locator('.pghead')).not.toContainText('앞 커밋');
+  await expect(g.locator('#prGateNote')).toHaveCount(0);
+  // The first evaluation (another head, another verdict) is shown under the head line.
+  await expect(g.locator('#prGateFirst')).toContainText('처음 평가: bbbbbbb · 조건 모두 통과');
+  const rows = g.locator('#prGateItems tbody tr');
+  await expect(rows).toHaveCount(7);
+  await expect(rows.locator('td:first-child')).toHaveText(['자동 병합 대상', '같은 변경', 'CI 통과', '리뷰 통과', '위험 규칙', '병합 가능 상태', '브레이크']);
+  await expect(g.locator('#prGateItems tr.held')).toHaveCount(2);
+  await expect(rows.nth(4)).toHaveAttribute('data-key', 'risk');
+  await expect(rows.nth(4).locator('.badge')).toHaveText('걸림');
+  await expect(rows.nth(0).locator('.badge')).toHaveText('통과');
+  // Server text is shown as text: the markup stays visible as characters and nothing of it becomes an element.
+  await expect(rows.nth(4).locator('.pgdetail')).toHaveText(`위험 경로: ${LONG_PATH} ${XSS}`);
+  await expect(g.locator('img, script, svg, a, iframe')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __pwned?: unknown }).__pwned)).toBeUndefined();
+  await shot(page, testInfo, 'gate-observe-held');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(g.locator('#prGateItems')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await shot(page, testInfo, 'gate-narrow');
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  // On, every item passed — but CI changed after the evaluation: the table's CI verdict is the old one.
+  state.extra = { mergeGate: gate({ mode: 'on', wouldMerge: true, items: JSON.parse(gate()).items.map((it: object) => ({ ...it, ok: true })) }), ciState: 'failure' };
+  ui = await reloadScreen(page);
+  await expect(ui.locator('#aGate')).toHaveText('병합 관문: 자동 병합 조건 통과');
+  await ui.locator('.tab[data-p="pr"]').click();
+  await expect(g).toHaveAttribute('data-mode', 'on');
+  await expect(g.locator('#prGateVerdict')).toHaveText('자동 병합 조건 통과');
+  await expect(g.locator('#prGateVerdict')).toHaveClass(/ok/);
+  await expect(g.locator('.pghead')).toContainText('평가 뒤 CI 가 바뀜');
+  await expect(g.locator('#prGateNote')).toContainText('평가한 뒤 CI 가 바뀌었습니다(지금: CI 실패)');
+  await expect(g.locator('#prGateItems tr.held')).toHaveCount(0);
+  await expect(g.locator('#prGateFirst')).toHaveCount(0); // no `first`: this evaluation is the first
+  await shot(page, testInfo, 'gate-on-ci-changed');
+
+  // Someone pushed after the evaluation: it is the previous commit's, the new head did not pass the gate.
+  state.head = NEXT_SHA;
+  state.extra = { mergeGate: gate({ mode: 'on', wouldMerge: false }) };
+  ui = await reloadScreen(page);
+  await expect(ui.locator('#aGate')).toHaveText('병합 관문: 앞 커밋(abc1234) 평가 · 자동 병합 보류(위험 규칙, 병합 가능 상태)');
+  await ui.locator('.tab[data-p="pr"]').click();
+  await expect(g.locator('#prGateVerdict')).toHaveText('자동 병합 보류');
+  await expect(g.locator('.pghead')).toContainText('앞 커밋');
+  await expect(g.locator('.pghead')).not.toContainText('평가 뒤 CI 가 바뀜');
+  await expect(g.locator('#prGateNote')).toContainText('이 평가는 앞 커밋(abc1234)의 것입니다 — 지금 head ddddddd 는 관문을 지나지 않았습니다.');
+  await shot(page, testInfo, 'gate-prev-commit');
+
+  // The bot asked GitHub to merge and got no answer: the session waits, the person is told to look before merging.
+  state.head = SHA;
+  state.extra = {
+    mergeGate: gate({ mode: 'on', wouldMerge: true, items: JSON.parse(gate()).items.map((it: object) => ({ ...it, ok: true })) }),
+    mergeAttemptSha: SHA,
+    mergeAttemptAt: NOW,
+    mergeAttemptKind: 'auto',
+    waitReason: '자동 병합 결과를 모름',
+  };
+  ui = await reloadScreen(page);
+  await ui.locator('.tab[data-p="pr"]').click();
+  await expect(ui.locator('#prAutoAttempt')).toContainText('자동 병합을 시도했으나 결과를 확인하지 못했습니다(head abc1234');
+  await expect(ui.locator('#prAutoAttempt')).toContainText('병합하기 전에 GitHub 에서 PR 을 확인하세요');
+
+  // Merged by the bot: the merge record says 「자동 병합」 and the gate's head line says it merged.
+  state.extra = {
+    state: 'DONE',
+    waiting: false,
+    active: false,
+    mergeGate: gate({ mode: 'on', wouldMerge: true, items: JSON.parse(gate()).items.map((it: object) => ({ ...it, ok: true })) }),
+    mergeKind: 'auto',
+    mergeSha: 'fffffff' + '3'.repeat(33),
+    mergedAt: NOW,
+    waitReason: null,
+  };
+  ui = await reloadScreen(page);
+  await ui.locator('.tab[data-p="pr"]').click();
+  await expect(ui.locator('#prMerged')).toContainText('자동 병합 · fffffff');
+  await expect(ui.locator('#prAutoAttempt')).toHaveCount(0);
+  await expect(g.locator('#prGateVerdict')).toHaveText('자동 병합 조건 통과 · 자동 병합함');
+  await shot(page, testInfo, 'gate-auto-merged');
+
+  // A broken record: the section is hidden (no error), the rest of the tab stays.
+  state.extra = { mergeGate: '{"headSha":' };
+  ui = await reloadScreen(page);
+  await ui.locator('.tab[data-p="pr"]').click();
+  await expect(ui.locator('#prLink')).toHaveAttribute('href', PR_URL);
+  await expect(ui.locator('#prGate')).toHaveCount(0);
+  await expect(ui.locator('#aGate')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
