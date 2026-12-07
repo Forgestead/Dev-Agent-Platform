@@ -14,7 +14,7 @@
 | 구성 | 위치 | 역할 |
 |---|---|---|
 | 메신저 명령 | `messenger/` `command/` | 자기 대화 새 글 수신(`command/receiver.ts`)·알림/답 전송, 첫 단어로 `이슈 …`·`질문 …`·`작업 …` 명령 분기(`command/command-router.ts`), 버튼·답장 입력(`command/choice-router.ts`). 방 목록·다른 방 읽기·그룹 전송·요약·멘션·문서 RAG 는 없다 |
-| 이슈 에이전트 | `issue/`, `http/issue-routes.ts` | 라벨(`ai-fix`) 이슈를 분석→설계 확인→수정→검증(봇 검사+독립 리뷰, 자동 재수정)→리뷰 확인→컨벤션 브랜치(`fix/12`) 푸시→Draft PR(→ 개발 브랜치, hotfix 는 배포 브랜치). 설계·리뷰 확인은 설정으로 자동 통과 가능. PR 뒤 자동화를 켜면 일반 PR → CI 확인(실패면 같은 세션이 고쳐 커밋을 더함) → 병합 대기 → 사람 병합(head SHA 확인) → 이슈 닫기·브랜치 정리. 자기방 대화형 확인 |
+| 이슈 에이전트 | `issue/`, `http/issue-routes.ts` | 라벨(`ai-fix`) 이슈를 분석→설계 확인→수정→검증(봇 검사+독립 리뷰, 자동 재수정)→리뷰 확인→컨벤션 브랜치(`fix/12`) 푸시→Draft PR(→ 개발 브랜치, hotfix 는 배포 브랜치). 설계·리뷰 확인은 설정으로 자동 통과 가능. PR 뒤 자동화를 켜면 일반 PR → CI 확인(실패면 같은 세션이 고쳐 커밋을 더함) → PR 리뷰(`/code-review`, 중요 지적이면 같은 세션이 고침) → 병합 대기 → 사람 병합(head SHA 확인) → 이슈 닫기·브랜치 정리. 자기방 대화형 확인 |
 | 에이전트 대시보드 | `web/src/screens/agent/`, `http/issue-routes.ts`(`/api/agent/*`·`/api/issues-merge`) | 스테퍼·실시간 활동 로그(SSE)·설계안/변경요약·diff·PR 탭·진행/병합/중단/피드백 |
 | 질의(리서치) | `research/`, `http/research-routes.ts`, `web/src/screens/research/` | 「리서치」 탭/`질문 batch: …`: 대상 프로젝트 읽기 전용 worktree 에서 소스를 훑어 마크다운 문서로 답(수정·빌드 없음). 후속 질문은 같은 세션을 이어 쓴다. 이슈 작업 줄과 분리된 단일 실행 줄 |
 | 루틴(예약 질의) | `routine/`, `http/routine-routes.ts` | 요일·시각마다 같은 질문을 질의에 접수(1분 틱). 리서치 탭 "예약" · 루틴 목록 |
