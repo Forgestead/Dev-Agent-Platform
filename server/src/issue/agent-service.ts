@@ -97,6 +97,7 @@ import {
   isCancelledReason,
   isCiReason,
   isReviewConfigPath,
+  isTriedFailedReason,
   isTestPath,
   isVerifyOnly,
   leftoverNote,
@@ -117,6 +118,7 @@ import {
   REASON_LIMIT,
   REASON_LOCAL_REVIEW_OFF,
   REASON_LOCAL_REVIEW_PASSED,
+  REASON_LOCAL_TRIED_PASSED,
   REASON_MERGE_UNKNOWN,
   REASON_NO_CHECKS,
   REASON_NO_RUN,
@@ -125,6 +127,7 @@ import {
   REASON_REVIEW_OFF,
   REASON_REVIEW_PASSED,
   REASON_REVIEW_REPEAT,
+  REASON_TRIED_PASSED,
   reasonCancelled,
   reasonCheckError,
   reasonChecksUnreadable,
@@ -151,6 +154,7 @@ import {
   reasonReviewTree,
   reasonSyncFailed,
   reasonTimeout,
+  reasonTriedFailed,
   reasonWorktree,
   rebuttalOf,
   section,
@@ -2749,7 +2753,8 @@ export class IssueAgentService {
       case 'failure': {
         const names = verdict.failed.map((c) => c.name);
         ciState = 'failure';
-        reason = cancelledOnly(verdict.failed) ? reasonCancelled(names) : reasonCiChanged(names);
+        // 병합을 시도한 커밋의 실패로 넘긴 까닭은 그 꼴을 둔다(실패한 체크 이름만 지금 것으로) — 10분 뒤 「CI 결과가 바뀌었습니다」로 덮이지 않게
+        reason = cancelledOnly(verdict.failed) ? reasonCancelled(names) : isTriedFailedReason(s.waitReason) ? reasonTriedFailed(names) : reasonCiChanged(names);
         break;
       }
       case 'pending':
@@ -2915,10 +2920,22 @@ export class IssueAgentService {
     }
   }
 
-  /** CI(또는 로컬 검사) 실패의 행선지: 자동화 꺼짐·상한이면 사람에게, 아니면 수정 차례. */
+  /**
+   * 사람이 이 head 의 병합을 시도했는가(`merge_attempt_sha` — 응답을 받지 못해 CI 확인으로 돌아온 세션. 확실한 거부·head 바뀜은 기록을 지운다).
+   * 그런 커밋은 봇이 리뷰하지도 고치지도 않는다: 사람이 병합하려던 PR 에 봇 커밋을 더하게 되고, GitHub 이 늦게 병합을 끝냈다면 병합된
+   * 브랜치에 커밋을 올리게 된다. 새 커밋이 올라오면(사람의 피드백·남의 커밋) head 가 달라져 풀린다.
+   */
+  #mergeTried(s: IssueSession): boolean {
+    return s.mergeAttemptSha !== null && s.headSha !== null && s.mergeAttemptSha === s.headSha;
+  }
+
+  /** CI(또는 로컬 검사) 실패의 행선지: 자동화 꺼짐·병합을 시도한 커밋·상한이면 사람에게, 아니면 수정 차례. */
   #onFailure(s: IssueSession, detail: CiDetail, ciState: 'failure' | 'local_failure'): PrOutcome {
     if (!this.prAutomationOn()) {
       return { kind: 'wait', reason: REASON_AUTOMATION_OFF, ciState, detail };
+    }
+    if (this.#mergeTried(s)) {
+      return { kind: 'wait', reason: reasonTriedFailed(detail.failure?.names ?? [], ciState === 'local_failure'), ciState, detail };
     }
     const max = this.#d.automation.ciFixMax();
     if (s.ciFixRounds >= max) {
@@ -2939,7 +2956,10 @@ export class IssueAgentService {
    * - PR 뒤 자동화를 껐다 → 「PR 뒤 자동화 꺼짐」. 리뷰 수준이 off → 「리뷰 꺼짐」.
    * - **이 세션이 이 head 를 이미 리뷰했다**(`pr_review` 에 행이 있다) → 다시 리뷰하지 않고 그 판정대로 사람에게. 같은 head 로 CI_WAIT 에
    *   돌아오는 길(사람의 「병합」 응답을 못 받음·판정을 적은 뒤 재기동)에서 리뷰가 다시 돌면, 사람이 병합하려던 PR 에 자동 수정이 커밋을 더한다.
-   *   판정이 없던 리뷰(온전하지 않음)도 같다 — 다시 돌려 볼지는 사람이 정한다.
+   *   판정을 적은 리뷰(판정 없음 포함)만 행이 있다 — 다시 돌려 볼지는 사람이 정한다.
+   * - **사람이 이 head 의 병합을 시도했다**(`#mergeTried`) → 행이 없어도 리뷰하지 않는다. 행을 남기지 않고 병합 대기로 간 세션(리뷰 세션의
+   *   시간 초과·오류, 가드·크기·빈 범위·작업트리, 리뷰 전에 넘어간 CI 시간 초과·체크 없음 …)에서 사람이 「병합」을 눌렀는데 응답을 못 받으면
+   *   같은 head 로 CI_WAIT 에 돌아온다 — 거기서 리뷰가 돌아 지적하면 사람이 병합하려던 PR 에 봇 커밋이 붙는다.
    */
   #passWithoutReview(s: IssueSession, ciState: string | null): string | null {
     const local = ciState === 'local_success';
@@ -2951,7 +2971,7 @@ export class IssueAgentService {
     }
     const done = s.headSha === null ? null : this.#d.reviews.latestForHead(s.id, s.headSha);
     if (done === null) {
-      return null;
+      return this.#mergeTried(s) ? (local ? REASON_LOCAL_TRIED_PASSED : REASON_TRIED_PASSED) : null;
     }
     if (done.verdict === 'pass') {
       return local ? REASON_LOCAL_REVIEW_PASSED : REASON_REVIEW_PASSED;
@@ -3629,8 +3649,8 @@ export class IssueAgentService {
   }
 
   /**
-   * 칸 하나를 받아 PR 리뷰를 시작한다(await 없음 — `#claimPrFix` 와 같은 틀). 그 사이 자동화·리뷰를 껐거나 이 head 를 이미 리뷰했으면
-   * 사람에게 넘기고 false. 칸 고르기 안에서 불리므로 `#toMergeWait` 가 다음 건을 다시 고르지 않게 한다.
+   * 칸 하나를 받아 PR 리뷰를 시작한다(await 없음 — `#claimPrFix` 와 같은 틀). 그 사이 자동화·리뷰를 껐거나 이 head 를 이미 리뷰했거나
+   * 사람이 이 head 의 병합을 시도했으면(`#passWithoutReview`) 사람에게 넘기고 false. 칸 고르기 안에서 불리므로 `#toMergeWait` 가 다음 건을 다시 고르지 않게 한다.
    * `s` 는 방금 읽은 CI_WAIT 세션이어야 한다.
    */
   #claimPrReview(s: IssueSession): boolean {
@@ -3965,12 +3985,18 @@ export class IssueAgentService {
   // ---------------------------------------------------------------- PR 수정 (PR_FIXING — CI 실패·리뷰 지적·사람 피드백)
 
   /**
-   * 칸 하나를 받아 CI 실패 수정을 시작한다. 그 사이 자동화를 껐거나 상한을 낮췄으면 사람에게 넘기고 false.
+   * 칸 하나를 받아 CI 실패 수정을 시작한다. 그 사이 자동화를 껐거나 상한을 낮췄거나 사람이 이 head 의 병합을 시도했으면 사람에게 넘기고 false.
    * 칸 고르기 안에서 불리므로 `#toMergeWait` 가 다음 건을 다시 고르지 않게 한다. 회차는 여기서 센다.
    */
   #claimPrFix(s: IssueSession): boolean {
     if (!this.prAutomationOn()) {
       this.#toMergeWait(s, REASON_AUTOMATION_OFF, { next: false });
+      return false;
+    }
+    if (this.#mergeTried(s)) {
+      // 판정(`#onFailure`)과 같은 규칙을 칸을 받는 자리에서 한 번 더 본다 — 사람이 병합하려던 커밋에 수정 커밋을 더하지 않는다
+      const names = parseCiDetail(s.ciDetail)?.failure?.names ?? [];
+      this.#toMergeWait(s, reasonTriedFailed(names, s.ciState === 'local_failure'), { next: false });
       return false;
     }
     const max = this.#d.automation.ciFixMax();

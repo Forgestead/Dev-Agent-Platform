@@ -437,6 +437,13 @@ export const REASON_REVIEW_PASSED = 'CI·리뷰 통과 — 자동 병합 미구�
 export const REASON_LOCAL_REVIEW_PASSED = '검사 명령·리뷰 통과(CI 없음) — 자동 병합 미구현, 사람 확인';
 /** 병합 대기 중에 같은 head 의 CI 가 통과로 바뀌었다(실패·도는 중·시간 초과로 알린 뒤). 리뷰는 다시 돌리지 않는다. */
 export const REASON_CI_PASSED = 'CI 통과(늦게 끝남) — 사람 확인';
+/**
+ * 사람이 「병합」을 시도한 커밋이다(응답을 받지 못해 CI 확인으로 돌아왔다 — 병합 시도 기록 `merge_attempt_sha` 가 지금 head 다).
+ * 봇은 그 커밋을 리뷰하지도 고치지도 않는다: 리뷰가 지적하면 사람이 병합하려던 PR 에 봇 커밋이 붙고, GitHub 이 늦게 병합을 끝냈다면
+ * 병합된 브랜치에 커밋을 더 올리게 된다. CI 가 통과한 경우의 글(실패는 `reasonTriedFailed`).
+ */
+export const REASON_TRIED_PASSED = 'CI 통과 — 병합을 시도한 커밋이라 자동 리뷰 안 함, 사람 확인';
+export const REASON_LOCAL_TRIED_PASSED = '검사 명령 통과(CI 없음) — 병합을 시도한 커밋이라 자동 리뷰 안 함, 사람 확인';
 export const REASON_REVIEW_EMPTY = '리뷰할 변경이 없음';
 export const REASON_REVIEW_REPEAT = '같은 리뷰 지적에 앞서 반박함 — 사람 판단';
 export const REASON_LIMIT = '사용량 한도로 멈춤';
@@ -454,6 +461,7 @@ const CANCELLED_HEAD = '체크가 취소되었습니다';
 const CI_CHANGED_HEAD = 'CI 결과가 바뀌었습니다';
 const READ_FAILED_HEAD = 'GitHub 에서 PR 상태를 읽지 못했습니다';
 const CHECKS_UNREADABLE_HEAD = 'CI 결과를 읽지 못했습니다';
+const TRIED_FAILED_TAIL = ' — 병합을 시도한 커밋이라 자동 수정 안 함, 사람 확인';
 
 export function reasonTimeout(min: number): string {
   return `${TIMEOUT_HEAD}${min}분)`;
@@ -467,6 +475,20 @@ export function reasonCancelled(names: readonly string[]): string {
 /** 병합 대기 중에 같은 head 의 CI 가 실패로 바뀌었다(늦게 끝난 작업·다시 돌린 작업) — 병합 대기는 스스로 고치지 않는다, 알리기만. */
 export function reasonCiChanged(names: readonly string[]): string {
   return `${CI_CHANGED_HEAD} — 실패: ${listUpTo5(names)}`;
+}
+
+/**
+ * 사람이 「병합」을 시도한 커밋의 CI(`local` 이면 검사 명령)가 실패했다 — 고치지 않고 사람에게(`REASON_TRIED_PASSED` 와 같은 까닭).
+ * 실패한 체크 이름을 함께 적는다.
+ */
+export function reasonTriedFailed(names: readonly string[], local = false): string {
+  const what = local ? '검사 명령 실패(CI 없음)' : names.length === 0 ? 'CI 실패' : `CI 실패(${listUpTo5(names)})`;
+  return `${what}${TRIED_FAILED_TAIL}`;
+}
+
+/** 병합을 시도한 커밋의 CI 실패로 넘긴 까닭인가(`reasonTriedFailed`). */
+export function isTriedFailedReason(reason: string | null | undefined): boolean {
+  return (reason ?? '').endsWith(TRIED_FAILED_TAIL);
 }
 
 /** 병합 대기 중에 같은 head 의 CI 가 다시 돌기 시작했다(통과·실패·시간 초과로 알린 뒤) — 끝나면 바뀐 결과를 알린다. */
@@ -484,6 +506,8 @@ const PASSED_REASONS: readonly string[] = [
   REASON_REVIEW_PASSED,
   REASON_LOCAL_REVIEW_PASSED,
   REASON_CI_PASSED,
+  REASON_TRIED_PASSED,
+  REASON_LOCAL_TRIED_PASSED,
 ];
 
 /**
@@ -498,6 +522,7 @@ export function isCiReason(reason: string | null | undefined): boolean {
     PASSED_REASONS.includes(r) ||
     r === REASON_NO_RUN ||
     r === REASON_CI_RUNNING ||
+    isTriedFailedReason(r) ||
     [TIMEOUT_HEAD, CANCELLED_HEAD, CI_CHANGED_HEAD, READ_FAILED_HEAD, CHECKS_UNREADABLE_HEAD].some((head) => r.startsWith(head))
   );
 }

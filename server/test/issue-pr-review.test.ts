@@ -7,13 +7,16 @@ import {
   REASON_CI_PASSED,
   REASON_LOCAL_REVIEW_OFF,
   REASON_LOCAL_REVIEW_PASSED,
+  REASON_LOCAL_TRIED_PASSED,
   REASON_REVIEW_EMPTY,
   REASON_REVIEW_OFF,
   REASON_REVIEW_PASSED,
   REASON_REVIEW_REPEAT,
+  REASON_TRIED_PASSED,
   reasonReviewBroken,
   reasonReviewed,
   reasonReviewedBroken,
+  reasonTriedFailed,
 } from '../src/issue/texts.ts';
 import { type AgentStep, ciRun, DESIGN, editing, fakeSha, type Harness, harness, type HarnessOptions, issue, result, SHA1, SUMMARY } from './support/issue-harness.ts';
 
@@ -719,6 +722,197 @@ describe('PR 리뷰: 같은 head 를 다시 리뷰하지 않는다(P1)', () => {
     expect(h.session(1)).toMatchObject({ state: 'DESIGN_WAIT', reviewFixRounds: 0 });
     expect(h.reviews.countFor(1)).toBe(0);
     expect(h.service.reviewsOf(1)).toEqual([]);
+  });
+});
+
+describe('PR 리뷰: 사람이 병합을 시도한 커밋은 리뷰·자동 수정하지 않는다', () => {
+  // 리뷰 행 없이 병합 대기에 간 세션(리뷰 세션의 시간 초과·오류, 리뷰 전에 넘어간 CI 시간 초과 …)에서 「병합」의 응답을 못 받으면
+  // 같은 head 로 CI_WAIT 에 돌아온다 — 거기서 리뷰·수정이 돌면 사람이 병합하려던 PR 에 봇 커밋이 붙는다
+  const UNKNOWN = { merged: false as const, status: -1, kind: 'UNKNOWN' as const, message: 'GitHub 연결 실패' };
+
+  async function mergeUnknown(h: Harness): Promise<void> {
+    h.github.mergeResults.push(UNKNOWN);
+    expect(h.service.mergeFromPage(1, SHA1).ok).toBe(true);
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', headSha: SHA1, ciState: 'pending', mergeAttemptSha: SHA1 });
+  }
+
+  test('리뷰 시간 초과(행 없음) → 「병합」 응답을 못 받음 → 같은 head 의 CI 통과: 다시 리뷰하지 않고 푸시도 없다', async () => {
+    const h = setup();
+    await toCiWait(h);
+    h.agent.reviewScript.push(new AgentTimeoutError(false, 3_600_000, 40, 3_600_000));
+    await passCi(h);
+    expect(h.session(1).state).toBe('MERGE_WAIT');
+    expect(h.reviews.countFor(1)).toBe(0);
+    await mergeUnknown(h);
+    const fixes = fixRuns(h);
+    h.agent.reviewScript.push(reviewed([finding()])); // 돌았다면 지적 → 자동 수정 → 푸시
+    h.agent.script.push(editing(h.git, ['A.java'], FIXED));
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', headSha: SHA1, ciState: 'success', waitReason: REASON_TRIED_PASSED, reviewFixRounds: 0, ciFixRounds: 0 });
+    expect(states(h).slice(-2)).toEqual(['MERGING → CI_WAIT', 'CI_WAIT → MERGE_WAIT']);
+    expect(h.agent.reviewRequests).toHaveLength(1);
+    expect(fixRuns(h)).toBe(fixes);
+    expect(h.git.pushed).toHaveLength(1);
+    expect(lastSent(h).split('\n')[0]).toBe('[이슈] 병합 대기 acme/shop#1: CI 통과 — 병합을 시도한 커밋이라 자동 리뷰 안 함, 사람 확인');
+    // 사람이 다시 누르면 그 head 로 병합한다
+    expect(h.service.mergeFromPage(1, SHA1).ok).toBe(true);
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'DONE', mergeKind: 'human_button' });
+  });
+
+  test('리뷰 전에 넘어간 병합 대기(CI 시간 초과) → 「병합」 응답을 못 받음 → CI 통과: 첫 리뷰도 자동 수정도 돌지 않는다', async () => {
+    const h = setup();
+    h.automation.setCiTimeoutMin(30);
+    await toCiWait(h);
+    h.github.setPr(1, { checks: [ciRun('test', null)] });
+    h.clock.now += 31 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'timeout', waitReason: 'CI 시간 초과(30분)' });
+    await mergeUnknown(h);
+    h.agent.reviewScript.push(reviewed([finding()]));
+    h.agent.script.push(editing(h.git, ['A.java'], FIXED));
+    const fixes = fixRuns(h);
+    await passCi(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', headSha: SHA1, ciState: 'success', waitReason: REASON_TRIED_PASSED, reviewFixRounds: 0 });
+    expect(h.agent.reviewRequests).toHaveLength(0);
+    expect(h.reviews.countFor(1)).toBe(0);
+    expect(fixRuns(h)).toBe(fixes);
+    expect(h.git.pushed).toHaveLength(1);
+    // 통과로 알린 까닭이다 — 그대로 통과면 다시 알리지 않고, 늦게 실패하면 고쳐 알린다
+    const sent = h.sent.length;
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1).waitReason).toBe(REASON_TRIED_PASSED);
+    expect(h.sent.length).toBe(sent);
+    h.github.setPr(1, { checks: [ciRun('test', 'SUCCESS'), ciRun('e2e', 'FAILURE')] });
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'failure', waitReason: 'CI 결과가 바뀌었습니다 — 실패: e2e' });
+    expect(h.sent.length).toBe(sent + 1);
+    expect(fixRuns(h)).toBe(fixes);
+  });
+
+  test('병합을 시도한 커밋의 CI 가 실패로 보이면 고치지 않고 사람에게 — 수정 회차를 쓰지 않는다', async () => {
+    const h = setup();
+    h.automation.setCiTimeoutMin(30);
+    await toCiWait(h);
+    h.github.setPr(1, { checks: [ciRun('test', null)] });
+    h.clock.now += 31 * 60_000;
+    await check(h);
+    expect(h.session(1).state).toBe('MERGE_WAIT');
+    await mergeUnknown(h);
+    const fixes = fixRuns(h);
+    h.agent.script.push(editing(h.git, ['A.java'], FIXED)); // 돌았다면 CI 수정 → 푸시
+    h.github.setPr(1, { checks: [ciRun('test', 'FAILURE'), ciRun('lint', 'SUCCESS')] });
+    await check(h);
+    expect(h.session(1)).toMatchObject({
+      state: 'MERGE_WAIT',
+      headSha: SHA1,
+      ciState: 'failure',
+      ciFixRounds: 0,
+      waitReason: 'CI 실패(test) — 병합을 시도한 커밋이라 자동 수정 안 함, 사람 확인',
+    });
+    expect(states(h).slice(-2)).toEqual(['MERGING → CI_WAIT', 'CI_WAIT → MERGE_WAIT']);
+    expect(fixRuns(h)).toBe(fixes);
+    expect(h.git.pushed).toHaveLength(1);
+    expect(h.notifications.recent()[0]!.level).toBe('wait');
+    // 병합 대기의 10분 확인: 같은 실패면 그대로(다시 알리지 않는다), 실패한 체크 이름만 바뀌면 같은 꼴로 조용히 고친다
+    const sent = h.sent.length;
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1).waitReason).toBe(reasonTriedFailed(['test']));
+    h.github.setPr(1, { checks: [ciRun('test', 'FAILURE'), ciRun('lint', 'FAILURE')] });
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'failure', waitReason: reasonTriedFailed(['test', 'lint']) });
+    expect(h.sent.length).toBe(sent);
+    // 사람이 다시 돌려 통과하면 고쳐 알린다 — 리뷰는 돌리지 않는다
+    h.github.setPr(1, { checks: [ciRun('test', 'SUCCESS'), ciRun('lint', 'SUCCESS')] });
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_CI_PASSED });
+    expect(h.sent.length).toBe(sent + 1);
+    expect(h.agent.reviewRequests).toHaveLength(0);
+    expect(fixRuns(h)).toBe(fixes);
+  });
+
+  test('CI 가 없어 검사 명령으로 확인하는 PR 도 같다 — 통과·실패 모두 사람에게', async () => {
+    for (const ok of [true, false]) {
+      const h = setup();
+      h.verifier.command = 'npm test';
+      h.automation.setReviewFixMax(0);
+      await toCiWait(h);
+      h.agent.reviewScript.push(new AgentError('claude(agent) 실패 (exit=1): boom'));
+      await check(h);
+      h.clock.now += 3 * 60_000; // 2분 유예 지남
+      await check(h);
+      expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'local_success' });
+      expect(h.reviews.countFor(1)).toBe(0);
+      await mergeUnknown(h);
+      h.verifier.local = { ...h.verifier.local, ok };
+      const fixes = fixRuns(h);
+      await check(h);
+      h.clock.now += 3 * 60_000;
+      await check(h);
+      expect(h.session(1)).toMatchObject({
+        state: 'MERGE_WAIT',
+        headSha: SHA1,
+        ciState: ok ? 'local_success' : 'local_failure',
+        ciFixRounds: 0,
+        waitReason: ok ? REASON_LOCAL_TRIED_PASSED : '검사 명령 실패(CI 없음) — 병합을 시도한 커밋이라 자동 수정 안 함, 사람 확인',
+      });
+      expect(h.agent.reviewRequests).toHaveLength(1);
+      expect(fixRuns(h)).toBe(fixes);
+      expect(h.git.pushed).toHaveLength(1);
+    }
+  });
+
+  test('칸을 받는 자리에서도 본다 — 판정 뒤에 병합 시도가 끼어든 꼴이어도 리뷰·수정을 시작하지 않는다', async () => {
+    // 통과 상태로 리뷰 차례를 기다리던 세션
+    const h = setup();
+    await toCiWait(h);
+    let s = h.session(1);
+    Object.assign(s, { ciState: 'success', mergeAttemptSha: SHA1 });
+    h.sessions.update(s);
+    await h.service.scan(); // 칸 고르기가 돈다
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: REASON_TRIED_PASSED });
+    expect(h.agent.reviewRequests).toHaveLength(0);
+    expect(states(h).at(-1)).toBe('CI_WAIT → MERGE_WAIT');
+
+    // 실패 상태로 수정 차례를 기다리던 세션
+    const h2 = setup();
+    await toCiWait(h2);
+    s = h2.session(1);
+    Object.assign(s, { ciState: 'failure', mergeAttemptSha: SHA1 });
+    h2.sessions.update(s);
+    const fixes = fixRuns(h2);
+    await h2.service.scan();
+    await h2.settle();
+    expect(h2.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciFixRounds: 0, waitReason: 'CI 실패 — 병합을 시도한 커밋이라 자동 수정 안 함, 사람 확인' });
+    expect(fixRuns(h2)).toBe(fixes);
+    expect(states(h2).at(-1)).toBe('CI_WAIT → MERGE_WAIT');
+  });
+
+  test('시도한 커밋이 아니면(새 head) 평소대로 리뷰한다 — 사람의 피드백으로 커밋이 더해진 뒤', async () => {
+    const h = setup();
+    await toCiWait(h);
+    h.agent.reviewScript.push(new AgentError('claude(agent) 실패 (exit=1): boom'));
+    await passCi(h);
+    await mergeUnknown(h);
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: REASON_TRIED_PASSED });
+    // 사람이 고치게 한다 → 새 head 는 병합을 시도한 커밋이 아니다
+    h.agent.script.push(editing(h.git, ['A.java'], FIXED));
+    h.service.injectReply('주석을 더해 주세요', 1);
+    await h.settle();
+    expect(h.session(1)).toMatchObject({ state: 'CI_WAIT', headSha: fakeSha(2), mergeAttemptSha: SHA1 });
+    h.agent.reviewScript.push(CLEAN());
+    await passCi(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: REASON_REVIEW_PASSED });
+    expect(h.agent.reviewRequests).toHaveLength(2);
+    expect(h.reviews.listFor(1).map((r) => r.headSha)).toEqual([fakeSha(2)]);
   });
 });
 

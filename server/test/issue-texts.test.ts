@@ -14,10 +14,12 @@ import {
   REASON_CI_PASSED,
   REASON_LOCAL_REVIEW_OFF,
   REASON_LOCAL_REVIEW_PASSED,
+  REASON_LOCAL_TRIED_PASSED,
   REASON_REVIEW_EMPTY,
   REASON_REVIEW_OFF,
   REASON_REVIEW_PASSED,
   REASON_REVIEW_REPEAT,
+  REASON_TRIED_PASSED,
   reasonReviewBroken,
   reasonReviewConfig,
   reasonReviewed,
@@ -51,6 +53,7 @@ import {
   isApproveOrVerify,
   isCancelledReason,
   isCiReason,
+  isTriedFailedReason,
   REASON_CI_RUNNING,
   REASON_DIRTY,
   REASON_MERGE_UNKNOWN,
@@ -71,6 +74,7 @@ import {
   reasonRestart,
   reasonSyncFailed,
   reasonTimeout,
+  reasonTriedFailed,
   reasonWorktree,
   rebuttalOf,
   section,
@@ -659,6 +663,21 @@ describe('PR 리뷰의 글(3.6.0)', () => {
     ]) {
       expect([r, isCiReason(r)]).toEqual([r, false]);
     }
+  });
+
+  test('병합을 시도한 커밋의 까닭: 통과·실패 모두 CI 까닭이다 — 병합 대기 중에 CI 결과가 바뀌면 고쳐 쓴다', () => {
+    expect(REASON_TRIED_PASSED).toBe('CI 통과 — 병합을 시도한 커밋이라 자동 리뷰 안 함, 사람 확인');
+    expect(REASON_LOCAL_TRIED_PASSED).toBe('검사 명령 통과(CI 없음) — 병합을 시도한 커밋이라 자동 리뷰 안 함, 사람 확인');
+    expect(reasonTriedFailed(['test', 'lint'])).toBe('CI 실패(test, lint) — 병합을 시도한 커밋이라 자동 수정 안 함, 사람 확인');
+    expect(reasonTriedFailed([])).toBe('CI 실패 — 병합을 시도한 커밋이라 자동 수정 안 함, 사람 확인');
+    expect(reasonTriedFailed(['a', 'b', 'c', 'd', 'e', 'f'])).toBe('CI 실패(a, b, c, d, e 외 1개) — 병합을 시도한 커밋이라 자동 수정 안 함, 사람 확인');
+    expect(reasonTriedFailed([], true)).toBe('검사 명령 실패(CI 없음) — 병합을 시도한 커밋이라 자동 수정 안 함, 사람 확인');
+    for (const r of [REASON_TRIED_PASSED, REASON_LOCAL_TRIED_PASSED, reasonTriedFailed(['test']), reasonTriedFailed([], true)]) {
+      expect([r, isCiReason(r)]).toEqual([r, true]);
+    }
+    expect([reasonTriedFailed(['test']), reasonTriedFailed([], true), REASON_TRIED_PASSED, reasonFixMax(2), null].map((r) => isTriedFailedReason(r))).toEqual([true, true, false, false, false]);
+    // 병합 대기 알림은 까닭에 「실패」가 들어도 wait
+    expect(issueLevel(`병합 대기 acme/shop#1: ${reasonTriedFailed(['test'])}`)).toBe('wait');
   });
 
   test('리뷰의 알림 첫 줄이 알림함 수준을 흐리지 않는다', () => {
