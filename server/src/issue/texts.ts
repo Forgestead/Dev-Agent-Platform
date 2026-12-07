@@ -432,9 +432,60 @@ export const REASON_NO_RUN = 'CI 가 돌지 않음(10분 안에 체크가 생기
 export const REASON_DIRTY = '충돌 — 기준 브랜치와 겹칩니다. GitHub 에서 풀어 주세요(봇의 충돌 해결은 다음 판)';
 export const REASON_AUTOMATION_OFF = 'PR 뒤 자동화 꺼짐';
 export const REASON_LOCAL_REVIEW_OFF = '검사 명령 통과(CI 없음) — 리뷰 꺼짐, 사람 확인';
-/** CI 와 리뷰가 모두 통과했다 — 병합은 사람이 한다(자동 병합은 다음 판). */
-export const REASON_REVIEW_PASSED = 'CI·리뷰 통과 — 자동 병합 미구현, 사람 확인';
-export const REASON_LOCAL_REVIEW_PASSED = '검사 명령·리뷰 통과(CI 없음) — 자동 병합 미구현, 사람 확인';
+/** CI 와 리뷰가 모두 통과했는데 자동 병합 모드가 꺼져 있다(설정 → 이슈 자동화) — 병합은 사람이 한다. */
+export const REASON_REVIEW_PASSED = 'CI·리뷰 통과 — 자동 병합 꺼짐, 사람 확인';
+export const REASON_LOCAL_REVIEW_PASSED = '검사 명령·리뷰 통과(CI 없음) — 자동 병합 꺼짐, 사람 확인';
+
+// 자동 병합 관문(3.7.0)의 까닭. 앞머리는 CI(또는 검사 명령)·리뷰 통과와 같다 — 첫 줄에는 걸린 항목 이름만 싣고 detail 은 알림 둘째 줄부터.
+const PASSED_HEAD = 'CI·리뷰 통과';
+const LOCAL_PASSED_HEAD = '검사 명령·리뷰 통과(CI 없음)';
+const OBSERVE_MID = ' — 관찰 모드:';
+const HELD_MID = ' — 자동 병합 보류(';
+const AUTO_TRIED_MID = ' — 자동 병합을 시도한 커밋';
+/** 관찰 모드(observe): 관문을 모두 지났다 — 자동이었다면 병합했을 것, 병합은 사람이 한다. */
+export const REASON_OBSERVE_WOULD_MERGE = `${PASSED_HEAD}${OBSERVE_MID} 자동이었다면 병합, 사람 확인`;
+export const REASON_LOCAL_OBSERVE_WOULD_MERGE = `${LOCAL_PASSED_HEAD}${OBSERVE_MID} 자동이었다면 병합, 사람 확인`;
+
+/** 관찰 모드(observe): 관문의 항목(`names` — 항목 이름)에 걸렸다 — 자동이었다면 보류했을 것. */
+export function reasonObserveHold(names: readonly string[], local = false): string {
+  return `${local ? LOCAL_PASSED_HEAD : PASSED_HEAD}${OBSERVE_MID} 자동이었다면 보류(${listUpTo5(names)}), 사람 확인`;
+}
+
+/** 자동 병합 모드(on)인데 관문의 항목(`names`)에 걸렸다 — 병합하지 않고 사람에게. 관문 평가 오류·요청 직전 설정 변경도 이 꼴. */
+export function reasonGateHeld(names: readonly string[], local = false): string {
+  return `${local ? LOCAL_PASSED_HEAD : PASSED_HEAD}${HELD_MID}${listUpTo5(names)}), 사람 확인`;
+}
+
+/**
+ * 봇이 자동 병합을 시도한 커밋이다(결과를 모른 채 CI 확인으로 돌아왔다 — 시도 기록의 종류가 auto). 다시 자동 병합하지 않는다
+ * (`REASON_TRIED_PASSED` 와 같은 까닭 — 시도 기록이 지금 head 인 동안 리뷰·자동 수정·자동 병합을 하지 않는다).
+ */
+export const REASON_AUTO_TRIED_PASSED = `CI 통과${AUTO_TRIED_MID}이라 다시 하지 않음, 사람 확인`;
+export const REASON_LOCAL_AUTO_TRIED_PASSED = `검사 명령 통과(CI 없음)${AUTO_TRIED_MID}이라 다시 하지 않음, 사람 확인`;
+/** 자동 병합 요청의 응답을 받지 못했다(5xx·연결 끊김) — 시도 기록을 두고 사람에게, 병합됐는지는 다음 확인이 본다. */
+export const REASON_AUTO_MERGE_UNKNOWN = '자동 병합의 결과를 모름 — 사람 확인';
+/** 자동 병합 요청을 GitHub 이 409(head 가 바뀜)로 거부했다 — 다른 커밋이 들어왔으니 사람에게. */
+export const REASON_AUTO_MERGE_HEAD = '자동 병합 직전에 PR 이 바뀜 — 사람 확인';
+
+/** 자동 병합 요청을 GitHub 이 거부했다(405·422·403 …). 다른 방식으로 다시 시도하지 않는다. */
+export function reasonAutoMergeFailed(status: number, message: string): string {
+  const detail = message.trim() === '' ? '' : `: ${abbreviate(message, 200)}`;
+  return `자동 병합을 GitHub 이 거부함(${status}${detail}) — 사람 확인${status === 405 ? '(병합 방식·브랜치 보호·승인 조건)' : ''}`;
+}
+
+/** 자동 병합 처리 중 예상하지 못한 오류 — MERGING 에 갇히지 않게 병합 대기로. 요청이 나갔는지 모르니 다음 확인이 병합 여부를 본다. */
+export function reasonAutoMergeError(message: string): string {
+  return `자동 병합 처리 중 오류: ${abbreviate(message, 200)} — 사람 확인(병합됐는지는 다음 확인이 봅니다)`;
+}
+
+const BOT_HEAD_HEAD = '봇의 커밋(';
+/**
+ * 병합 대기 중에 PR head 가 봇이 기록만 하고 head 로 옮기지 못한 커밋(푸시 직후 재기동 등 — `pushed_shas` 에서 지금 head 보다 뒤)이다.
+ * head 를 옮기고 그 커밋의 CI 를 처음부터 본다(CI 까닭 — 결과가 나오면 고쳐 쓴다).
+ */
+export function reasonBotHeadMoved(sha: string): string {
+  return `${BOT_HEAD_HEAD}${shortSha(sha)})이 올라가 있음 — CI 를 다시 봅니다`;
+}
 /**
  * 병합 대기 중에 같은 head 의 CI 가 통과로 읽혔다(실패·도는 중·시간 초과·읽지 못함으로 알린 뒤)인데 **이 head 를 리뷰한 적이 없다** —
  * 병합 대기에서는 리뷰를 돌리지 않으니 그 사실을 글에 적는다(평소 흐름이 CI → 리뷰 → 병합 대기라 「CI 통과」만으로는 리뷰도 지난 것으로 읽힌다).
@@ -523,9 +574,26 @@ const PASSED_REASONS: readonly string[] = [
   REASON_LOCAL_TRIED_PASSED,
 ];
 
-/** 「통과」로 알린 까닭인가(`PASSED_REASONS`) — 병합 대기의 CI 재확인이 여전히 통과면 이런 까닭은 그대로 둔다. */
+/**
+ * 「통과」로 알린 까닭의 앞머리(자동 병합 관문, 3.7.0) — 걸린 항목 이름이 글에 들어가 목록으로 견줄 수 없다.
+ * 관찰 모드의 두 판정·자동 병합 보류·자동 병합을 시도한 커밋.
+ */
+const PASSED_PREFIXES: readonly string[] = [
+  `${PASSED_HEAD}${OBSERVE_MID}`,
+  `${LOCAL_PASSED_HEAD}${OBSERVE_MID}`,
+  `${PASSED_HEAD}${HELD_MID}`,
+  `${LOCAL_PASSED_HEAD}${HELD_MID}`,
+  `CI 통과${AUTO_TRIED_MID}`,
+  `검사 명령 통과(CI 없음)${AUTO_TRIED_MID}`,
+];
+
+/**
+ * 「통과」로 알린 까닭인가(`PASSED_REASONS`·`PASSED_PREFIXES`) — 병합 대기의 CI 재확인이 여전히 통과면 이런 까닭은 그대로 둔다
+ * (「관찰 모드: 자동이었다면 병합」이 「CI 통과(늦게 끝남)」으로 덮이지 않게).
+ */
 export function isPassedReason(reason: string | null | undefined): boolean {
-  return PASSED_REASONS.includes(reason ?? '');
+  const r = reason ?? '';
+  return PASSED_REASONS.includes(r) || PASSED_PREFIXES.some((head) => r.startsWith(head));
 }
 
 /**
@@ -538,11 +606,11 @@ export function isPassedReason(reason: string | null | undefined): boolean {
 export function isCiReason(reason: string | null | undefined): boolean {
   const r = reason ?? '';
   return (
-    PASSED_REASONS.includes(r) ||
+    isPassedReason(r) ||
     r === REASON_NO_RUN ||
     r === REASON_CI_RUNNING ||
     isTriedFailedReason(r) ||
-    [TIMEOUT_HEAD, CANCELLED_HEAD, CI_CHANGED_HEAD, READ_FAILED_HEAD, CHECKS_UNREADABLE_HEAD].some((head) => r.startsWith(head))
+    [TIMEOUT_HEAD, CANCELLED_HEAD, CI_CHANGED_HEAD, READ_FAILED_HEAD, CHECKS_UNREADABLE_HEAD, BOT_HEAD_HEAD].some((head) => r.startsWith(head))
   );
 }
 
@@ -668,6 +736,11 @@ export interface MergeWaitInfo {
   readonly ci?: string | null;
   /** 첫 줄 바로 아래에 싣는 덧붙임(까닭은 그대로인데 다시 알리는 이유 — `ciTurnedFailedNote`). 없으면 싣지 않는다 */
   readonly note?: string | null;
+  /**
+   * 자동 병합 관문의 줄(`merge-gate.ts` 의 `gateLines` — 이 head 의 평가일 때만). 덧붙임 다음에 싣는다 — 항목 이름·detail 을
+   * 첫 줄에 넣지 않는다(첫 줄의 「실패」·「중단」 같은 낱말이 알림 수준을 바꾼다). 없으면 싣지 않는다
+   */
+  readonly gate?: readonly string[] | null;
   readonly port: number;
   readonly sessionId: number;
 }
@@ -707,6 +780,9 @@ export function mergeWaitText(i: MergeWaitInfo): string {
   const lines = [`병합 대기 ${i.ref}: ${i.reason}`];
   if (i.note != null && i.note !== '') {
     lines.push(i.note);
+  }
+  if (i.gate != null) {
+    lines.push(...i.gate.filter((line) => line !== ''));
   }
   if (i.title !== null) {
     lines.push(`제목: ${i.title}`);

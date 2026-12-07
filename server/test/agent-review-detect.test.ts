@@ -380,6 +380,32 @@ describe('내장 리뷰어·규칙 차례', () => {
     expect(detectDiffReview(stream({ answer: '문제 없어 보입니다.' }), 'builtin', context)).toMatchObject({ ran: false, why: '리뷰 결과를 읽지 못했습니다', findings: null });
   });
 
+  test('ReportFindings 거부는 세지 않는다(어느 깊이의 호출이든, 이름이 거부 기록에만 있어도)', () => {
+    const report = (parent: string | null, id: string): StreamMessage[] => [
+      { type: 'assistant', parent_tool_use_id: parent, message: { content: [{ type: 'tool_use', id, name: 'ReportFindings', input: {} }] } },
+      { type: 'system', subtype: 'permission_denied', tool_use_id: id },
+      { type: 'user', parent_tool_use_id: parent, message: { content: [{ type: 'tool_result', tool_use_id: id, content: '거부됨', is_error: true }] } },
+    ];
+    const base = stream();
+    const withReports = [...base.slice(0, -1), ...report(null, 'r1'), ...report('t1', 'r2'), base.at(-1)!];
+    expect(detectDiffReview(withReports, 'builtin', context)).toMatchObject({ ran: true, denials: 0 });
+    // 이름이 result 의 거부 기록에만 있는 경우
+    const onlyResult: StreamMessage[] = [
+      ...base.slice(0, -1),
+      { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'r3', content: '거부됨', is_error: true }] } },
+      { ...base.at(-1)!, permission_denials: [{ tool_name: 'ReportFindings', tool_use_id: 'r3', tool_input: {} }] },
+    ];
+    expect(detectDiffReview(onlyResult, 'builtin', context)).toMatchObject({ ran: true, denials: 0 });
+    // 다른 도구의 거부는 그대로 센다
+    const mixed: StreamMessage[] = [
+      ...withReports.slice(0, -1),
+      { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id: 'w1', name: 'WebFetch', input: {} }] } },
+      { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'w1', content: '거부됨', is_error: true }] } },
+      withReports.at(-1)!,
+    ];
+    expect(detectDiffReview(mixed, 'builtin', context)).toMatchObject({ ran: true, denials: 1 });
+  });
+
   test('오류로 끝났거나 결과가 없으면 온전하지 않다', () => {
     const failed = detectDiffReview(stream({ error: true }), 'builtin', context);
     expect(failed.ran).toBe(false);

@@ -1,10 +1,13 @@
 /**
  * 이슈 에이전트를 처음부터 Draft PR 까지(기본), 그리고 PR 뒤 자동화를 켠 두 번째 이슈를 CI 수정·PR 리뷰·병합까지 실제로 돌려 본다
  * (토큰을 쓴다 — CI 에서는 돌리지 않는다).
- * 사용: bun run issue:smoke [--no-review] [--rule] [--serve]
+ * 사용: bun run issue:smoke [--no-review] [--rule] [--auto] [--serve]
  *   --no-review: PR 리뷰 수준을 off 로 두고 돈다(CI 통과가 곧 병합 대기 — 3.5.x 와 같은 흐름).
  *   --rule: PR 리뷰 규칙 스킬(단계 review)을 하나 등록하고 돈다 — 둘째 이슈의 변경이 어기기 쉬운 규칙이라 규칙 차례가 지적하고,
  *     「리뷰 지적 반영 → CI → 리뷰」 경로가 실제로 돈다(평소 실행은 리뷰가 처음부터 통과해 이 경로를 보지 못한다).
+ *   --auto: 자동 병합 모드 on(3.7.0) — 둘째 이슈가 리뷰를 통과하면 관문을 지나 사람 없이 병합까지 간다. 가짜 저장소에는 개발 브랜치가
+ *     없으므로 프로젝트 설정에 「배포 브랜치 자동 병합 허용」을 켠다. 기본 실행은 관찰 모드(observe — 설정의 기본값)라 관문 기록만
+ *     남기고 화면의 「병합」으로 병합한다.
  *   --serve: 끝난 뒤 서버를 띄워 둔다 — 결과를 에이전트 화면으로 본다.
  *
  * 진짜인 것: 기동 조립(`createServices`)·HTTP API·상태 기계·git(clone·worktree·커밋·푸시)·Claude Code(haiku)·PR 확인 주기(1분).
@@ -29,12 +32,17 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import type { MergeGateView } from '../src/api/agent.ts';
 import { createServices } from '../src/boot/services.ts';
 import { loadConfig } from '../src/config/config.ts';
 import { openDatabase } from '../src/db/database.ts';
 import { createHandler } from '../src/http/app.ts';
 import { listen } from '../src/http/listen.ts';
+import { KEY_AUTO_MERGE } from '../src/issue/automation.ts';
+import { parseMergeGate } from '../src/issue/merge-gate.ts';
+import { writeProjectSettings } from '../src/issue/project-settings.ts';
 import { cleanEnv } from '../src/platform/child-env.ts';
+import { Settings } from '../src/setting/settings.ts';
 
 const REPO = 'acme/demo';
 const MODEL = 'haiku';
@@ -44,6 +52,10 @@ const startedAt = Date.now();
 const REVIEW = !process.argv.includes('--no-review');
 /** PR 리뷰 규칙 스킬을 심는가(`--rule`) — 리뷰가 지적하는 경로를 실제로 돌려 보려는 것. */
 const RULE = REVIEW && process.argv.includes('--rule');
+/** 자동 병합 모드 on(`--auto`) — 관문은 리뷰가 통과한 뒤에만 도니 리뷰를 끄면 뜻이 없다. */
+const AUTO = REVIEW && process.argv.includes('--auto');
+/** 관문 항목 중 모델의 선택에 따라 걸릴 수 있는 것(리뷰의 거부·내장 리뷰어로 대신함, 모델이 더한 위험 경로 파일). 그 밖의 걸림은 실패로 본다. */
+const MODEL_DEPENDENT_ITEMS: readonly string[] = ['review', 'risk'];
 const RULE_BODY = '`greet.js` 가 내보내는 모든 함수는 인자 `name` 이 문자열이 아니면 `TypeError` 를 던져야 한다. 이 변경이 더하거나 고친 함수가 그 확인 없이 `name` 을 쓰면 important 로 짚는다.';
 /** 가짜 GitHub 의 PR 번호는 여기서부터 — 실제 GitHub 처럼 이슈 번호(1·2)와 겹치지 않게(둘 다 `/issues/<번호>/comments` 로 코멘트를 받는다). */
 const FIRST_PR = 101;
@@ -339,6 +351,13 @@ const env = {
   GITHUB_API_URL: `http://127.0.0.1:${github.port}`,
 };
 const database = openDatabase(home);
+if (AUTO) {
+  // 조립 전에 적어 둔다(조립의 설정 저장소가 만들어질 때 읽는다): 자동 병합 on + 이 저장소의 배포 브랜치 자동 병합 허용 —
+  // 가짜 저장소에는 main 하나뿐이라 개발 브랜치를 따로 둘 수 없다(관문의 대상 항목이 「개발 브랜치를 정하세요」로 걸린다)
+  const seedSettings = new Settings(database.db);
+  seedSettings.set(KEY_AUTO_MERGE, 'on');
+  writeProjectSettings(seedSettings, REPO, { autoMergeDeploy: true });
+}
 const listener = listen(0);
 const config = { ...loadConfig(env, new Map(), home), port: listener.port };
 let services = createServices(config, database);
@@ -397,6 +416,8 @@ interface SessionJson {
   waitReason: string | null;
   mergeKind: string | null;
   mergeSha: string | null;
+  mergeGate: string | null;
+  mergeAttemptKind: string | null;
 }
 
 /** 세션 상세의 PR 리뷰 한 회차(`api/agent.ts` 의 `PrReviewView` 중 보는 것만). */
@@ -523,7 +544,8 @@ try {
     check('푸시 뒤에는 커밋 diff 를 보여 준다', committed.available === true && String(committed.diff).includes('Hello'));
   }
 
-  console.log(`4) PR 뒤 자동화: 일반 PR → CI 실패 → 같은 세션이 고침 → CI 통과 → ${REVIEW ? 'PR 리뷰 → ' : ''}병합 대기 → 재시작 → 병합`);
+  const tail = AUTO ? 'PR 리뷰 → 관문 → 자동 병합' : `${REVIEW ? 'PR 리뷰 → 관문(관찰 모드) → ' : ''}병합 대기 → 재시작 → 병합`;
+  console.log(`4) PR 뒤 자동화: 일반 PR → CI 실패 → 같은 세션이 고침 → CI 통과 → ${tail}`);
   const on = await api('POST', '/api/issue-automation', { which: 'pr', on: 'true' });
   check('PR 뒤 자동화를 켠다', on.ok === true && String(on.result).startsWith('PR 뒤 자동화 켬'), on.result);
   const level = await api('POST', '/api/issue-automation', { which: 'reviewLevel', value: REVIEW ? 'low' : 'off' });
@@ -592,24 +614,51 @@ try {
   }
   // 리뷰가 지적하면 리뷰 지적 반영 → CI → 리뷰를 한 바퀴(상한까지 두 바퀴) 더 돈다(바퀴마다 확인 주기 1분 × 2 + 세션들).
   // 리뷰 지적 반영 커밋이 가짜 CI 의 머리글 검사에 다시 걸리면 CI 수정도 한 번 더 돈다
+  // 자동 병합(--auto)이 관문을 모두 지나면 병합 대기 없이 DONE 으로 끝난다(waitFor 는 DONE 에서도 돌아온다)
   t = await waitFor(['MERGE_WAIT'], id2, REVIEW ? 20 * 60_000 : 4 * 60_000);
+  const gate: MergeGateView | null = parseMergeGate(t.mergeGate);
+  const autoMerged = AUTO && t.state === 'DONE' && t.mergeKind === 'auto';
   // haiku 의 리뷰 판정은 흔들린다: 처음부터 통과하기도, 지적 → 수정 → 통과하기도, 끝까지 지적해(상한·반박) 사람에게 넘어가기도 한다.
-  // 셋 다 흐름은 온전히 돈 것이다 — 리뷰가 지적한 적이 있으면 「리뷰 지적으로 사람에게」도 받는다
-  const reviewPassed = t.waitReason === 'CI·리뷰 통과 — 자동 병합 미구현, 사람 확인';
+  // 셋 다 흐름은 온전히 돈 것이다 — 리뷰가 지적한 적이 있으면 「리뷰 지적으로 사람에게」도 받는다.
+  // 리뷰가 통과하면 관문이 평가한다(3.7.0): 관찰 모드면 「자동이었다면 병합/보류」, on 이면 자동 병합하거나 보류(병합 대기)
+  const gateReason = AUTO ? 'CI·리뷰 통과 — 자동 병합 보류(' : 'CI·리뷰 통과 — 관찰 모드: 자동이었다면 ';
+  const reviewPassed = autoMerged || (t.state === 'MERGE_WAIT' && (t.waitReason ?? '').startsWith(gateReason));
   const reviewHandedOver =
     REVIEW && !reviewPassed && [/^리뷰 지적 — 자동 수정 \d+회를 다 씀$/, /^리뷰 지적에 반박 — 사람 판단: /, /^같은 리뷰 지적에 앞서 반박함 — 사람 판단$/].some((re) => re.test(t.waitReason ?? ''));
   /** 리뷰가 지적한 회차가 있었다 — 그러면 리뷰 지적 반영 커밋이 CI 에 다시 걸려 CI 수정이 한 번 더 돌았을 수 있다 */
   let reviewFailedRounds = 0;
   if (REVIEW) {
-    check('CI 통과 → PR 리뷰 → 병합 대기(리뷰 통과, 또는 리뷰 지적으로 사람에게)', t.state === 'MERGE_WAIT' && (reviewPassed || reviewHandedOver), t.waitReason ?? t.lastError ?? '');
+    check(
+      `CI 통과 → PR 리뷰 → ${AUTO ? '자동 병합(또는 관문 보류로 병합 대기)' : '병합 대기'}(리뷰 통과, 또는 리뷰 지적으로 사람에게)`,
+      (t.state === 'MERGE_WAIT' || autoMerged) && (reviewPassed || reviewHandedOver),
+      `${t.state} ${t.waitReason ?? t.lastError ?? ''}`,
+    );
     if (reviewHandedOver) {
       console.log(`    (리뷰가 끝까지 지적해 사람에게 넘어감 — ${t.waitReason ?? ''})`);
     }
   } else {
     check('CI 통과 → 병합 대기(리뷰 꺼짐)', t.state === 'MERGE_WAIT' && t.waitReason === 'CI 통과 — 리뷰 꺼짐, 사람 확인', t.waitReason ?? t.lastError ?? '');
   }
+  if (reviewPassed) {
+    const held = (gate?.items ?? []).filter((i) => !i.ok);
+    console.log(`    관문(${gate?.mode ?? '-'}): ${gate === null ? '기록 없음' : gate.wouldMerge ? '모두 통과' : held.map((i) => `${i.name} — ${i.detail ?? ''}`).join(' / ')}`);
+    check('관문 기록(merge_gate)이 이 head 의 것이다(항목 일곱)', gate !== null && gate.headSha === t.headSha && gate.items.length === 7 && gate.mode === (AUTO ? 'on' : 'observe'), `${gate?.mode ?? '-'} ${gate?.headSha.slice(0, 7) ?? ''}`);
+    if (AUTO) {
+      // 리뷰의 거부·내장 리뷰어로 대신함·모델이 더한 위험 경로 파일은 실행마다 다르다 — 그런 항목에만 걸렸으면 사람 병합으로 이어 간다
+      check(
+        '자동 병합: 관문을 모두 지나 병합했거나, 모델에 따라 걸리는 항목(리뷰·위험 규칙)에만 걸렸다',
+        autoMerged ? gate?.wouldMerge === true : held.length > 0 && held.every((i) => MODEL_DEPENDENT_ITEMS.includes(i.key)),
+        held.map((i) => i.key).join(', '),
+      );
+    } else {
+      check('관찰 모드는 병합하지 않는다', merges.length === 0 && t.mergeAttemptKind === null, `${merges.length}건`);
+      // 가짜 저장소에는 main 하나뿐이라 개발 브랜치를 정할 수 없다 — 대상 항목이 그것으로 걸려야 관문이 실제 값을 읽은 것이다
+      const target = gate?.items.find((i) => i.key === 'target');
+      check('관찰 모드: 개발 브랜치를 정하지 않아 대상 항목이 걸린다', target?.ok === false && (target.detail ?? '').includes('개발 브랜치를 프로젝트 설정에 정하세요'), target?.detail ?? '');
+    }
+  }
 
-  if (t.state === 'MERGE_WAIT' && pr2 !== undefined) {
+  if ((t.state === 'MERGE_WAIT' || autoMerged) && pr2 !== undefined) {
     const reviews = await reviewsOf(id2);
     const comments = reviewComments(pr2.number);
     if (!REVIEW) {
@@ -648,7 +697,7 @@ try {
         console.log('    (리뷰가 처음부터 통과 — 이번에는 리뷰 지적 반영 경로를 보지 못함)');
         check('리뷰 지적 수정 회차 0', t.reviewFixRounds === 0, String(t.reviewFixRounds));
       } else {
-        const subjects = git(origin, 'log', '--format=%s', `main..${pr2.head}`).split('\n');
+        const subjects = git(origin, 'log', '--format=%s', `main..${headOf(pr2)}`).split('\n'); // 자동 병합 뒤에는 브랜치가 지워져 있다 — SHA 로
         // 수정으로 넘긴 리뷰 행에는 처리(고침·반박)가 적힌다. 상한에 닿아 사람에게 넘어간 마지막 지적은 수정으로 넘기지 않았으니 처리가 없다
         const handled = failed.filter((r) => r.findings.some((f) => f.disposition === 'fix' || f.disposition === 'rebutted'));
         const fixedRows = failed.filter((r) => r.findings.some((f) => f.disposition === 'fix'));
@@ -664,17 +713,19 @@ try {
     }
   }
 
-  if (t.state === 'MERGE_WAIT' && pr2 !== undefined) {
+  if ((t.state === 'MERGE_WAIT' || autoMerged) && pr2 !== undefined) {
     // 리뷰 지적 반영 커밋이 가짜 CI 의 머리글 검사에 다시 걸리면 CI 수정이 한 번 더 돈다 — 지적 경로가 돌았으면 1회 이상을 받는다
     check(
       reviewFailedRounds > 0 ? 'CI 수정 1회 이상(리뷰 지적 반영 뒤 다시 걸렸을 수 있다)' : 'CI 수정 1회',
       (reviewFailedRounds > 0 ? t.ciFixRounds >= 1 : t.ciFixRounds === 1) && t.ciState === 'success',
       `${t.ciFixRounds}회 ${t.ciState}`,
     );
-    check('세션의 head 가 원격 PR 브랜치 head 다', t.headSha === headOf(pr2), t.headSha ?? '');
-    const count = Number(git(origin, 'rev-list', '--count', `main..${pr2.head}`).trim());
-    check('같은 브랜치에 커밋을 더했다(강제 푸시 없이)', count >= 2 && gitOk(origin, 'merge-base', '--is-ancestor', firstHead, pr2.head), `커밋 ${count}개`);
-    const subjects = git(origin, 'log', '--format=%s', `main..${pr2.head}`).trim().split('\n');
+    // 자동 병합 뒤에는 PR 브랜치가 지워져 있다 — 브랜치 이름 대신 마지막으로 본 head(SHA)로 견준다
+    const prHead = headOf(pr2);
+    check('세션의 head 가 원격 PR 브랜치 head 다', t.headSha === prHead, t.headSha ?? '');
+    const count = Number(git(origin, 'rev-list', '--count', `main..${prHead}`).trim());
+    check('같은 브랜치에 커밋을 더했다(강제 푸시 없이)', count >= 2 && gitOk(origin, 'merge-base', '--is-ancestor', firstHead, prHead), `커밋 ${count}개`);
+    const subjects = git(origin, 'log', '--format=%s', `main..${prHead}`).trim().split('\n');
     check('CI 수정 커밋 메시지', subjects.includes('fix: CI 실패 수정 (#2, 1회차)'), subjects.join(' | '));
     check('수정 세션이 로그에 적힌 머리글을 넣었다', policyErrors(headOf(pr2)).length === 0, git(origin, 'show', `${headOf(pr2)}:greet.js`).split('\n')[0] ?? '');
     check('같은 수정 세션을 이어 썼다', fixSession !== null && t.claudeSessionId === fixSession);
@@ -686,6 +737,16 @@ try {
       check('CI 수정 프롬프트에 실패 로그가 실렸다', String(full?.detail ?? '').includes(HEADER));
     }
     check('PR 확인은 GraphQL 에 토큰을 싣는다', graphqlAuth.length >= 2 && graphqlAuth.every(Boolean), `${graphqlAuth.length}회`);
+  }
+
+  if (autoMerged && pr2 !== undefined) {
+    // 사람의 병합 요청 없이(화면·메신저 버튼 없음) 관문이 본 head 로 병합했다
+    check('자동 병합: 관문이 본 head 로 병합했다(저장소 허용 방식 merge)', merges.length === 1 && merges[0]!.sha === t.headSha && merges[0]!.method === 'merge', JSON.stringify(merges));
+    check('자동 병합: 시도 기록의 종류가 auto', t.mergeAttemptKind === 'auto', t.mergeAttemptKind ?? '');
+    check('자동 병합은 병합 대기를 거치지 않았다', !(await events(id2)).some((e) => e.kind === 'STATE' && (e.message ?? '').endsWith('→ MERGE_WAIT')));
+  }
+
+  if (t.state === 'MERGE_WAIT' && pr2 !== undefined) {
     const ov = await api('GET', '/api/agent/overview');
     check('병합 대기는 칸을 쥐지 않는다', ov.prIds.includes(id2) && !ov.slotIds.includes(id2));
 
@@ -717,6 +778,9 @@ try {
     t = await waitFor(['DONE'], id2, 2 * 60_000);
     check('병합 뒤 완료(human_button)', t.state === 'DONE' && t.mergeKind === 'human_button', `${t.state} ${t.mergeKind ?? ''} ${t.lastError ?? ''}`);
     check('보여 준 head 로 병합했다(저장소 허용 방식 merge)', merges.length === 1 && merges[0]!.sha === head && merges[0]!.method === 'merge', JSON.stringify(merges));
+  }
+
+  if (t.state === 'DONE' && pr2 !== undefined) {
     check('이슈에 병합 코멘트를 남겼다', requests.some((r) => r.method === 'POST' && r.path === `/repos/${REPO}/issues/2/comments` && String(r.body?.body ?? '').includes('`main` 에 병합됨')));
     check('이슈를 닫았다', requests.some((r) => r.method === 'PATCH' && r.path === `/repos/${REPO}/issues/2` && r.body?.state === 'closed'));
     check('브랜치를 지웠다', git(origin, 'branch', '--list', pr2.head).trim() === '');

@@ -300,18 +300,38 @@ function toolResults(messages: readonly StreamMessage[]): Map<string, ToolAnswer
 }
 
 /**
+ * 세지 않는 거부: 포크가 결과를 넘기려고 부르는 `ReportFindings` 는 허용 목록 밖이라 늘 거부되고 리뷰는 글로 답한다(위 PR 리뷰의
+ * 알려진 흔들림) — 리뷰가 덜 본 것이 아니므로 자동 병합 관문의 「거부 0」에서 뺀다.
+ */
+const UNCOUNTED_DENIALS: ReadonlySet<string> = new Set(['ReportFindings']);
+
+/**
  * 권한 거부·도구 오류 수. 거부 한 건은 세 곳(`system/permission_denied`, 그 도구 결과의 `is_error`, result 의 `permission_denials`)에
- * 나타나므로 도구 호출 id 로 한 번씩 센다.
+ * 나타나므로 도구 호출 id 로 한 번씩 센다. `UNCOUNTED_DENIALS` 의 도구는 세지 않는다(이름은 어느 깊이의 호출에서든 id 로 찾는다).
  */
 function countDenials(messages: readonly StreamMessage[]): number {
   const ids = new Set<string>();
+  const names = new Map<string, string>();
+  const named = (id: string, name: unknown): void => {
+    if (typeof name === 'string' && !names.has(id)) {
+      names.set(id, name);
+    }
+  };
   for (const m of messages) {
     if (m.type === 'system' && m.subtype === 'permission_denied' && typeof m.tool_use_id === 'string') {
       ids.add(m.tool_use_id);
+      named(m.tool_use_id, m.tool_name);
     } else if (m.type === 'result' && Array.isArray(m.permission_denials)) {
       for (const d of m.permission_denials) {
         if (isRecord(d) && typeof d.tool_use_id === 'string') {
           ids.add(d.tool_use_id);
+          named(d.tool_use_id, d.tool_name);
+        }
+      }
+    } else if (m.type === 'assistant') {
+      for (const block of contentBlocks(m)) {
+        if (block.type === 'tool_use' && typeof block.id === 'string') {
+          named(block.id, block.name);
         }
       }
     }
@@ -321,7 +341,13 @@ function countDenials(messages: readonly StreamMessage[]): number {
       ids.add(id);
     }
   }
-  return ids.size;
+  let count = 0;
+  for (const id of ids) {
+    if (!UNCOUNTED_DENIALS.has(names.get(id) ?? '')) {
+      count++;
+    }
+  }
+  return count;
 }
 
 function contentBlocks(m: StreamMessage): Record<string, unknown>[] {
