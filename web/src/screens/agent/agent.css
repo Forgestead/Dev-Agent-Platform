@@ -319,3 +319,28 @@
 .scr-agent .prpane summary { cursor: pointer; font-size: 13px; }
 /* pane 은 글자 크기(--pz)로 zoom 된다 — vh 로 잡은 높이는 나눠야 크게 볼 때 화면을 넘지 않는다 */
 .scr-agent .prpane pre { max-height: calc(40vh / var(--pz, 1)); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+/* 리뷰 기록(3.6.0): 회차마다 접히는 묶음. 파일 경로·요약은 끊을 곳 없이 길 수 있다 — 위치는 지적 칸 안의 첫 줄로 두고 어디서든 끊는다(표가 가로로 넘치지 않게) */
+.scr-agent .prreviews { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.scr-agent .prreviews > h3 { margin: 6px 0 0; font-size: 14px; }
+.scr-agent .rvround { border: 1px solid var(--line); border-radius: 10px; background: var(--surface2); padding: 8px 12px; }
+.scr-agent .rvround > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; list-style: none; }
+.scr-agent .rvround > summary::-webkit-details-marker { display: none; }
+.scr-agent .rvround > summary::before { content: "▸"; color: var(--muted); width: 10px; flex: none; }
+.scr-agent .rvround[open] > summary::before { content: "▾"; }
+.scr-agent .rvround[open] > summary { margin-bottom: 8px; }
+.scr-agent .rvround .rvmeta { color: var(--muted); font-size: 12.5px; }
+.scr-agent .rvround .rvwhy { margin: 0 0 8px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.scr-agent .rvfindings { width: 100%; border-collapse: collapse; font-size: 13px; }
+.scr-agent .rvfindings th, .scr-agent .rvfindings td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.scr-agent .rvfindings th:not(:nth-child(2)), .scr-agent .rvfindings td:not(:nth-child(2)) { white-space: nowrap; width: 1%; }
+.scr-agent .rvfindings td:nth-child(2) { overflow-wrap: anywhere; }
+.scr-agent .rvfindings .rvwhere { font-size: 12px; }
+.scr-agent .rvfindings .rvsrc { margin-left: 8px; font-size: 11.5px; color: var(--info); }
+.scr-agent .rvfindings .rvsum { margin-top: 3px; white-space: pre-wrap; }
+.scr-agent .rvfindings .rvscn { margin-top: 3px; color: var(--text2); font-size: 12.5px; white-space: pre-wrap; }
+/* 범위 밖 지적은 판정에 세지 않는다 — 흐리게 */
+.scr-agent .rvfindings tr.out td:not(:last-child) { opacity: .55; }
+.scr-agent .rvround .rvrebut { margin-top: 10px; }
+.scr-agent .rvround .rvlbl { font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+.scr-agent .rvround .rvraw { margin-top: 10px; }
+.scr-agent .rvround pre { margin: 0; }

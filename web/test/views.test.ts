@@ -109,6 +109,7 @@ describe('에이전트 상태 칩', () => {
     expect(one('MERGE_WAIT')).toEqual({ cls: 'wait', text: '병합 대기 · shop#3' });
     expect(one('CI_WAIT')).toEqual({ cls: 'run', text: 'CI 확인 중 · shop#3' });
     expect(one('PR_FIXING')).toEqual({ cls: 'run', text: 'PR 수정 중 · shop#3' });
+    expect(one('PR_REVIEWING')).toEqual({ cls: 'run', text: 'PR 리뷰 중 · shop#3' });
     expect(one('MERGING')).toEqual({ cls: 'run', text: '병합 중 · shop#3' });
   });
 });
