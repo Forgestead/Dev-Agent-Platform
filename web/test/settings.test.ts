@@ -1,10 +1,12 @@
-import type { IssueAutomationView } from '@api/settings.ts';
+import type { AgentModelsInfo, IssueAutomationView } from '@api/settings.ts';
 import { describe, expect, test } from 'bun:test';
 
 import { kindOf } from '../src/lib/changes.ts';
-import { prAutomationNote, rangeValue, reviewNote } from '../src/screens/settings/AutomationCard.tsx';
+import { modelsHint } from '../src/screens/settings/AgentCard.tsx';
+import { prAutomationNote, rangeValue, REVIEW_LEVELS, reviewLevelNote, reviewNote } from '../src/screens/settings/AutomationCard.tsx';
 import { detailValue } from '../src/screens/settings/PortsCard.tsx';
 import { SECTIONS, projectHash, projectOf, sectionHash, sectionOf } from '../src/screens/settings/sections.ts';
+import { formStages, generalStages, STAGE_NAMES, stageBadges } from '../src/screens/settings/SkillsCard.tsx';
 import { upFmt } from '../src/screens/settings/SystemCard.tsx';
 
 describe('설정 화면의 글 만들기', () => {
@@ -102,5 +104,66 @@ describe('이슈 자동화: PR 뒤', () => {
     expect(rangeValue('2.5', 0, 10)).toBeNull();
     expect(rangeValue('-1', 0, 10)).toBeNull();
     expect(rangeValue('', 0, 10)).toBeNull();
+    // 리뷰 수정 반복 상한(3.6.0): 0~5
+    expect(rangeValue('5', 0, 5)).toBe(5);
+    expect(rangeValue('6', 0, 5)).toBeNull();
+  });
+
+  test('리뷰 수준(3.6.0): 끔·low·medium 과 고른 수준의 안내', () => {
+    expect(REVIEW_LEVELS.map((x) => x.value)).toEqual(['off', 'low', 'medium']);
+    expect(REVIEW_LEVELS[0]?.label).toBe('끔');
+    expect(reviewLevelNote('off')).toContain('리뷰 없이 병합 대기');
+    expect(reviewLevelNote('low')).toContain('바뀐 줄의 버그만');
+    expect(reviewLevelNote('low')).toContain('시험 파일과 CLAUDE.md 는 보지 않습니다');
+    expect(reviewLevelNote('medium')).toContain('CLAUDE.md 규칙');
+    expect(reviewLevelNote('medium')).toContain('오래 걸리고');
+    expect(reviewLevelNote('high')).toBe(reviewLevelNote('low')); // 모르는 값(더 새 서버)은 기본 수준의 글
+  });
+});
+
+describe('에이전트 설정: 리뷰 모델(3.6.0)', () => {
+  test('한 줄 요약에 리뷰 모델·노력도 싣는다', () => {
+    const info: AgentModelsInfo = {
+      designModel: 'opus',
+      designEffort: 'high',
+      devModel: 'sonnet',
+      devEffort: 'medium',
+      verifyModel: 'sonnet',
+      verifyEffort: 'high',
+      reviewModel: 'haiku',
+      reviewEffort: 'low',
+      models: ['fable', 'opus', 'sonnet', 'haiku'],
+      efforts: ['low', 'medium', 'high'],
+      fallback: '',
+      subagents: true,
+      teams: true,
+    };
+    expect(modelsHint(info)).toBe('기획 opus/high · 개발 sonnet/medium · 테스트 sonnet/high · 리뷰 haiku/low · 사용 불가 시 opus 대체');
+  });
+});
+
+describe('스킬 단계: PR 리뷰 규칙은 고른 스킬만(3.6.0)', () => {
+  const ALL = ['analyze', 'fix', 'verify', 'research', 'maintain', 'workspace', 'review'];
+  const GENERAL = ALL.slice(0, 6);
+
+  test('전 단계는 리뷰를 뺀 나머지 — 리뷰는 따로 단 이름표', () => {
+    expect(STAGE_NAMES.review).toBe('PR 리뷰 규칙');
+    expect(generalStages(ALL)).toEqual(GENERAL);
+    // 단계를 모두 끄고 저장한 스킬: 서버가 리뷰를 뺀 여섯으로 푼다 → 「전 단계」(이름표 일곱 개가 아니다)
+    expect(stageBadges(GENERAL, ALL)).toEqual({ everywhere: true, keys: [] });
+    expect(stageBadges(ALL, ALL)).toEqual({ everywhere: true, keys: ['review'] });
+    expect(stageBadges(['review'], ALL)).toEqual({ everywhere: false, keys: ['review'] });
+    expect(stageBadges(['fix', 'review'], ALL)).toEqual({ everywhere: false, keys: ['fix', 'review'] });
+    // 리뷰 단계를 모르는 서버(옛 판)에서는 지금까지와 같다
+    expect(stageBadges(GENERAL, GENERAL)).toEqual({ everywhere: true, keys: [] });
+    expect(stageBadges(['fix'], GENERAL)).toEqual({ everywhere: false, keys: ['fix'] });
+    expect(stageBadges([], [])).toEqual({ everywhere: false, keys: [] });
+  });
+
+  test('고치기 폼: 전 단계는 모두 끈 것으로, 전 단계 + 리뷰 규칙은 켠 그대로(리뷰만 남지 않게)', () => {
+    expect(formStages(GENERAL, ALL)).toEqual([]);
+    expect(formStages(ALL, ALL)).toEqual(ALL); // [] 나 ['review'] 로 줄이면 저장할 때 리뷰 규칙이 빠지거나 다른 단계가 빠진다
+    expect(formStages(['review'], ALL)).toEqual(['review']);
+    expect(formStages(['fix', 'verify'], ALL)).toEqual(['fix', 'verify']);
   });
 });

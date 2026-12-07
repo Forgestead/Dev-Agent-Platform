@@ -6,14 +6,24 @@ import { Agent, Arrow } from '../../ui/icons.tsx';
 import { toast } from '../../ui/toast.tsx';
 
 /**
- * 에이전트 설정 카드: 단계별 모델·노력(저장 버튼), 서브·팀 에이전트 허용(바로 저장).
+ * 에이전트 설정 카드: 단계별 모델·노력(기획·개발·테스트·리뷰 — 저장 버튼), 서브·팀 에이전트 허용(바로 저장).
  * 대상 프로젝트는 따로 「대상 프로젝트」 구획(`ProjectsCard.tsx`)에 있다.
  */
-const STAGES: readonly { readonly key: 'design' | 'dev' | 'verify'; readonly label: string; readonly sub: string }[] = [
+const STAGES: readonly { readonly key: 'design' | 'dev' | 'verify' | 'review'; readonly label: string; readonly sub: string }[] = [
   { key: 'design', label: '기획', sub: '분석·설계' },
   { key: 'dev', label: '개발', sub: '코드 수정' },
   { key: 'verify', label: '테스트', sub: '독립 리뷰어' },
+  // PR 뒤 자동화의 리뷰(3.6.0) — 따로 정하지 않았으면 서버가 테스트 값을 싣는다
+  { key: 'review', label: '리뷰', sub: 'PR 리뷰' },
 ];
+
+/** 모델 줄 위의 한 줄 요약(지금 저장된 값). */
+export function modelsHint(info: AgentModelsInfo): string {
+  return (
+    `기획 ${info.designModel}/${info.designEffort} · 개발 ${info.devModel}/${info.devEffort} · 테스트 ${info.verifyModel}/${info.verifyEffort}` +
+    ` · 리뷰 ${info.reviewModel}/${info.reviewEffort} · 사용 불가 시 ${info.fallback || 'opus'} 대체`
+  );
+}
 
 const pick = (d: AgentModelsInfo): AgentModels => ({
   designModel: d.designModel,
@@ -91,10 +101,7 @@ function Models({ reload }: { readonly reload: number }) {
     }
   };
 
-  const hint =
-    info === null
-      ? ''
-      : `기획 ${info.designModel}/${info.designEffort} · 개발 ${info.devModel}/${info.devEffort} · 테스트 ${info.verifyModel}/${info.verifyEffort} · 사용 불가 시 ${info.fallback || 'opus'} 대체`;
+  const hint = info === null ? '' : modelsHint(info);
   return (
     <>
       <div className="sec" style={{ margin: '2px 0 6px' }}>
