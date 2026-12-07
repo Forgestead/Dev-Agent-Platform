@@ -305,7 +305,10 @@ describe('주 차례: 내장 리뷰어로 대신', () => {
   });
 
   test('/code-review 가 돌았지만 범위 diff 를 읽지 못했으면(권한 거부 등) 같은 호출에서 내장 리뷰어로 한 번 더(새 세션)', async () => {
-    // low 는 「도구 호출 한 번」이라 포크가 괄호로 묶은 명령을 골라 거부되면 다시 읽지 않고 포기한다 — 같은 문맥이면 같은 꼴을 되풀이한다(실측)
+    // 고정 자료 `no-range-diff` 는 수준 high 로 뜬 스트림이다(제품이 쓰는 수준이 아니다 — 그래서 `level` 을 형 밖의 값으로 준다):
+    // 포크의 `git diff origin/HEAD...HEAD; echo "EXIT $?"` 가 권한에 걸리자 범위 diff 없이 파일 내용으로 리뷰했다.
+    // 제품에서 본 같은 흐름은 low 다 — 「도구 호출 한 번」이라 포크가 괄호로 묶은 명령을 골라 거부되면 다시 읽지 않고 포기하고, 같은 문맥이면
+    // 같은 꼴을 되풀이한다(engine smoke 실측, 그 스트림은 남기지 않았다). 재는 것은 둘이 같다: 거부 → ran=false → 내장 리뷰어
     const f = fixture('no-range-diff');
     const e = reviewing([replay(f), answered(FINDING, f.base)]);
     const events: string[] = [];
