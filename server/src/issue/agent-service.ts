@@ -19,6 +19,7 @@ import type { IssueConfig } from '../config/issue.ts';
 import { log } from '../log.ts';
 import { type Alerts, errorText } from '../ops/alerts.ts';
 import { realPathOr } from '../platform/real-path.ts';
+import { sleep } from '../platform/sleep.ts';
 import type { AgentModels } from '../setting/agent-settings.ts';
 import type { IssueAutomation } from './automation.ts';
 import {
@@ -39,9 +40,11 @@ import {
 } from './ci.ts';
 import { CLAUDE, ERROR, GIT, INFO, type IssueEventBus, type IssueEventView, REMOTE, REPLY, STATE } from './event-bus.ts';
 import type { GitRunner } from './git-runner.ts';
-import { type GitHubClient, type Issue, isClosed, isTrustedAssociation, ownerRepo, pickMethod, type Project } from './github-client.ts';
+import { type GitHubClient, type Issue, isClosed, isTrustedAssociation, type MergeMethod, ownerRepo, pickMethod, type Project } from './github-client.ts';
+import { type GateReadError, gateLines, gateWaitReason, heldNames, judgeGate, parseMergeGate, type RangeShape } from './merge-gate.ts';
 import type { IssueNotifier, WaitTarget } from './notifier.ts';
 import type { AddResult, IssueProjects, OwnRepo } from './projects.ts';
+import { sameProject } from './project-settings.ts';
 import type { IssuePrompts } from './prompts.ts';
 import type { IssueReferences } from './references.ts';
 import { judgeReview, markDisposition, repeatsRebutted, REVIEW_MAX_LINES, reviewCommentBody } from './review.ts';
@@ -112,12 +115,16 @@ import {
   normalizeMergeReply,
   parseSelfReply,
   parseWorkType,
+  REASON_AUTO_MERGE_HEAD,
+  REASON_AUTO_MERGE_UNKNOWN,
+  REASON_AUTO_TRIED_PASSED,
   REASON_AUTOMATION_OFF,
   REASON_CHECKS_FAILED,
   REASON_CI_PASSED,
   REASON_CI_RUNNING,
   REASON_DIRTY,
   REASON_LIMIT,
+  REASON_LOCAL_AUTO_TRIED_PASSED,
   REASON_LOCAL_REVIEW_OFF,
   REASON_LOCAL_REVIEW_PASSED,
   REASON_LOCAL_TRIED_PASSED,
@@ -130,6 +137,8 @@ import {
   REASON_REVIEW_PASSED,
   REASON_REVIEW_REPEAT,
   REASON_TRIED_PASSED,
+  reasonAutoMergeError,
+  reasonAutoMergeFailed,
   reasonBotHeadMoved,
   reasonCancelled,
   reasonCheckError,
@@ -138,10 +147,12 @@ import {
   reasonFixFailed,
   reasonFixMax,
   reasonForeign,
+  reasonGateHeld,
   reasonHeadBehind,
   reasonLocalNotRun,
   reasonMergeError,
   reasonMergeFailed,
+  reasonObserveHold,
   reasonPushFailed,
   reasonReadFailed,
   reasonRebuttal,
@@ -396,11 +407,15 @@ type MergeKind = (typeof MERGE_KINDS)[number];
 /** 병합을 시도한 쪽(`issue_session.merge_attempt_kind`). NULL(옛 행)은 human 으로 읽는다. */
 type MergeAttemptKind = 'auto' | 'human';
 
-/** 병합 몸통(`#mergeCore`)의 인자: 누가 시켰나와 어디서 왔나(그 사이 GitHub 쪽 병합을 가릴 때 쓴다), 관문이 고른 병합 방식. */
+/**
+ * 병합 몸통(`#mergeCore`)의 인자: 누가 시켰나와 어디서 왔나(그 사이 GitHub 쪽 병합을 누가 했는지 가릴 때 쓴다), 병합 방식,
+ * 검사 명령으로 통과한 PR 인가(자동 병합의 보류 까닭 글).
+ */
 interface MergeRequest {
   readonly kind: MergeAttemptKind;
   readonly from: typeof PR_REVIEWING | typeof MERGE_WAIT;
-  readonly method?: 'merge' | 'squash' | 'rebase';
+  readonly method: MergeMethod;
+  readonly local?: boolean;
 }
 
 /** 자동 병합 관문이 `mergeStateStatus` UNKNOWN 을 다시 읽는 간격·횟수(계획 9-2 — 판정은 마지막 응답 하나로). */
@@ -463,11 +478,14 @@ export class IssueAgentService {
   readonly #concurrency: number;
   readonly #now: () => number;
   readonly #newId: () => string;
+  readonly #sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
 
   /** 세션의 본 에이전트 세션과 따로 도는 보조 세션(검증의 리뷰어, 푸시 전 요약 생성)의 id. 중단 때 함께 끝낸다. */
   readonly #reviewerSessions = new Map<number, string>();
   /** 지금 도는 PR 리뷰 세션(PR_REVIEWING)의 id. 중단·GitHub 쪽 끝맺음·남의 커밋이 이것을 끝낸다(수정 세션과 다른 새 세션이다). */
   readonly #reviewSessions = new Map<number, string>();
+  /** 자동 병합 관문이 UNKNOWN 을 다시 읽으려고 기다리는 세션 → 그 기다림을 끊는 신호. 중단·끝맺음·남의 커밋이 끊는다(`#killReview`). */
+  readonly #gateWaits = new Map<number, AbortController>();
   /**
    * 사용량 한도로 멈춰 리뷰 대기에 둔 세션 → 리셋 뒤 자동으로 이을 일(`FIX` = 수정 이어서, `VERIFY` = 검증 다시).
    * 다시 띄우면 비워지므로 그때는 사람이 잇는다.
@@ -522,6 +540,7 @@ export class IssueAgentService {
     this.#queue = new WorkQueue(this.#concurrency);
     this.#now = deps.now ?? Date.now;
     this.#newId = deps.newId ?? (() => crypto.randomUUID());
+    this.#sleep = deps.sleep ?? sleep;
   }
 
   /**
@@ -3067,7 +3086,10 @@ export class IssueAgentService {
     if (reviewed !== null) {
       return reviewed;
     }
-    return this.#mergeTried(s) ? (local ? REASON_LOCAL_TRIED_PASSED : REASON_TRIED_PASSED) : null;
+    if (!this.#mergeTried(s)) {
+      return null;
+    }
+    return s.mergeAttemptKind === 'auto' ? (local ? REASON_LOCAL_AUTO_TRIED_PASSED : REASON_AUTO_TRIED_PASSED) : local ? REASON_LOCAL_TRIED_PASSED : REASON_TRIED_PASSED;
   }
 
   /** 이 세션이 지금 head 를 이미 리뷰했으면(`pr_review` 행) 그 판정대로의 까닭, 리뷰한 적이 없으면 null. `local`: 검사 명령으로 통과한 PR. */
@@ -3077,7 +3099,21 @@ export class IssueAgentService {
       return null;
     }
     if (done.verdict === 'pass') {
-      return local ? REASON_LOCAL_REVIEW_PASSED : REASON_REVIEW_PASSED;
+      // 자동 병합이 이 head 의 병합을 시도했으면(결과를 모른 채 돌아왔다) 다시 하지 않는다
+      if (this.#mergeTried(s) && s.mergeAttemptKind === 'auto') {
+        return local ? REASON_LOCAL_AUTO_TRIED_PASSED : REASON_AUTO_TRIED_PASSED;
+      }
+      // 이 head 를 관문이 평가했으면 그 결과로 까닭을 다시 만든다(계획 9-7) — 다시 평가하지 않는다(사람이 불려 와 있다)
+      const gate = parseMergeGate(s.mergeGate);
+      if (gate !== null && gate.headSha === s.headSha) {
+        return gateWaitReason(gate, local);
+      }
+      const mode = this.#d.automation.autoMerge();
+      if (mode === 'off') {
+        return local ? REASON_LOCAL_REVIEW_PASSED : REASON_REVIEW_PASSED;
+      }
+      // 관문 평가가 없는 통과(관문 전에 끊겼다 등) — 병합하지 않는 쪽으로 적는다
+      return mode === 'on' ? reasonGateHeld(['관문 평가 없음'], local) : reasonObserveHold(['관문 평가 없음'], local);
     }
     if (done.verdict === 'fail') {
       return reasonReviewed(findingsOf(done).filter((f) => f.inRange && f.severity === 'important').length);
@@ -3360,6 +3396,7 @@ export class IssueAgentService {
   #announceMergeWait(s: IssueSession, note: string | null = null): void {
     const detail = parseCiDetail(s.ciDetail);
     const mergeState = detail !== null && detail.headSha === s.headSha ? detail.mergeState : null; // 다른 head 의 값은 쓰지 않는다(I2)
+    const gate = parseMergeGate(s.mergeGate);
     this.#notifyWait(
       s,
       PFX +
@@ -3373,6 +3410,7 @@ export class IssueAgentService {
           mergeState,
           ci: ciLine(detail, s.headSha),
           note,
+          gate: gate !== null && gate.headSha === s.headSha ? gateLines(gate) : null, // 이 head 의 관문 평가만(둘째 줄부터 — 첫 줄은 수준을 정한다)
           port: this.#d.port,
           sessionId: s.id,
         }),
@@ -3416,7 +3454,7 @@ export class IssueAgentService {
   }
 
   /**
-   * GitHub 에서 병합된 PR 을 누가 병합했나: 사람의 병합 버튼이 그 head 로 병합을 시도했으면(응답을 못 받았거나 재시작 — N2) 그 버튼,
+   * GitHub 에서 병합된 PR 을 누가 병합했나: 그 head 로 병합을 시도했으면(응답을 못 받았거나 재시작 — N2) 시도한 쪽(사람의 버튼·자동 병합),
    * 아니면 병합 대기 중이면 사람이 GitHub 에서, 그 밖(CI_WAIT·PR_REVIEWING·PR_FIXING)이면 봇이 부르지 않은 병합.
    * 이미 적어 둔 판정이 있으면(끝맺다가 재기동으로 끊겼다) 그것을 쓴다 — 되돌아온 병합 대기에서 다시 정하면 `unexpected` 가 `human_github` 로 덮인다.
    */
@@ -3426,7 +3464,8 @@ export class IssueAgentService {
       return written;
     }
     if (s.mergeAttemptSha !== null && head === s.mergeAttemptSha) {
-      return 'human_button';
+      // 시도한 쪽(3.7.0): 자동 병합이 시도한 head 면 자동 병합. NULL(옛 행)은 사람의 버튼으로 읽는다
+      return s.mergeAttemptKind === 'auto' ? 'auto' : 'human_button';
     }
     return from === MERGE_WAIT ? 'human_github' : 'unexpected';
   }
@@ -3442,6 +3481,7 @@ export class IssueAgentService {
     // 끝맺다가 끊긴 세션(재기동 → 병합 대기 → 다음 확인이 다시 여기로): 적어 둔 판정·시각을 두고, 코멘트를 한 번 더 달지 않는다.
     // 닫기·브랜치·작업트리 정리는 다시 해도 같다
     const resumed = MERGE_KINDS.find((k) => k === s.mergeKind);
+    let pauseNote = '';
     if (resumed !== undefined) {
       kind = resumed;
       events.emit(id, INFO, '병합 뒤 정리를 이어 갑니다(앞에서 끊김) — 이슈 코멘트는 다시 달지 않습니다');
@@ -3450,6 +3490,9 @@ export class IssueAgentService {
       s.mergeSha = mergeSha;
       s.mergeKind = kind;
       sessions.update(s);
+      if (kind === 'unexpected') {
+        pauseNote = this.#pauseAfterUnexpected(s); // `merge_kind` 를 처음 unexpected 로 적는 이 자리 한 곳(재진입은 다시 걸지 않는다)
+      }
       try {
         // 이슈는 PR 이 세션의 기준 브랜치에 병합되면 닫는다 — 닫는 낱말은 기본 브랜치 병합에서만 먹으므로 봇이 닫는다
         await github.comment(s.projectPath, s.issueNumber, `:robot: \`${base}\` 에 병합됨 (#${s.prNumber}, ${shortSha(mergeSha)})\n\n_${this.#agentName()} 이슈 에이전트_`);
@@ -3494,10 +3537,26 @@ export class IssueAgentService {
     }
     notifier.sendSelf(
       kind === 'unexpected'
-        ? `${PFX}예상하지 못한 병합 ${sessionRef(s)} — 봇이 부르지 않은 병합(${resumed !== undefined ? '재기동 전에 확인' : `${from} 중`}). 이슈·브랜치·작업트리를 정리했습니다. PR: ${s.prUrl ?? ''}`
-        : `${PFX}완료 ${sessionRef(s)} 병합 → ${base} (${shortSha(mergeSha)}) — ${s.issueTitle}\nPR: ${s.prUrl ?? ''}${note}`,
+        ? `${PFX}예상하지 못한 병합 ${sessionRef(s)} — 봇이 부르지 않은 병합(${resumed !== undefined ? '재기동 전에 확인' : `${from} 중`}). 이슈·브랜치·작업트리를 정리했습니다. PR: ${s.prUrl ?? ''}${pauseNote}`
+        : `${PFX}완료 ${sessionRef(s)} ${kind === 'auto' ? '자동 병합' : '병합'} → ${base} (${shortSha(mergeSha)}) — ${s.issueTitle}\nPR: ${s.prUrl ?? ''}${note}`,
     );
     this.#startNextIfIdle();
+  }
+
+  /**
+   * 예상하지 못한 병합(봇이 부르지 않았는데 병합됨, 계획 9-5): 자동 병합 모드가 on 이면 이 저장소의 자동 병합을 멈추고(같은 저장소는 한 항목),
+   * off·observe 면 멈추지 않는다(경고 알림만). 돌려주는 값: 알림 끝에 붙일 줄(없으면 빈 글).
+   */
+  #pauseAfterUnexpected(s: IssueSession): string {
+    const { automation, events } = this.#d;
+    if (automation.autoMerge() !== 'on') {
+      return '';
+    }
+    const added = automation.pauseMerge(s.projectPath, `예상하지 못한 병합 ${sessionRef(s)} — 봇이 부르지 않았는데 병합됨`, new Date(this.#now()));
+    events.emit(s.id, INFO, added ? `이 저장소(${s.projectPath})의 자동 병합을 멈춤` : `이 저장소(${s.projectPath})의 자동 병합은 이미 멈춰 있음(또는 멈춘 목록을 읽지 못함)`);
+    return added
+      ? `\n⚠️ 이 저장소의 자동 병합을 멈췄습니다 — 사람이 직접 병합했다면 설정 → 이슈 자동화에서 다시 켜면 됩니다.`
+      : `\n⚠️ 이 저장소의 자동 병합은 멈춰 있습니다(설정 → 이슈 자동화).`;
   }
 
   // ---------------------------------------------------------------- 병합 대기의 답 · 사람의 병합
@@ -3583,7 +3642,7 @@ export class IssueAgentService {
    * Claude 를 쓰지 않으므로 사용량 한도와 상관없이 돈다(정한 것 (u)).
    */
   async #humanMerge(s: IssueSession, sha: string): Promise<void> {
-    const { github, events, notifier, projects, sessions } = this.#d;
+    const { github, events, notifier, projects } = this.#d;
     const id = s.id;
     if (s.headSha === null || sha !== s.headSha || s.prNumber === null) {
       const seen = shortSha(sha) || '없음';
@@ -3594,36 +3653,62 @@ export class IssueAgentService {
       );
       return;
     }
-    const number = s.prNumber;
-    const base = prBaseOf(s);
     this.#transition(s, MERGING);
     const method = pickMethod(projects.mergeMethod(s.projectPath), await github.mergeOptions(s.projectPath).catch(() => null));
+    await this.#mergeCore(id, sha, { kind: 'human', from: MERGE_WAIT, method });
+  }
+
+  /**
+   * 병합 몸통(사람·자동이 함께 쓴다 — 계획 9-5). 부르기 전에 세션은 MERGING 이다(자동 병합은 시도 기록도 이미 적었다).
+   * 다시 읽어 중단이면 보내지 않음 → (자동이면 모드 on·자동화·멈춤을 한 번 더) → 시도 기록 → 병합 요청 → 결과로 나눈다.
+   * 실패 뒤 다시 읽어 병합돼 있으면 `#mergeKindOf`(시도한 head 면 시도한 쪽, 아니면 출발 상태로 — 자동이면 PR_REVIEWING 이라 unexpected).
+   * 사람의 409·결과 모름은 CI 를 다시 보고, 자동 병합의 실패는 늘 사람에게(병합 대기 — CI 확인으로 돌려 다시 병합하지 않는다).
+   */
+  async #mergeCore(id: number, sha: string, req: MergeRequest): Promise<void> {
+    const { github, events, notifier, sessions } = this.#d;
+    const auto = req.kind === 'auto';
+    const method = req.method;
     let cur = sessions.find(id);
-    if (cur === null || cur.state !== MERGING) {
+    if (cur === null || cur.state !== MERGING || cur.prNumber === null) {
       return;
     }
+    const number = cur.prNumber;
+    const base = prBaseOf(cur);
     if (this.#abortRequested.delete(id)) {
       // 병합 방식을 읽는 사이 온 중단(I3): 병합 요청을 보내기 전이니 병합하지 않고 닫는다
       events.emit(id, INFO, '중단 요청 — 병합 요청을 보내기 전이라 병합하지 않습니다');
+      clearAttempt(cur);
       await this.#abortPr(cur, '사용자 요청');
       return;
     }
-    // 시도한 SHA·시각을 먼저 남긴다(N2): 응답을 못 받거나 재시작해도 그 head 로 병합된 것을 보면 이 버튼의 병합으로 적는다
-    cur.mergeAttemptSha = sha;
-    cur.mergeAttemptAt = new Date(this.#now());
-    sessions.update(cur);
-    events.emit(id, REMOTE, `병합 요청 PR #${number} head ${shortSha(sha)} → ${base} (${method})`);
+    if (auto) {
+      // 병합 요청 바로 앞(Q5-6): 관문 뒤에 모드·자동화를 껐거나 이 저장소를 멈췄으면 보내지 않는다
+      const changed = this.#autoMergeWithdrawn(cur);
+      if (changed !== null) {
+        events.emit(id, INFO, `자동 병합 요청을 보내지 않음 — ${changed}`);
+        clearAttempt(cur);
+        this.#toMergeWait(cur, reasonGateHeld(['설정이 바뀜'], req.local === true));
+        return;
+      }
+    } else {
+      // 시도한 SHA·시각을 먼저 남긴다(N2): 응답을 못 받거나 재시작해도 그 head 로 병합된 것을 보면 이 버튼의 병합으로 적는다
+      cur.mergeAttemptSha = sha;
+      cur.mergeAttemptAt = new Date(this.#now());
+      cur.mergeAttemptKind = 'human';
+      sessions.update(cur);
+    }
+    events.emit(id, REMOTE, `${auto ? '자동 병합' : '병합'} 요청 PR #${number} head ${shortSha(sha)} → ${base} (${method})`);
     const out = await github.mergePullRequest(cur.projectPath, number, sha, method); // 예외를 던지지 않는다(응답 코드로 나눈다)
     if (out.merged) {
-      await this.#afterMerge(id, out.sha, 'human_button', MERGE_WAIT);
+      await this.#afterMerge(id, out.sha, auto ? 'auto' : 'human_button', req.from);
       return;
     }
-    events.emit(id, ERROR, `병합 실패(${out.status} ${out.kind}): ${abbreviate(out.message, 300)}`);
+    events.emit(id, ERROR, `${auto ? '자동 병합' : '병합'} 실패(${out.status} ${out.kind}): ${abbreviate(out.message, 300)}`);
     // 응답을 못 받았거나 그 사이 GitHub 에서 병합됐을 수 있다 — 정말 병합되지 않았는지 다시 읽는다
     const st = await github.pullStatus(cur.projectPath, number).catch(() => null);
     if (st?.merged === true) {
-      // 병합된 head 가 시도한 SHA 일 때만 이 버튼의 병합이다 — 그 사이 들어온 커밋째 GitHub 에서 병합됐으면(409 뒤) 사람이 본 head 가 아니다
-      await this.#afterMerge(id, st.mergeCommitSha, this.#mergeKindOf(cur, MERGE_WAIT, st.headRefOid), MERGE_WAIT);
+      // 병합된 head 가 시도한 SHA 일 때만 이 시도의 병합이다 — 그 사이 들어온 커밋째 GitHub 에서 병합됐으면(409 뒤) 본 head 가 아니다
+      await this.#afterMerge(id, st.mergeCommitSha, this.#mergeKindOf(cur, req.from, st.headRefOid), req.from);
       return;
     }
     cur = sessions.find(id);
@@ -3635,19 +3720,27 @@ export class IssueAgentService {
     // 닫으면 끝난 세션이라 병합된 PR 을 더 보지 않는다(이슈가 열린 채 남고 시도 기록도 사라진다)
     if (this.#abortRequested.delete(id)) {
       if (out.kind !== 'UNKNOWN') {
-        cur.mergeAttemptSha = null;
-        cur.mergeAttemptAt = null;
+        clearAttempt(cur);
         await this.#abortPr(cur, '사용자 요청');
         return;
       }
       this.#abortNotApplied(cur);
     }
+    if (auto) {
+      // 자동 병합의 실패는 사람에게. 결과를 모르면 시도 기록을 둔다 — 다음 확인이 그 head 로 병합된 것을 보면 자동 병합으로 적는다
+      if (out.kind === 'UNKNOWN') {
+        this.#toMergeWait(cur, REASON_AUTO_MERGE_UNKNOWN);
+        return;
+      }
+      clearAttempt(cur); // GitHub 이 거부했다 — 이 시도로는 병합되지 않는다
+      this.#toMergeWait(cur, out.kind === 'HEAD_CHANGED' ? REASON_AUTO_MERGE_HEAD : reasonAutoMergeFailed(out.status, out.message));
+      return;
+    }
     if (out.kind === 'UNKNOWN' || out.kind === 'HEAD_CHANGED') {
       // head 가 바뀌었거나 결과를 모른다: CI 를 다시 본다 — 새 커밋이면 다음 확인이 「다른 커밋」으로 다시 묻고, 병합돼 있으면 끝맺는다.
       // 결과를 모르는 채 같은 head 면 시도 기록이 남아 있어, CI 가 통과·실패 어느 쪽이든 리뷰·자동 수정 없이 병합 대기로 돌아온다(`#mergeTried`)
       if (out.kind === 'HEAD_CHANGED') {
-        cur.mergeAttemptSha = null; // GitHub 이 거부했다 — 이 시도로는 병합되지 않는다
-        cur.mergeAttemptAt = null;
+        clearAttempt(cur); // GitHub 이 거부했다 — 이 시도로는 병합되지 않는다
       }
       cur.ciState = 'pending';
       cur.ciSince = new Date(this.#now());
@@ -3659,9 +3752,30 @@ export class IssueAgentService {
       this.#startNextIfIdle();
       return;
     }
-    cur.mergeAttemptSha = null;
-    cur.mergeAttemptAt = null;
+    clearAttempt(cur);
     this.#toMergeWait(cur, reasonMergeFailed(out.status, out.message));
+  }
+
+  /**
+   * 자동 병합 요청을 보내기 바로 앞에서 다시 보는 것(Q5-6): 모드가 on 이 아니게 됐다 · PR 뒤 자동화를 껐다(설정·세션) · 이 저장소를 멈췄다
+   * (멈춘 목록이 깨졌으면 멈춘 것으로 본다). 그대로면 null, 아니면 무엇이 바뀌었는지 한 줄.
+   */
+  #autoMergeWithdrawn(s: IssueSession): string | null {
+    const { automation } = this.#d;
+    if (automation.autoMerge() !== 'on') {
+      return `자동 병합 모드가 ${automation.autoMerge()} 로 바뀜`;
+    }
+    if (!this.prAutomationOn() || !s.prAutomation) {
+      return 'PR 뒤 자동화가 꺼짐';
+    }
+    const paused = automation.mergePausedRead();
+    if (!paused.ok) {
+      return '멈춘 저장소 목록을 읽지 못함';
+    }
+    if (paused.list.some((p) => sameProject(p.project, s.projectPath))) {
+      return '이 저장소의 자동 병합이 멈춤';
+    }
+    return null;
   }
 
   /**
@@ -3737,6 +3851,7 @@ export class IssueAgentService {
       if (review !== undefined) {
         killed = agent.kill(review) || killed;
       }
+      this.#gateWaits.get(id)?.abort(); // 자동 병합 관문의 기다림도 끊는다 — 20초까지 중단이 밀리지 않게
       if (killed) {
         events.emit(id, INFO, '중단 요청 — 실행 중인 Claude 프로세스 종료');
       }
@@ -3825,6 +3940,7 @@ export class IssueAgentService {
 
   /** 돌고 있는 리뷰 세션을 끝낸다(없으면 아무 일도 없다). */
   #killReview(id: number, why: string): void {
+    this.#gateWaits.get(id)?.abort(); // 관문이 UNKNOWN 을 다시 읽으려고 기다리는 중이면 끊는다(깨어나 상태를 보고 물러난다)
     const review = this.#reviewSessions.get(id);
     if (review !== undefined && this.#d.agent.kill(review)) {
       this.#d.events.emit(id, INFO, `${why} 돌던 리뷰 세션을 종료`);
@@ -3932,11 +4048,19 @@ export class IssueAgentService {
     }
     let level: ReviewLevel = automation.reviewLevel() === 'medium' ? 'medium' : 'low';
     let levelNote: string | null = null;
-    if (level === 'low' && files.every(isTestPath)) {
+    const tests = files.filter(isTestPath).length;
+    // 자동 병합 관문(observe·on)은 low 리뷰가 시험 파일을 읽지 않은 통과를 걸림으로 본다 — 시험 파일이 하나라도 있으면 그 회차만 medium
+    const gateWatches = automation.autoMerge() !== 'off';
+    if (level === 'low' && (tests === files.length || (gateWatches && tests > 0))) {
       // low 는 시험 파일을 뺀 diff 만 읽는다 — 시험만 바꾼 PR 은 아무것도 보지 않게 된다
       level = 'medium';
-      levelNote = '시험 파일만 바뀌어 medium 으로';
-      events.emit(id, INFO, '바뀐 파일이 모두 시험 파일 — 이번 회차는 medium 수준으로 리뷰합니다');
+      if (tests === files.length) {
+        levelNote = '시험 파일만 바뀌어 medium 으로';
+        events.emit(id, INFO, '바뀐 파일이 모두 시험 파일 — 이번 회차는 medium 수준으로 리뷰합니다');
+      } else {
+        levelNote = `시험 파일 ${tests}개가 있어 medium 으로(자동 병합 관문)`;
+        events.emit(id, INFO, `바뀐 파일에 시험 파일 ${tests}개 — 자동 병합 관문이 보므로 이번 회차는 medium 수준으로 리뷰합니다`);
+      }
     }
 
     // 3) 리뷰 세션(온전하지 않으면 한 번 더)
@@ -4000,8 +4124,8 @@ export class IssueAgentService {
       return;
     }
     if (judged.verdict === 'pass') {
-      // 리뷰 통과 알림을 따로 보내지 않는다 — 병합 대기 알림 하나로
-      this.#toMergeWait(s, local ? REASON_LOCAL_REVIEW_PASSED : REASON_REVIEW_PASSED);
+      // 리뷰 통과 알림을 따로 보내지 않는다 — 병합 대기 알림(또는 자동 병합 완료 알림) 하나로
+      await this.#afterReviewPass(id, head, dir, base, files, local);
       return;
     }
     if (judged.verdict === 'none') {
@@ -4029,6 +4153,219 @@ export class IssueAgentService {
     const reviewId = row.id;
     // 같은 세션 줄에 잇는다(이 리뷰 작업이 끝난 뒤 돈다). 칸은 다시 받는다
     this.#queue.submitFor(id, () => this.#prFix(id, { kind: 'review', reviewId }));
+  }
+
+  // ---------------------------------------------------------------- 자동 병합 관문 (리뷰 통과 뒤, 3.7.0)
+
+  /**
+   * 리뷰가 통과한 뒤(PR_REVIEWING — 이 head 의 리뷰 행이 pass): 자동 병합 관문(계획 9-2).
+   * - PR 뒤 자동화가 꺼졌으면(설정·세션) 관문을 부르지 않고 「PR 뒤 자동화 꺼짐」, 모드 off 면 통과 글로 병합 대기(지금처럼, `#gateSkipped`).
+   * - observe·on: 관문을 평가해 `merge_gate` 에 적는다 — on 이고 모두 통과면 자동 병합, 아니면 병합 대기(관찰 모드면 「자동이었다면 …」).
+   * 관문 전체를 감싼다: 예외는 「관문 평가 오류」로 보류한다(병합하지 않는다 — 「리뷰가 온전히 돌지 않음」으로 적지 않는다).
+   */
+  async #afterReviewPass(id: number, head: string, dir: string, base: string, files: readonly string[], local: boolean): Promise<void> {
+    const { events, automation } = this.#d;
+    const s = this.#stillReviewing(id);
+    if (s === null || s.headSha !== head) {
+      return;
+    }
+    const skip = this.#gateSkipped(s, local);
+    if (skip !== null) {
+      this.#toMergeWait(s, skip);
+      return;
+    }
+    try {
+      await this.#mergeGate(id, head, dir, base, files, local);
+    } catch (e) {
+      const cur = this.#stillReviewing(id);
+      if (cur === null || cur.headSha !== head) {
+        return; // 중단·끝맺음·남의 커밋이 상태를 가져갔다(자동 병합 몸통의 오류는 몸통이 처리한다 — 여기는 PR_REVIEWING 일 때만)
+      }
+      events.emit(id, ERROR, `자동 병합 관문 평가 오류 — 병합하지 않고 사람에게: ${abbreviate(messageOf(e), 300)}`, errorText(e));
+      const names = ['관문 평가 오류'];
+      this.#toMergeWait(cur, this.#gateSkipped(cur, local) ?? (automation.autoMerge() === 'on' ? reasonGateHeld(names, local) : reasonObserveHold(names, local)));
+    }
+  }
+
+  /** 관문을 평가하지 않을 까닭: PR 뒤 자동화가 꺼졌다(설정·세션) → 「PR 뒤 자동화 꺼짐」, 모드 off → 통과 글. null 이면 평가한다. */
+  #gateSkipped(s: IssueSession, local: boolean): string | null {
+    if (!this.prAutomationOn() || !s.prAutomation) {
+      return REASON_AUTOMATION_OFF;
+    }
+    if (this.#d.automation.autoMerge() === 'off') {
+      return local ? REASON_LOCAL_REVIEW_PASSED : REASON_REVIEW_PASSED;
+    }
+    return null;
+  }
+
+  /** 관문이 await 뒤에 볼 것: 아직 리뷰 중이고 같은 head 인가(중단·끝맺음·남의 커밋이 상태를 가져갔으면 false — 아무것도 쓰지 않고 물러난다). */
+  #stillGating(id: number, head: string): boolean {
+    const s = this.#stillReviewing(id);
+    return s !== null && s.headSha === head;
+  }
+
+  /**
+   * 관문 평가와 행선지(계획 9-2 의 순서): ① 느린 것(범위 모양·개발/배포 브랜치·이슈·병합 방식) → ② 맨 마지막에 PR 상태(UNKNOWN 이면 10초 뒤
+   * 다시, 두 번까지 — 판정은 마지막 응답 하나로) → ③ await 없는 한 구간: 다시 읽어 리뷰 중·같은 head 인지 보고, 동기 항목(모드·자동화·멈춤·
+   * 하루 상한·`merge_manual`·병합 시도·정책 시각)을 여기서 읽어 판정 → 새로 읽은 객체에 `merge_gate` 와 전이(MERGING + 시도 기록, 또는
+   * MERGE_WAIT)를 함께 쓴다. 읽기 실패는 그 항목의 걸림이다(PR 상태를 읽지 못하면 평가할 수 없으니 던진다 — 부르는 쪽이 보류).
+   */
+  async #mergeGate(id: number, head: string, dir: string, base: string, files: readonly string[], local: boolean): Promise<void> {
+    const { git, github, projects, events, automation, reviews } = this.#d;
+    const s = this.#stillReviewing(id);
+    if (s === null || s.headSha !== head || s.prNumber === null) {
+      throw new Error('관문을 평가할 PR 이 없습니다');
+    }
+    const project = s.projectPath;
+    const number = s.prNumber;
+    const readError = (e: unknown): GateReadError => ({ error: e instanceof Error ? e.constructor.name : 'Error' });
+
+    // ① 느린 것 — 읽기 실패는 그 항목의 걸림(오류 종류 이름만 남긴다)
+    const shape: RangeShape | GateReadError = await git.rangeShape(dir, base).catch(readError);
+    if (!this.#stillGating(id, head)) {
+      return;
+    }
+    const basis = await projects.branchBasis(project).catch(readError);
+    if (!this.#stillGating(id, head)) {
+      return;
+    }
+    const issue = await github.issue(project, s.issueNumber).then((i) => ({ open: !isClosed(i) }), readError);
+    if (!this.#stillGating(id, head)) {
+      return;
+    }
+    const method = pickMethod(projects.mergeMethod(project), await github.mergeOptions(project).catch(() => null));
+    if (!this.#stillGating(id, head)) {
+      return;
+    }
+
+    // ② 맨 마지막에 PR 상태. UNKNOWN(GitHub 이 아직 계산 중)이면 기다렸다 다시 — 기다리는 동안 중단·끝맺음이 신호로 깨운다
+    let st = await github.pullStatus(project, number);
+    let reads = 1;
+    while (st.mergeStateStatus === 'UNKNOWN' && !st.merged && st.state === 'OPEN' && reads <= GATE_UNKNOWN_RETRIES) {
+      if (!this.#stillGating(id, head)) {
+        return;
+      }
+      const wake = new AbortController();
+      this.#gateWaits.set(id, wake);
+      events.emit(id, INFO, `자동 병합 관문: 병합 가능 상태를 GitHub 이 아직 계산 중(UNKNOWN) — ${GATE_UNKNOWN_WAIT_MS / 1000}초 뒤 다시 읽습니다`);
+      try {
+        await this.#sleep(GATE_UNKNOWN_WAIT_MS, wake.signal);
+      } finally {
+        if (this.#gateWaits.get(id) === wake) {
+          this.#gateWaits.delete(id);
+        }
+      }
+      if (wake.signal.aborted || !this.#stillGating(id, head)) {
+        return;
+      }
+      st = await github.pullStatus(project, number);
+      reads += 1;
+    }
+
+    // ③ await 없는 한 구간
+    const cur = this.#stillReviewing(id);
+    if (cur === null || cur.headSha !== head) {
+      return;
+    }
+    if (st.merged || st.state === 'CLOSED') {
+      // 관문 전에 이미 끝났다(봇이 부르지 않은 병합·닫힘) — 확인과 같은 끝맺음
+      events.emit(id, REMOTE, `자동 병합 관문: PR 이 이미 ${st.merged ? '병합됨' : '닫힘'} — 끝맺습니다`);
+      this.#githubEnded(cur, { kind: 'ended', merged: st.merged, mergeSha: st.mergeCommitSha, head: st.headRefOid });
+      return;
+    }
+    const skip = this.#gateSkipped(cur, local); // 평가하는 사이 설정을 바꿨을 수 있다
+    if (skip !== null) {
+      this.#toMergeWait(cur, skip);
+      return;
+    }
+    const now = this.#now();
+    const row = reviews.latestForHead(id, head);
+    const view = judgeGate({
+      mode: automation.autoMerge() === 'on' ? 'on' : 'observe',
+      at: now,
+      head,
+      project,
+      baseBranch: cur.baseBranch,
+      workType: cur.workType,
+      mergeManual: cur.mergeManual,
+      mergeTried: this.#mergeTried(cur),
+      pushedShas: pushedOf(cur),
+      ciState: cur.ciState,
+      ciDetail: parseCiDetail(cur.ciDetail),
+      prOpenedAt: cur.prOpenedAt?.getTime() ?? null,
+      policyAt: automation.policyAt(),
+      basis,
+      autoMergeDeploy: projects.autoMergeDeploy(project),
+      issue,
+      review: row === null ? null : { verdict: row.verdict, engine: row.engine, level: row.level, denials: row.denials },
+      rangeFiles: files,
+      shape,
+      riskPatterns: automation.riskPatterns(),
+      maxDiffLines: automation.maxDiffLines(),
+      maxDiffFiles: automation.maxDiffFiles(),
+      status: st,
+      statusReads: reads,
+      paused: automation.mergePausedRead(),
+      dailyCap: automation.mergeDailyCap(),
+      todayAuto: this.#todayAutoMerges(id, now),
+      previous: parseMergeGate(cur.mergeGate),
+    });
+    cur.mergeGate = JSON.stringify(view);
+    events.emit(id, INFO, view.wouldMerge ? `${gateLines(view)[0]}` : `${gateLines(view)[0]} — ${heldNames(view).join(', ')}`, gateLines(view).join('\n'));
+    if (view.mode === 'on' && view.wouldMerge) {
+      // 시도 기록을 전이와 함께 쓴다 — 응답을 못 받거나 재기동해도 그 head 로 병합된 것을 보면 자동 병합으로 적고, 다른 세션의 하루 상한이 센다
+      cur.mergeAttemptSha = head;
+      cur.mergeAttemptAt = new Date(now);
+      cur.mergeAttemptKind = 'auto';
+      cur.waitReason = null;
+      this.#transition(cur, MERGING);
+      await this.#autoMerge(id, head, method, local);
+      return;
+    }
+    this.#toMergeWait(cur, gateWaitReason(view, local));
+  }
+
+  /**
+   * 오늘(이 PC 시간대의 자정부터) 자동 병합한 수 + 지금 자동 병합 중인 다른 세션 수(하루 상한 — 계획 9-2 의 7).
+   * 끝난 세션을 다시 시작하면 그 세션의 병합 기록이 지워져 여기서 빠진다(알려진 차이).
+   */
+  #todayAutoMerges(id: number, now: number): number {
+    const midnight = new Date(now);
+    midnight.setHours(0, 0, 0, 0);
+    let n = 0;
+    for (const s of this.#d.sessions.findInStates([DONE, MERGING])) {
+      if (s.id === id) {
+        continue;
+      }
+      if (s.mergeKind === 'auto' && s.mergedAt !== null && s.mergedAt.getTime() >= midnight.getTime()) {
+        n += 1;
+      } else if (s.state === MERGING && s.mergeKind === null && s.mergeAttemptKind === 'auto') {
+        n += 1;
+      }
+    }
+    return n;
+  }
+
+  /**
+   * 자동 병합(관문을 모두 지났다 — 세션은 MERGING, 시도 기록을 적었다). 몸통은 사람 병합과 같다(`#mergeCore`).
+   * 예상하지 못한 예외로 MERGING 에 갇히지 않게 감싼다(병합 호출이 나갔는지 모르니 시도 기록은 둔다 — 다음 확인이 본다).
+   */
+  async #autoMerge(id: number, sha: string, method: MergeMethod, local: boolean): Promise<void> {
+    const { events, sessions } = this.#d;
+    try {
+      await this.#mergeCore(id, sha, { kind: 'auto', from: PR_REVIEWING, method, local });
+    } catch (e) {
+      events.emit(id, ERROR, `자동 병합 처리 오류: ${abbreviate(messageOf(e), 300)}`, errorText(e));
+      const cur = sessions.find(id);
+      if (cur !== null && cur.state === MERGING) {
+        if (this.#abortRequested.has(id)) {
+          this.#abortNotApplied(cur);
+        }
+        this.#toMergeWait(cur, reasonAutoMergeError(messageOf(e)));
+      }
+    } finally {
+      this.#abortRequested.delete(id);
+    }
   }
 
   /**
@@ -4670,6 +5007,13 @@ function newSession(p: Project, is: Issue) {
 /** PR 의 대상(기준) 브랜치 — 푸시가 `base_branch` 를 정한다. 모르면 빈 글. */
 function prBaseOf(s: Pick<IssueSession, 'baseBranch' | 'defaultBranch'>): string {
   return s.baseBranch ?? s.defaultBranch ?? '';
+}
+
+/** 병합 시도 기록 셋(`merge_attempt_sha`·`_at`·`_kind`)을 함께 지운다(계획 9-5 — 저장은 부르는 쪽이). */
+function clearAttempt(s: IssueSession): void {
+  s.mergeAttemptSha = null;
+  s.mergeAttemptAt = null;
+  s.mergeAttemptKind = null;
 }
 
 function pushedOf(s: Pick<IssueSession, 'pushedShas'>): string[] {
