@@ -47,3 +47,6 @@ server/static/app/
 
 # Claude Code 서브 에이전트의 임시 작업트리(`git add -A` 에 딸려 들어가지 않게)
 .claude/worktrees/
+
+# Playwright MCP(브라우저 도구)가 화면을 확인할 때 남기는 스크린샷·콘솔 기록
+.playwright-mcp/
