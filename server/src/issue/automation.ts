@@ -7,6 +7,8 @@ import type { Settings } from '../setting/settings.ts';
  * - PR 전 두 확인의 자동 통과: 값이 'true' 일 때만 켜짐이다. 없거나 다른 글이면 꺼짐이라, 업그레이드한 설치는 지금처럼 매번 확인을 기다린다.
  * - PR 뒤 자동화(3.5.0): 켜면 PR 을 올린 뒤 끝내지 않고 CI 를 지켜본다(실패하면 고쳐 푸시, 통과하면 병합 대기). 기본 꺼짐이라
  *   업그레이드한 설치는 지금처럼 Draft PR 을 올리고 끝낸다. CI 대기 상한·CI 수정 반복 상한·병합 뒤 브랜치 지우기가 함께 있다.
+ * - PR 리뷰(3.6.0): PR 뒤 자동화를 켠 세션은 CI 가 통과하면 리뷰를 돌린다. 수준(off·low·medium, 기본 low)과 리뷰 지적 수정 반복 상한.
+ *   구성 묶음에는 넣지 않는다.
  */
 export const KEY_AUTO_DESIGN = 'issue_auto_design';
 export const KEY_AUTO_REVIEW = 'issue_auto_review';
@@ -14,11 +16,26 @@ export const KEY_PR_AUTOMATION = 'issue_pr_automation';
 export const KEY_CI_TIMEOUT_MIN = 'issue_ci_timeout_min';
 export const KEY_CI_FIX_MAX = 'issue_ci_fix_max';
 export const KEY_DELETE_BRANCH = 'issue_delete_branch';
+export const KEY_REVIEW_LEVEL = 'issue_review_level';
+export const KEY_REVIEW_FIX_MAX = 'issue_review_fix_max';
 
 /** CI 대기 상한(분): 기본·최소·최대(정한 것 (ab)). */
 export const CI_TIMEOUT_MIN = { def: 60, min: 5, max: 1440 } as const;
 /** CI 수정 반복 상한(회): 0 이면 CI 실패는 늘 사람에게 간다. */
 export const CI_FIX_MAX = { def: 2, min: 0, max: 10 } as const;
+/** 리뷰 지적 수정 반복 상한(회): 0 이면 리뷰 지적은 늘 사람에게 간다. */
+export const REVIEW_FIX_MAX = { def: 2, min: 0, max: 5 } as const;
+
+/** PR 리뷰 수준(설정값). off = CI 통과 뒤 리뷰 없이 병합 대기. `high` 는 내지 않는다(실측 — 범위 diff 를 읽지 않고 끝난 적이 있다). */
+export const REVIEW_LEVELS = ['off', 'low', 'medium'] as const;
+export type ReviewLevelSetting = (typeof REVIEW_LEVELS)[number];
+export const REVIEW_LEVEL_DEFAULT: ReviewLevelSetting = 'low';
+
+/** 리뷰 수준으로 받는 글인가(off·low·medium, 앞뒤 공백·대소문자 무시). 아니면 null. */
+export function parseReviewLevel(value: string | null | undefined): ReviewLevelSetting | null {
+  const v = (value ?? '').trim().toLowerCase();
+  return REVIEW_LEVELS.find((l) => l === v) ?? null;
+}
 
 interface Range {
   readonly def: number;
@@ -47,6 +64,14 @@ export interface IssueAutomation {
   /** 병합 뒤 PR 브랜치 지우기(기본 켬). */
   deleteBranch(): boolean;
   setDeleteBranch(on: boolean): void;
+  /** PR 리뷰 수준(off·low·medium, 기본 low — 모르는 글은 기본값). off 면 CI 통과 뒤 리뷰 없이 병합 대기. */
+  reviewLevel(): ReviewLevelSetting;
+  /** off·low·medium 이 아니면 저장하지 않고 false. */
+  setReviewLevel(level: string): boolean;
+  /** 리뷰 지적 수정 반복 상한(회, 0~5, 기본 2). */
+  reviewFixMax(): number;
+  /** 범위 밖·정수가 아니면 저장하지 않고 false. */
+  setReviewFixMax(n: number): boolean;
 }
 
 export function issueAutomation(settings: Pick<Settings, 'get' | 'set'>): IssueAutomation {
@@ -84,5 +109,16 @@ export function issueAutomation(settings: Pick<Settings, 'get' | 'set'>): IssueA
     setCiFixMax: (n) => setNum(KEY_CI_FIX_MAX, CI_FIX_MAX, n),
     deleteBranch: () => flag(KEY_DELETE_BRANCH, true),
     setDeleteBranch: (v) => setFlag(KEY_DELETE_BRANCH, v),
+    reviewLevel: () => parseReviewLevel(raw(KEY_REVIEW_LEVEL)) ?? REVIEW_LEVEL_DEFAULT,
+    setReviewLevel: (v) => {
+      const level = parseReviewLevel(v);
+      if (level === null) {
+        return false;
+      }
+      settings.set(KEY_REVIEW_LEVEL, level);
+      return true;
+    },
+    reviewFixMax: () => num(KEY_REVIEW_FIX_MAX, REVIEW_FIX_MAX),
+    setReviewFixMax: (n) => setNum(KEY_REVIEW_FIX_MAX, REVIEW_FIX_MAX, n),
   };
 }
