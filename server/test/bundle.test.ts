@@ -152,10 +152,38 @@ describe('구성 묶음', () => {
     expect(b.agent.models()).toEqual({ designModel: 'opus', designEffort: 'high', devModel: 'sonnet', devEffort: 'low', verifyModel: 'haiku', verifyEffort: 'low', reviewModel: 'fable', reviewEffort: 'medium' });
   });
 
-  test('리뷰를 정하지 않은 설치에서 내보낸 묶음은 그때의 리뷰 값(= 테스트 값)을 싣는다', async () => {
+  test('리뷰를 정하지 않은 설치에서 내보낸 묶음에는 리뷰 칸이 없다(가져온 쪽에서 리뷰 값이 굳지 않는다)', async () => {
     const a = setup();
     a.agent.setModels({ designModel: 'opus', designEffort: 'high', devModel: 'opus', devEffort: 'high', verifyModel: 'haiku', verifyEffort: 'low' });
-    expect(exportBundle(a.deps).settings).toMatchObject({ reviewModel: 'haiku', reviewEffort: 'low' });
+    // 실효값은 테스트 값이지만 정한 것이 아니다
+    expect(a.agent.models()).toMatchObject({ reviewModel: 'haiku', reviewEffort: 'low' });
+    expect(a.agent.reviewOverride()).toEqual({});
+    const json = JSON.parse(JSON.stringify(exportBundle(a.deps)));
+    expect('reviewModel' in json.settings).toBe(false);
+    expect('reviewEffort' in json.settings).toBe(false);
+    database.close();
+    rmSync(tmp, { recursive: true, force: true });
+
+    // 가져온 설치: 리뷰는 여전히 「정하지 않음」이라 테스트 모델을 바꾸면 따라간다
+    const b = setup();
+    expect((await importBundle(b.deps, json)).ok).toBe(true);
+    expect(b.agent.reviewOverride()).toEqual({});
+    expect(b.agent.models()).toMatchObject({ verifyModel: 'haiku', reviewModel: 'haiku', reviewEffort: 'low' });
+    b.agent.setModels({ designModel: 'opus', designEffort: 'high', devModel: 'opus', devEffort: 'high', verifyModel: 'sonnet', verifyEffort: 'medium' });
+    expect(b.agent.models()).toMatchObject({ reviewModel: 'sonnet', reviewEffort: 'medium' });
+  });
+
+  test('리뷰 모델·노력 중 정한 것만 싣는다', async () => {
+    const a = setup();
+    a.agent.setModels({ designModel: 'opus', designEffort: 'high', devModel: 'opus', devEffort: 'high', verifyModel: 'haiku', verifyEffort: 'low', reviewModel: 'fable' });
+    expect(a.agent.reviewOverride()).toEqual({ reviewModel: 'fable' });
+    const settings = exportBundle(a.deps).settings as Record<string, unknown>;
+    expect(settings.reviewModel).toBe('fable');
+    expect('reviewEffort' in settings).toBe(false);
+    // 둘 다 정했으면 둘 다
+    a.agent.setModels({ designModel: 'opus', designEffort: 'high', devModel: 'opus', devEffort: 'high', verifyModel: 'haiku', verifyEffort: 'low', reviewEffort: 'high' });
+    expect(a.agent.reviewOverride()).toEqual({ reviewModel: 'fable', reviewEffort: 'high' });
+    expect(exportBundle(a.deps).settings).toMatchObject({ reviewModel: 'fable', reviewEffort: 'high' });
   });
 
   test('옛 묶음(여섯 칸 — 리뷰 칸 없음)을 가져오면 리뷰 값은 그대로다', async () => {

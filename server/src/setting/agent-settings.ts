@@ -8,6 +8,11 @@ export type { AgentModels } from '../api/settings.ts';
 /** 엔진이 실행마다 읽는 런타임 설정. */
 export interface AgentSettings {
   models(): AgentModels;
+  /**
+   * PR 리뷰 모델·노력 중 **정한 적이 있는 것만**(`bot_setting` 에 값이 있을 때). `models()` 의 리뷰 칸은 정하지 않았으면 테스트 값을 대신
+   * 주므로 둘을 가르지 못한다 — 구성 묶음이 「정하지 않음」을 그대로 실어 나를 때 쓴다.
+   */
+  reviewOverride(): { readonly reviewModel?: string; readonly reviewEffort?: string };
   /** 서브 에이전트 허용(기본 켜짐). */
   subagents(): boolean;
   /** 팀 에이전트 허용(기본 켜짐). */
@@ -53,6 +58,11 @@ export function agentSettings(settings: Settings, config: AgentConfig): AgentSet
         reviewModel: text('agent_review_model', verifyModel),
         reviewEffort: text('agent_review_effort', verifyEffort),
       };
+    },
+    reviewOverride: () => {
+      const model = text('agent_review_model', '');
+      const effort = text('agent_review_effort', '');
+      return { ...(model === '' ? {} : { reviewModel: model }), ...(effort === '' ? {} : { reviewEffort: effort }) };
     },
     subagents: () => on('agent_subagents'),
     teams: () => on('agent_teams'),

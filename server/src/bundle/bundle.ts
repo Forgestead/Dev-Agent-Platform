@@ -107,8 +107,9 @@ export function exportBundle(d: BundleDeps): Record<string, unknown> {
       devEffort: m.devEffort,
       verifyModel: m.verifyModel,
       verifyEffort: m.verifyEffort,
-      reviewModel: m.reviewModel,
-      reviewEffort: m.reviewEffort,
+      // 리뷰 모델·노력은 정한 적이 있을 때만 싣는다 — 「정하지 않음」(테스트 값을 따름)인 설치의 실효값을 실으면, 가져온 쪽에서
+      // 그 값이 굳어 테스트 모델을 바꿔도 리뷰 모델이 따라가지 않는다
+      ...d.agent.reviewOverride(),
       subagents: d.agent.subagents(),
       teams: d.agent.teams(),
       projects: [...d.projects.projects()],
