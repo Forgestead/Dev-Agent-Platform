@@ -590,6 +590,24 @@ describe('PR 리뷰: 리뷰하지 않는 경우', () => {
     expect(h.session(1).waitReason).toBe(reasonReviewBroken('fatal: Not a valid object name origin/develop'));
     expect(h.log(1).some((l) => l.startsWith('ERROR PR 리뷰 중 오류: fatal: Not a valid object name'))).toBe(true);
     expect(h.agent.reviewRequests).toHaveLength(0);
+
+    // 기준 브랜치 받기 실패(필수 체크가 있어 CI 판정은 기준 브랜치를 받지 않는다 — 리뷰의 범위 준비에서만 실패한다)
+    const h2 = setup();
+    h2.github.required = ['test'];
+    await toCiWait(h2);
+    h2.git.failing.set('fetchBase', new Error('fatal: unable to access origin'));
+    await passCi(h2);
+    expect(h2.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: reasonReviewBroken('기준 브랜치 develop 받기 실패: fatal: unable to access origin') });
+    expect(states(h2).slice(-2)).toEqual(['CI_WAIT → PR_REVIEWING', 'PR_REVIEWING → MERGE_WAIT']);
+    expect(h2.git.calls).not.toContain('mergeBase origin/develop');
+    expect(h2.agent.reviewRequests).toHaveLength(0);
+    expect(h2.reviews.countFor(1)).toBe(0);
+    // 다음 확인이 다시 리뷰로 집지 않는다
+    h2.git.failing.delete('fetchBase');
+    h2.clock.now += 11 * 60_000;
+    await check(h2);
+    expect(h2.session(1).state).toBe('MERGE_WAIT');
+    expect(h2.agent.reviewRequests).toHaveLength(0);
   });
 });
 
@@ -779,7 +797,9 @@ describe('PR 리뷰: 리뷰 중의 중단·GitHub 쪽 끝맺음(P4)', () => {
   test('리뷰 중 PR 이 닫히면 리뷰를 끝내고 ABORTED', async () => {
     const h = setup();
     await toCiWait(h);
+    let reviewSession = '';
     h.agent.reviewScript.push(async (req: ReviewRequest) => {
+      reviewSession = req.sessionId;
       h.agent.killable.add(req.sessionId);
       h.github.setPr(1, { state: 'CLOSED' });
       h.service.checkPrs();
@@ -788,6 +808,9 @@ describe('PR 리뷰: 리뷰 중의 중단·GitHub 쪽 끝맺음(P4)', () => {
     });
     await passCi(h);
     expect(h.session(1)).toMatchObject({ state: 'ABORTED', lastError: 'PR 이 병합 없이 닫힘' });
+    expect(h.agent.killed).toContain(reviewSession);
+    expect(h.log(1)).toContain('INFO GitHub 에서 PR 이 끝나 돌던 리뷰 세션을 종료');
+    expect(h.agent.reviewRequests).toHaveLength(1);
     expect(h.reviews.countFor(1)).toBe(0);
     expect(reviewComments(h)).toHaveLength(0);
   });

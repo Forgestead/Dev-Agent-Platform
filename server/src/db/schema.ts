@@ -42,6 +42,7 @@ export const botSetting = sqliteTable('bot_setting', {
  * 이슈 에이전트 세션(이슈 1건 = 1행).
  * 상태: NEW → ANALYZING → DESIGN_WAIT → FIXING → VERIFYING → REVIEW_WAIT → PUSHING → DONE (ABORTED/FAILED)
  *   PR 뒤 자동화(3.5.0~): PUSHING → CI_WAIT ⇄ PR_FIXING → MERGE_WAIT → MERGING → DONE
+ *   PR 리뷰(3.6.0~): CI_WAIT ─(CI 통과)→ PR_REVIEWING ─(지적)→ PR_FIXING → CI_WAIT / ─(통과·판정 없음)→ MERGE_WAIT
  */
 export const issueSession = sqliteTable(
   'issue_session',
