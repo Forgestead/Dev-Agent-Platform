@@ -61,6 +61,9 @@ describe('에이전트 설정', () => {
       devEffort: 'low',
       verifyModel: 'sonnet',
       verifyEffort: 'medium',
+      // 리뷰는 정하지 않았으면 테스트 값을 따른다
+      reviewModel: 'sonnet',
+      reviewEffort: 'medium',
     });
 
     settings.set('agent_dev_model', 'opus');

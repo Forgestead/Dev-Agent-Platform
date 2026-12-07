@@ -69,6 +69,7 @@ export function issueRoutes(deps: IssueRouteDeps): (app: Hono) => void {
         events: s === null ? [] : service.events(id, params.int('afterId', 0), params.int('limit', 1000)),
         busy: service.isBusy(),
         running: service.runningInfo().get(id) ?? null,
+        reviews: [],
       } satisfies AgentSessionDetail);
     });
 

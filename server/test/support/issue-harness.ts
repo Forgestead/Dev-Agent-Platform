@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { CodingAgent, RunInfo, RunRequest, RunResult } from '../../src/agent/coding-agent.ts';
+import type { CodingAgent, ReviewRequest, ReviewRun, RunInfo, RunRequest, RunResult } from '../../src/agent/coding-agent.ts';
 import { issueConfig, type IssueConfig } from '../../src/config/issue.ts';
 import { type AppDatabase, openMemoryDatabase } from '../../src/db/database.ts';
 import { IssueAgentService } from '../../src/issue/agent-service.ts';
@@ -569,7 +569,31 @@ export class FakeAgent implements CodingAgent {
   runInfo(sessionId: string | null): RunInfo | null {
     return sessionId === null ? null : (this.running.get(sessionId) ?? null);
   }
+
+  /** 리뷰(`review`)의 준비된 답 — 차례대로 하나씩 쓴다. 함수면 요청을 받아 답을 만든다(Promise 를 돌려주면 겹침을 만들 수 있다). */
+  readonly reviewScript: ReviewStep[] = [];
+  readonly reviewRequests: ReviewRequest[] = [];
+  /** `reviewSupport()` 가 돌려줄 값. */
+  support: boolean | null = true;
+
+  async review(request: ReviewRequest): Promise<ReviewRun> {
+    this.reviewRequests.push(request);
+    const step = this.reviewScript.shift();
+    if (step === undefined) {
+      throw new Error(`가짜 에이전트: 준비된 리뷰 답이 없다 (${request.level} ${request.base.slice(0, 7)})`);
+    }
+    if (step instanceof Error) {
+      throw step;
+    }
+    return typeof step === 'function' ? step(request) : step;
+  }
+
+  async reviewSupport(): Promise<boolean | null> {
+    return this.support;
+  }
 }
+
+export type ReviewStep = ReviewRun | Error | ((request: ReviewRequest) => ReviewRun | Promise<ReviewRun>);
 
 /** 가짜 검증. `checks` 를 그대로 돌려준다. */
 export class FakeVerifier {
@@ -704,7 +728,7 @@ export function harness(options: HarnessOptions = {}): Harness {
     notifier,
     prompts,
     usage: usagePort,
-    models: () => ({ designModel: 'opus', designEffort: 'high', devModel: 'sonnet', devEffort: 'medium', verifyModel: 'haiku', verifyEffort: 'low' }),
+    models: () => ({ designModel: 'opus', designEffort: 'high', devModel: 'sonnet', devEffort: 'medium', verifyModel: 'haiku', verifyEffort: 'low', reviewModel: 'haiku', reviewEffort: 'low' }),
     alerts: alertPort,
     automation,
     now,

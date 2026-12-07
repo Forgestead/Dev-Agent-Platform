@@ -8,7 +8,7 @@ import { FakeAgent } from './support/issue-harness.ts';
 
 const config = loadConfig({}, new Map(), tmpdir());
 const BASE = `http://127.0.0.1:${config.port}`;
-const models = () => ({ designModel: 'opus', designEffort: 'high', devModel: 'sonnet', devEffort: 'medium', verifyModel: 'haiku', verifyEffort: 'low' });
+const models = () => ({ designModel: 'opus', designEffort: 'high', devModel: 'sonnet', devEffort: 'medium', verifyModel: 'haiku', verifyEffort: 'low', reviewModel: 'haiku', reviewEffort: 'low' });
 
 function handler(messenger: MessengerStatus = NO_MESSENGER_STATUS) {
   const agent = new FakeAgent();

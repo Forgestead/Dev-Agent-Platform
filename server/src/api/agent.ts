@@ -11,7 +11,7 @@ export interface IssueSessionView {
   readonly issueTitle: string | null;
   readonly issueUrl: string | null;
   readonly defaultBranch: string | null;
-  /** NEW · PREPARING · READY · ANALYZING · DESIGN_WAIT · FIXING · VERIFYING · REVIEW_WAIT · PUSHING · CI_WAIT · PR_FIXING · MERGE_WAIT · MERGING · DONE · ABORTED · FAILED */
+  /** NEW · PREPARING · READY · ANALYZING · DESIGN_WAIT · FIXING · VERIFYING · REVIEW_WAIT · PUSHING · CI_WAIT · PR_REVIEWING · PR_FIXING · MERGE_WAIT · MERGING · DONE · ABORTED · FAILED */
   readonly state: string;
   readonly claudeSessionId: string | null;
   readonly branchName: string | null;
@@ -38,6 +38,8 @@ export interface IssueSessionView {
   /** JSON(`CiDetail`) 글. 목록(overview)에서는 null */
   readonly ciDetail: string | null;
   readonly ciFixRounds: number;
+  /** 자동 리뷰 지적 수정 회차(3.6.0) */
+  readonly reviewFixRounds: number;
   readonly mergeManual: boolean;
   /** MERGE_WAIT 의 까닭 */
   readonly waitReason: string | null;
@@ -94,7 +96,7 @@ export interface CiDetail {
 export interface RunningInfo {
   readonly model: string;
   readonly effort: string;
-  /** ANALYZE · FIX · VERIFY … */
+  /** ANALYZE · FIX · VERIFY · REVIEW */
   readonly stage: string;
   /** 밀리초 */
   readonly startedAt: number;
@@ -136,6 +138,57 @@ export interface AgentSessionDetail {
   readonly busy: boolean;
   /** 이 세션이 지금 돌고 있으면 그 실행 정보 */
   readonly running: RunningInfo | null;
+  /** PR 리뷰 기록(최근 순, 최대 20). PR 뒤 자동화 세션이 아니면 빈 배열 */
+  readonly reviews: readonly PrReviewView[];
+}
+
+// ---------------------------------------------------------------- PR 리뷰(3.6.0)
+
+/** 리뷰를 돌린 엔진: Claude Code 의 `/code-review` · 내장 리뷰어(그것을 쓸 수 없을 때) · 맞춤 규칙 검토. */
+export type ReviewEngine = 'code-review' | 'builtin' | 'rules';
+/** 리뷰 수준. low = 바뀐 줄의 버그만(시험 파일·CLAUDE.md 를 보지 않는다), medium = CLAUDE.md 규칙도. */
+export type ReviewLevel = 'low' | 'medium';
+/** important = 이 변경이 더하거나 키운 버그(병합을 막는다) · pre_existing = 원래 있던 버그 · nit = 사소. */
+export type ReviewSeverity = 'important' | 'pre_existing' | 'nit';
+
+/** 리뷰 지적 하나. */
+export interface PrReviewFindingView {
+  /** 어느 차례가 냈는가 */
+  readonly source: ReviewEngine;
+  /** 작업트리 기준 상대 경로(`/` 구분). 작업트리 밖이면 받은 글자 그대로 */
+  readonly file: string;
+  readonly line: number | null;
+  readonly severity: ReviewSeverity;
+  readonly summary: string;
+  readonly scenario: string | null;
+  /** 이 PR 이 바꾼 파일인가. 아니면 판정에 세지 않는다 */
+  readonly inRange: boolean;
+  /** fix = 수정으로 넘겨 고쳤다 · rebutted = 수정 세션이 반박했다(고친 것 없음) · null = 그 밖 */
+  readonly disposition: 'fix' | 'rebutted' | null;
+}
+
+/** 리뷰 한 회차(`pr_review` 한 행). */
+export interface PrReviewView {
+  readonly id: number;
+  /** 이 세션의 리뷰 회차(1부터) */
+  readonly round: number;
+  readonly headSha: string;
+  /** 주 차례의 엔진(code-review · builtin) */
+  readonly engine: ReviewEngine;
+  /** 실제로 돈 수준(low · medium) */
+  readonly level: string;
+  /** 모든 차례가 온전히 돌았다 */
+  readonly ranOk: boolean;
+  /** 온전하지 않은 까닭·덧붙임 */
+  readonly why: string | null;
+  /** pass = 범위 안 important 없음 · fail = 있음 · none = 판정 없음(온전하지 않음) */
+  readonly verdict: 'pass' | 'fail' | 'none';
+  readonly findings: readonly PrReviewFindingView[];
+  /** 리뷰 지적 수정 세션의 `## 반박` */
+  readonly rebuttal: string | null;
+  /** 리뷰 원문 — 화면에서만 보인다(PR 코멘트에 싣지 않는다). 글로만 그린다 */
+  readonly raw: string | null;
+  readonly createdAt: string;
 }
 
 /**

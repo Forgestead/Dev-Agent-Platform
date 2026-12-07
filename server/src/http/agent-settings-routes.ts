@@ -39,7 +39,7 @@ export function agentSettingsRoutes(agent: AgentSettings): (app: Hono) => void {
       return c.json({ result: on ? '팀 에이전트 허용 — 팀원 세션이 병렬로 토큰을 씁니다 (다음 실행부터)' : '팀 에이전트 금지 (다음 실행부터)' } satisfies ResultText);
     });
 
-    /** 모델 저장. 기획 값이 없으면 개발 값을 따른다. */
+    /** 모델 저장. 기획 값이 없으면 개발 값을 따른다. 리뷰 값이 없으면(옛 화면) 지금 값을 둔다. */
     app.post('/api/agent-models', async (c) => {
       const params = await Params.of(c.req.raw);
       const devModel = params.required('devModel');
@@ -48,12 +48,15 @@ export function agentSettingsRoutes(agent: AgentSettings): (app: Hono) => void {
       const verifyEffort = params.required('verifyEffort');
       const designModel = (params.text('designModel') ?? '').trim() === '' ? devModel : params.text('designModel')!;
       const designEffort = (params.text('designEffort') ?? '').trim() === '' ? devEffort : params.text('designEffort')!;
-      for (const m of [designModel, devModel, verifyModel]) {
+      const given = (key: string) => ((params.text(key) ?? '').trim() === '' ? undefined : params.text(key)!);
+      const reviewModel = given('reviewModel');
+      const reviewEffort = given('reviewEffort');
+      for (const m of [designModel, devModel, verifyModel, ...(reviewModel === undefined ? [] : [reviewModel])]) {
         if (!AGENT_MODELS.includes(m.trim().toLowerCase())) {
           return c.json({ result: `모델은 [${AGENT_MODELS.join(', ')}] 중 하나여야 합니다: ${m}` } satisfies ResultText);
         }
       }
-      for (const e of [designEffort, devEffort, verifyEffort]) {
+      for (const e of [designEffort, devEffort, verifyEffort, ...(reviewEffort === undefined ? [] : [reviewEffort])]) {
         if (!AGENT_EFFORTS.includes(e.trim().toLowerCase())) {
           return c.json({ result: `노력 단계는 [${AGENT_EFFORTS.join(', ')}] 중 하나여야 합니다: ${e}` } satisfies ResultText);
         }
@@ -66,9 +69,12 @@ export function agentSettingsRoutes(agent: AgentSettings): (app: Hono) => void {
         devEffort: norm(devEffort),
         verifyModel: norm(verifyModel),
         verifyEffort: norm(verifyEffort),
+        ...(reviewModel === undefined ? {} : { reviewModel: norm(reviewModel) }),
+        ...(reviewEffort === undefined ? {} : { reviewEffort: norm(reviewEffort) }),
       });
+      const now = agent.models();
       return c.json({
-        result: `저장했습니다: 기획 ${designModel}/${designEffort} · 개발 ${devModel}/${devEffort} · 테스트 ${verifyModel}/${verifyEffort} (다음 실행부터 적용, 사용 불가 모델은 ${FALLBACK_MODEL} 로 대체)`,
+        result: `저장했습니다: 기획 ${designModel}/${designEffort} · 개발 ${devModel}/${devEffort} · 테스트 ${verifyModel}/${verifyEffort} · 리뷰 ${now.reviewModel}/${now.reviewEffort} (다음 실행부터 적용, 사용 불가 모델은 ${FALLBACK_MODEL} 로 대체)`,
       } satisfies ResultText);
     });
   };

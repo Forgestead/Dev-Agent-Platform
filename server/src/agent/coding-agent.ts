@@ -1,3 +1,4 @@
+import type { ReviewEngine, ReviewLevel, ReviewSeverity } from '../api/agent.ts';
 import type { PortHealth, TestResult } from '../platform/port-health.ts';
 
 /**
@@ -5,8 +6,8 @@ import type { PortHealth, TestResult } from '../platform/port-health.ts';
  * 구현체(`agent/claude/`)를 직접 참조하지 않는다.
  */
 
-/** 실행 단계. 모델·상한·편집 허용 여부가 단계마다 다르다. */
-export type Stage = 'ANALYZE' | 'FIX' | 'VERIFY';
+/** 실행 단계. 모델·상한·편집 허용 여부가 단계마다 다르다. REVIEW = PR 리뷰({@link CodingAgent.review} 만 쓴다). */
+export type Stage = 'ANALYZE' | 'FIX' | 'VERIFY' | 'REVIEW';
 
 /** 엔진이 내는 활동 종류. `▶ 시작`·`■ 완료` 같은 글은 부르는 쪽이 낸다. */
 export type ActivityKind = 'TOOL' | 'TOOL_RESULT' | 'TEXT' | 'ERROR';
@@ -167,6 +168,55 @@ function clock(at: Date): string {
   return at.getSeconds() === 0 ? head : `${head}:${two(at.getSeconds())}`;
 }
 
+// ---------------------------------------------------------------- PR 리뷰(3.6.0)
+
+export interface ReviewRequest {
+  /** PR 작업트리(절대 경로). HEAD = PR head 이고 안 올린 변경이 없어야 한다 — 부르는 쪽이 확인한다. */
+  readonly cwd: string;
+  /** 부르는 쪽이 정한 새 UUID(이어 쓰지 않는다). `kill`·`runInfo` 가 이 요청 전체(모든 차례)에 먹는다. */
+  readonly sessionId: string;
+  /** 비교 기준(merge-base)의 전체 SHA — 부르는 쪽이 구한다. 리뷰 범위는 `<base>...HEAD`. */
+  readonly base: string;
+  readonly level: ReviewLevel;
+  /** 맞춤 규칙 본문. null 이면 규칙 차례를 돌리지 않는다. */
+  readonly rules: string | null;
+  readonly listener?: Listener | null;
+}
+
+/** 리뷰 지적 하나(구현체가 원문을 풀어 준 중립 모양 — 원문 형식은 구현체만 안다). */
+export interface ReviewFinding {
+  /** 작업트리 기준 상대 경로(`/` 구분). 작업트리 밖의 경로면 받은 그대로(부르는 쪽이 범위 밖으로 친다). */
+  readonly file: string;
+  readonly line: number | null;
+  readonly severity: ReviewSeverity;
+  readonly summary: string;
+  readonly scenario: string | null;
+}
+
+/** 리뷰의 한 차례(주 차례 또는 맞춤 규칙 차례). */
+export interface ReviewPass {
+  readonly engine: ReviewEngine;
+  /** 온전히 돌았다(리뷰가 실제로 실행됐고 이 범위의 diff 를 읽었고 결과를 읽을 수 있다). */
+  readonly ran: boolean;
+  /** `ran` 이 false 인 까닭(한 줄 — 사람에게 보인다). */
+  readonly why: string | null;
+  /** 원문(1차 자료). */
+  readonly raw: string | null;
+  /** 원문을 푼 지적. 못 읽으면 null. */
+  readonly findings: readonly ReviewFinding[] | null;
+  /** 지적 수가 그 수준의 출력 상한에 닿았다(더 있었을 수 있다). */
+  readonly capped: boolean;
+  /** 실행 중의 권한 거부·도구 오류 수(기록용 — `ran` 을 무르지 않는다). */
+  readonly denials: number;
+}
+
+export interface ReviewRun {
+  /** [주 차례(`code-review` 또는 `builtin`)] + (규칙이 있고 주 차례가 온전했으면 `rules`). */
+  readonly passes: readonly ReviewPass[];
+  /** 모든 차례의 토큰·시간·도구 호출 합. `text` = 주 차례의 원문, `error` = false, `sessionId` = 요청의 id. */
+  readonly result: RunResult;
+}
+
 export interface CodingAgent {
   /** 구현체 이름. */
   readonly provider: string;
@@ -183,4 +233,12 @@ export interface CodingAgent {
   kill(sessionId: string): boolean;
   /** 지금 실행 중이면 그 정보, 아니면 null. */
   runInfo(sessionId: string | null): RunInfo | null;
+  /**
+   * PR 을 리뷰한다(읽기 전용 — 사용자 설정·MCP·메모리를 싣지 않은 새 세션). 온전하지 않게 끝난 것은 예외가 아니라 `ReviewPass.ran=false` 로 온다.
+   * 던지는 것: 실행 상한 {@link AgentTimeoutError}(차례마다 단계 상한), 한도 신호를 봤고 주 차례가 온전하지 않으면 {@link UsageLimitError},
+   * `kill(sessionId)` 로 끊겼으면 {@link AgentError}(남은 차례를 시작하지 않는다), 그 밖의 실패 {@link AgentError}.
+   */
+  review(request: ReviewRequest): Promise<ReviewRun>;
+  /** 구현체의 전용 리뷰 명령(Claude Code 의 `/code-review`)을 쓸 수 있는가. 토큰 없음, 한 번 재고 기억한다. 모르면 null(그때 `review` 는 스스로 가린다). */
+  reviewSupport(): Promise<boolean | null>;
 }

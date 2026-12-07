@@ -22,6 +22,8 @@ const pick = (d: AgentModelsInfo): AgentModels => ({
   devEffort: d.devEffort,
   verifyModel: d.verifyModel,
   verifyEffort: d.verifyEffort,
+  reviewModel: d.reviewModel,
+  reviewEffort: d.reviewEffort,
 });
 
 export function AgentCard({ reload }: { readonly reload: number }) {

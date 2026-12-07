@@ -106,6 +106,7 @@ function session(state: FakeState): Record<string, unknown> {
     ciSince: NOW,
     ciDetail: JSON.stringify(detail(state.mergeState)),
     ciFixRounds: 1,
+    reviewFixRounds: 0,
     mergeManual: true,
     waitReason: state.head === SHA ? 'CI 통과 — 리뷰 미구현, 사람 확인' : `다른 커밋이 들어옴(${state.head.slice(0, 7)})`,
     mergedAt: null,

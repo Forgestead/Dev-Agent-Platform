@@ -196,10 +196,10 @@ describe('데이터 이전 — 옮기기', () => {
     const report = await importInto(d, new FakeSource(javaSource()));
 
     expect(report.tables.map((t) => [t.table, t.rows])).toEqual([
-      ['bot_setting', 3], ['issue_session', 1], ['issue_event', 3], ['claude_usage', 1], ['research_job', 0], ['maintain_turn', 0],
+      ['bot_setting', 3], ['issue_session', 1], ['issue_event', 3], ['pr_review', 0], ['claude_usage', 1], ['research_job', 0], ['maintain_turn', 0],
       ['workspace', 3], ['workspace_turn', 1], ['mcp_server', 1], ['agent_skill', 1], ['routine', 0], ['notification', 1],
     ]);
-    expect(report.tables.filter((t) => !t.present).map((t) => t.table)).toEqual(['research_job', 'maintain_turn', 'routine']);
+    expect(report.tables.filter((t) => !t.present).map((t) => t.table)).toEqual(['pr_review', 'research_job', 'maintain_turn', 'routine']);
     expect(report.ignoredTables).toEqual(['chat_message']);
     expect(report.backup).toBeNull();
 

@@ -62,6 +62,8 @@ export function issueSettingsRoutes(d: IssueSettingsDeps): (app: Hono) => void {
         ciTimeoutMin: d.automation.ciTimeoutMin(),
         ciFixMax: d.automation.ciFixMax(),
         deleteBranch: d.automation.deleteBranch(),
+        reviewLevel: 'low',
+        reviewFixMax: 2,
       } satisfies IssueAutomationView),
     );
 

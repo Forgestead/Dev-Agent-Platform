@@ -95,6 +95,9 @@ export interface AgentModels {
   /** 테스트(검증) */
   readonly verifyModel: string;
   readonly verifyEffort: string;
+  /** PR 리뷰(3.6.0 — `agent_review_model`·`agent_review_effort`, 정하지 않았으면 테스트 값). `POST /api/agent-models` 에 빠져 있으면 지금 값을 둔다 */
+  readonly reviewModel: string;
+  readonly reviewEffort: string;
 }
 
 /** `GET /api/agent-models` — 지금 값과 선택지. */
@@ -221,4 +224,8 @@ export interface IssueAutomationView {
   readonly ciFixMax: number;
   /** 병합 뒤 PR 브랜치 지우기(`issue_delete_branch`) */
   readonly deleteBranch: boolean;
+  /** PR 리뷰 수준(`issue_review_level`, 기본 low). off 면 CI 통과 뒤 리뷰 없이 병합 대기. 저장: `which=reviewLevel` + `value` */
+  readonly reviewLevel: 'off' | 'low' | 'medium';
+  /** 리뷰 지적 수정 반복 상한(회, `issue_review_fix_max`, 0~5, 기본 2). 저장: `which=reviewFixMax` + `value` */
+  readonly reviewFixMax: number;
 }

@@ -96,6 +96,8 @@ describe('이슈 자동화 API', () => {
       ciTimeoutMin: 60,
       ciFixMax: 2,
       deleteBranch: true,
+      reviewLevel: 'low',
+      reviewFixMax: 2,
     });
     expect((await call('POST', '/api/issue-automation', { which: 'design', on: 'true' })).body.result).toStartWith('설계 확인 자동 켬');
     expect(automation.autoDesign()).toBe(true);

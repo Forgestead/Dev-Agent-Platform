@@ -30,6 +30,8 @@ describe('설정 화면의 글 만들기', () => {
       ciTimeoutMin: 60,
       ciFixMax: 2,
       deleteBranch: true,
+      reviewLevel: 'low' as const,
+      reviewFixMax: 2,
     };
     expect(reviewNote(on)).toBeNull();
     expect(reviewNote({ ...on, reviewerEnabled: false })).toContain('ISSUE_VERIFY_REVIEWER');
@@ -81,6 +83,8 @@ describe('이슈 자동화: PR 뒤', () => {
     ciTimeoutMin: 60,
     ciFixMax: 2,
     deleteBranch: true,
+    reviewLevel: 'low',
+    reviewFixMax: 2,
     ...over,
   });
 

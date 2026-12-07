@@ -101,7 +101,7 @@ describe('에이전트 화면 API', () => {
     const { h, handler } = setup();
     await toDesignWait(h);
     const detail = (await get(handler, '/api/agent/sessions/1')).body;
-    expect(Object.keys(detail)).toEqual(['session', 'events', 'busy', 'running']);
+    expect(Object.keys(detail)).toEqual(['session', 'events', 'busy', 'running', 'reviews']);
     expect(detail.session).toMatchObject({ id: 1, state: 'DESIGN_WAIT', designText: DESIGN, workType: 'fix' });
     expect(detail.running).toBeNull();
     expect(detail.events.length).toBeGreaterThan(4);
@@ -120,7 +120,7 @@ describe('에이전트 화면 API', () => {
     expect((await get(handler, `/api/agent/sessions/1?afterId=${lastId}`)).body.events).toEqual([]);
 
     // 없는 세션
-    expect((await get(handler, '/api/agent/sessions/99')).body).toEqual({ session: null, events: [], busy: false, running: null });
+    expect((await get(handler, '/api/agent/sessions/99')).body).toEqual({ session: null, events: [], busy: false, running: null, reviews: [] });
     expect((await get(handler, '/api/agent/sessions/abc')).status).toBe(400);
     expect((await get(handler, '/api/agent/sessions/1?limit=x')).body).toEqual({ ok: false, result: '정수가 아닙니다: limit' });
   });

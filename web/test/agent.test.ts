@@ -74,6 +74,7 @@ function session(over: Partial<IssueSessionView> = {}): IssueSessionView {
     ciSince: null,
     ciDetail: null,
     ciFixRounds: 0,
+    reviewFixRounds: 0,
     mergeManual: false,
     waitReason: null,
     mergedAt: null,

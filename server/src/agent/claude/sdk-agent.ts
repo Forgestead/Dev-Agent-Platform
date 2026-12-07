@@ -19,6 +19,8 @@ import {
   type AskHandler,
   type CodingAgent,
   type Listener,
+  type ReviewRequest,
+  type ReviewRun,
   type RunInfo,
   type RunRequest,
   type RunResult,
@@ -181,6 +183,15 @@ export class ClaudeSdkAgent implements CodingAgent {
 
   runInfo(sessionId: string | null): RunInfo | null {
     return sessionId === null ? null : (this.#active.get(sessionId)?.info ?? null);
+  }
+
+  /** PR 리뷰 — 3.6.0 에서 채운다(`agent/claude/review.ts`). */
+  async review(_request: ReviewRequest): Promise<ReviewRun> {
+    throw new AgentError('claude(agent) 리뷰 미구현');
+  }
+
+  async reviewSupport(): Promise<boolean | null> {
+    return null;
   }
 
   async run(request: RunRequest): Promise<RunResult> {
