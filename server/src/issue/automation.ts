@@ -74,6 +74,18 @@ export interface IssueAutomation {
   setReviewFixMax(n: number): boolean;
 }
 
+/**
+ * PR 리뷰가 실제로 도는 설치인가: 이슈 에이전트를 켰고(`ISSUE_ENABLED`) PR 을 만들고(`ISSUE_CREATE_PR`) PR 뒤 자동화를 켰고 리뷰 수준이 off 가 아니다.
+ * 설치 점검의 PR 리뷰 항목이 이것이 참일 때만 `/code-review` 를 잰다 — 이슈 에이전트를 끈 설치는 저장된 설정(`bot_setting`)이 켜져 있어도
+ * 리뷰가 돌 일이 없으니 Claude Code 를 띄우지 않는다.
+ */
+export function prReviewWanted(
+  config: { readonly enabled: boolean; readonly createPr: boolean },
+  automation: Pick<IssueAutomation, 'prAutomation' | 'reviewLevel'>,
+): boolean {
+  return config.enabled && config.createPr && automation.prAutomation() && automation.reviewLevel() !== 'off';
+}
+
 export function issueAutomation(settings: Pick<Settings, 'get' | 'set'>): IssueAutomation {
   const raw = (key: string): string => (settings.get(key) ?? '').trim();
   const on = (key: string) => raw(key).toLowerCase() === 'true';

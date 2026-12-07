@@ -12,6 +12,7 @@ import {
   KEY_REVIEW_LEVEL,
   issueAutomation,
   parseReviewLevel,
+  prReviewWanted,
   REVIEW_FIX_MAX,
   REVIEW_LEVEL_DEFAULT,
 } from '../src/issue/automation.ts';
@@ -107,6 +108,20 @@ describe('PR 리뷰 설정(3.6.0)', () => {
     settings.set(KEY_REVIEW_FIX_MAX, '99');
     settings.set(KEY_REVIEW_LEVEL, 'high'); // 옛 값·손으로 고친 값
     expect([a.reviewFixMax(), a.reviewLevel()]).toEqual([2, 'low']);
+    d.close();
+  });
+
+  test('리뷰가 도는 설치인가(설치 점검의 PR 리뷰 항목): 이슈 에이전트·PR 만들기·PR 뒤 자동화가 모두 켜져 있고 수준이 off 가 아닐 때만', () => {
+    const { d, a } = setup();
+    const on = { enabled: true, createPr: true };
+    expect(prReviewWanted(on, a)).toBe(false); // PR 뒤 자동화는 기본 꺼짐
+    a.setPrAutomation(true);
+    expect(prReviewWanted(on, a)).toBe(true);
+    // 이슈 에이전트를 끈 설치는 저장된 설정이 켜져 있어도 리뷰가 돌 일이 없다 — /code-review 를 재지 않는다
+    expect(prReviewWanted({ enabled: false, createPr: true }, a)).toBe(false);
+    expect(prReviewWanted({ enabled: true, createPr: false }, a)).toBe(false);
+    a.setReviewLevel('off');
+    expect(prReviewWanted(on, a)).toBe(false);
     d.close();
   });
 });
