@@ -2,7 +2,7 @@ import { and, asc, desc, eq, inArray, notInArray } from 'drizzle-orm';
 
 import type { IssueSessionView } from '../api/agent.ts';
 import type { Db } from '../db/database.ts';
-import { issueSession } from '../db/schema.ts';
+import { issueSession, prReview } from '../db/schema.ts';
 import { FINISHED, type IssueSession, isActive, isPending, isWaiting, NEW, NOT_ACTIVE, PREPARING, READY, WAITING } from './session.ts';
 
 /**
@@ -88,7 +88,7 @@ export class IssueSessionStore {
   }
 
   /**
-   * 끝난 세션을 다시 시작한다: 끝난 상태일 때만 NEW 로 되돌리고 작업 결과(설계·요약·검증 기록·작업 유형)를 비운다.
+   * 끝난 세션을 다시 시작한다: 끝난 상태일 때만 NEW 로 되돌리고 작업 결과(설계·요약·검증 기록·작업 유형·PR 리뷰 기록)를 비운다.
    * false 면 그 사이 다른 요청이 이미 다시 시작했거나 진행 중이다 — 부르는 쪽은 아무것도 지우지 않고 거부한다.
    */
   restartIfFinished(id: number, title: string | null): boolean {
@@ -133,7 +133,13 @@ export class IssueSessionStore {
       .where(and(eq(issueSession.id, id), inArray(issueSession.state, [...FINISHED])))
       .returning({ id: issueSession.id })
       .all();
-    return rows.length === 1;
+    if (rows.length !== 1) {
+      return false;
+    }
+    // 앞 실행의 PR 리뷰 기록도 지운다(같은 구간 — 사이에 다른 작업이 끼지 않는다). 남으면 새 실행의 리뷰 회차가 이어 세어지고
+    // 앞 실행의 반박이 새 리뷰의 「같은 지적 반복」 판정에 걸린다
+    this.#db.delete(prReview).where(eq(prReview.sessionId, id)).run();
+    return true;
   }
 
   find(id: number): IssueSession | null {

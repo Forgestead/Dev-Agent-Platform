@@ -116,6 +116,7 @@ describe('이슈 세션 저장소', () => {
       ciSince: new Date(Date.UTC(2026, 10, 16)),
       ciDetail: '{"headSha":"x"}',
       ciFixRounds: 2,
+      reviewFixRounds: 1,
       mergeManual: true,
       waitReason: '까닭',
       mergedAt: new Date(Date.UTC(2026, 10, 17)),
@@ -138,6 +139,7 @@ describe('이슈 세션 저장소', () => {
     expect([r.verifyRounds, r.verifyResult, r.workType, r.baseBranch]).toEqual([0, null, null, null]);
     // PR 뒤 기록도 비운다(새 실행은 새 PR·새 head 로 처음부터)
     expect([r.prNumber, r.headSha, r.pushedShas, r.prAutomation, r.ciState, r.ciSince, r.ciDetail, r.ciFixRounds]).toEqual([null, null, '[]', false, null, null, null, 0]);
+    expect(r.reviewFixRounds).toBe(0);
     expect([r.mergeManual, r.waitReason, r.mergedAt, r.mergeSha, r.mergeKind]).toEqual([false, null, null, null, null]);
     // 병합 시도 기록(N2)·병합 대기 시작 시각(N9)도
     expect([r.mergeAttemptSha, r.mergeAttemptAt, r.mergeWaitSince]).toEqual([null, null, null]);
