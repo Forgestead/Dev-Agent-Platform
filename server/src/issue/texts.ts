@@ -668,6 +668,11 @@ export function reasonPushFailed(message: string): string {
   return `푸시 실패: ${abbreviate(message, 200)} — 커밋을 풀어 변경을 작업트리에 남김`;
 }
 
+/** PR 수정의 커밋을 만들지 못함(훅·git 오류) — 푸시는 하지 않았고 변경은 작업트리에 있다(PR #33 리뷰: 푸시 실패로 적지 않는다). */
+export function reasonCommitFailed(message: string): string {
+  return `커밋 실패: ${abbreviate(message, 200)} — 올리지 않음, 변경은 작업트리에 남김`;
+}
+
 export function reasonSyncFailed(local: readonly string[]): string {
   return `원격과 맞추지 못함${local.length === 0 ? '' : `(안 올린 변경: ${listUpTo5(local)})`} — 「피드백」으로 다시 시키거나 중단하세요`;
 }

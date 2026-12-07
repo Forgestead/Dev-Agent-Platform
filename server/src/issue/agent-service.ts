@@ -69,6 +69,7 @@ import {
   PR_FIXING,
   PR_POLL_STATES,
   PR_REVIEWING,
+  PR_STATES,
   PREPARING,
   PUSHING,
   READY,
@@ -144,6 +145,7 @@ import {
   reasonCheckError,
   reasonChecksUnreadable,
   reasonCiChanged,
+  reasonCommitFailed,
   reasonFixFailed,
   reasonFixMax,
   reasonForeign,
@@ -4328,20 +4330,25 @@ export class IssueAgentService {
   }
 
   /**
-   * 오늘(이 PC 시간대의 자정부터) 자동 병합한 수 + 지금 자동 병합 중인 다른 세션 수(하루 상한 — 계획 9-2 의 7).
-   * 끝난 세션을 다시 시작하면 그 세션의 병합 기록이 지워져 여기서 빠진다(알려진 차이).
+   * 오늘(이 PC 시간대의 자정부터) 자동 병합한 수 + 결과를 아직 모르는 다른 세션의 자동 병합 시도 수(하루 상한 — 계획 9-2 의 7).
+   * 시도 = 지금 자동 병합 중(MERGING)이거나, 오늘 시도했는데 응답을 받지 못해(UNKNOWN) 시도 기록을 남긴 채 PR 단계에 있는 세션 —
+   * GitHub 이 늦게 병합을 끝낼 수 있으니 병합한 것으로 센다(PR #33 리뷰). 끝난 세션을 다시 시작하면 그 세션의 병합 기록이
+   * 지워져 여기서 빠진다(알려진 차이).
    */
   #todayAutoMerges(id: number, now: number): number {
     const midnight = new Date(now);
     midnight.setHours(0, 0, 0, 0);
+    const since = midnight.getTime();
     let n = 0;
-    for (const s of this.#d.sessions.findInStates([DONE, MERGING])) {
+    for (const s of this.#d.sessions.findInStates([DONE, ...PR_STATES])) {
       if (s.id === id) {
         continue;
       }
-      if (s.mergeKind === 'auto' && s.mergedAt !== null && s.mergedAt.getTime() >= midnight.getTime()) {
-        n += 1;
-      } else if (s.state === MERGING && s.mergeKind === null && s.mergeAttemptKind === 'auto') {
+      if (s.mergeKind !== null) {
+        if (s.mergeKind === 'auto' && s.mergedAt !== null && s.mergedAt.getTime() >= since) {
+          n += 1;
+        }
+      } else if (s.mergeAttemptKind === 'auto' && (s.state === MERGING || (s.mergeAttemptAt !== null && s.mergeAttemptAt.getTime() >= since))) {
         n += 1;
       }
     }
@@ -4744,7 +4751,7 @@ export class IssueAgentService {
       sha = await git.commitFollowUp(dir, message);
     } catch (e) {
       events.emit(id, ERROR, `커밋 실패: ${abbreviate(messageOf(e), 300)}`, errorText(e));
-      this.#prFixToWait(id, reasonPushFailed(messageOf(e)));
+      this.#prFixToWait(id, reasonCommitFailed(messageOf(e)));
       return;
     }
     const recorded = this.#stillFixing(id); // 커밋을 기다리는 사이의 중단·끝맺음 — 옛 객체로 쓰면 그 전이를 되돌린다

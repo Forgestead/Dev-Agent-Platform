@@ -532,6 +532,27 @@ describe('자동 병합: 하루 상한', () => {
     }
   });
 
+  test('결과를 모르는 오늘의 자동 병합 시도(병합 대기에 남은 세션)도 센다 — GitHub 이 늦게 병합할 수 있다(PR #33 리뷰)', async () => {
+    for (const yesterday of [true, false]) {
+      const h = setup('on');
+      h.settings.set(KEY_MERGE_DAILY_CAP, '1');
+      await toCiWait(h);
+      const midnight = new Date(h.clock.now);
+      midnight.setHours(0, 0, 0, 0);
+      const other = h.sessions.insertIgnore({ projectPath: 'acme/shop', issueNumber: 2, issueTitle: '이슈 2', issueUrl: '', defaultBranch: 'develop', state: 'MERGE_WAIT' })!;
+      Object.assign(other, { mergeAttemptKind: 'auto', mergeAttemptSha: 'e'.repeat(40), mergeAttemptAt: new Date(midnight.getTime() + (yesterday ? -1000 : 0)) });
+      h.sessions.update(other);
+      h.agent.reviewScript.push(clean());
+      await passCi(h);
+      if (yesterday) {
+        expect(h.session(1)).toMatchObject({ state: 'DONE', mergeKind: 'auto' });
+      } else {
+        expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', waitReason: reasonGateHeld(['브레이크']) });
+        expect(itemOf(h, 'brake').detail).toBe('오늘 자동 병합 1건(하루 상한 1건)');
+      }
+    }
+  });
+
   test('상한 0 이면 자동 병합하지 않는다', async () => {
     const h = setup('on');
     h.settings.set(KEY_MERGE_DAILY_CAP, '0');

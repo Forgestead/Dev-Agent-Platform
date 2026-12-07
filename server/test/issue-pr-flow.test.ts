@@ -1373,6 +1373,16 @@ describe('PR 수정: CI 실패(S11)', () => {
     // C7(가): 봇의 SHA 는 푸시 전에 적었고 실패해도 빼지 않는다 — 원격이 받았는데 응답만 잃었으면 그 head 를 봇의 것으로 읽는다
     expect(JSON.parse(h2.session(1).pushedShas)).toEqual([SHA1, fakeSha(2)]);
     expect(h2.git.lastSha).toBe(SHA1); // 커밋은 풀렸다
+
+    // 커밋을 만들지 못한 것은 푸시 실패로 적지 않는다(PR #33 리뷰) — 올리지 않았고 봇의 SHA 도 적지 않는다
+    const h3 = setup();
+    await toCiWait(h3);
+    h3.git.failing.set('commitFollowUp', new Error('pre-commit hook failed'));
+    h3.agent.script.push(FIXED);
+    await failCi(h3);
+    expect(h3.session(1)).toMatchObject({ state: 'MERGE_WAIT', headSha: SHA1, waitReason: '커밋 실패: pre-commit hook failed — 올리지 않음, 변경은 작업트리에 남김' });
+    expect(JSON.parse(h3.session(1).pushedShas)).toEqual([SHA1]);
+    expect(h3.git.calls.some((c) => c.startsWith('pushFollowUp'))).toBe(false);
   });
 
   test('맞춰 보니 다른 커밋이 들어와 있으면 그 위에 덮어 올리지 않고 사람에게', async () => {
