@@ -1,5 +1,7 @@
 import type { AutoMergeMode } from '../api/agent.ts';
 import type { Settings } from '../setting/settings.ts';
+import { builtinRiskGlobs, parseRiskLines } from './merge-gate.ts';
+import { sameProject, trimProjectPath } from './project-settings.ts';
 
 /**
  * 이슈 자동화(설정 → 이슈 자동화). `bot_setting` 에만 둔다 — `.env` 키는 없고 기본값은 이 파일에 있다(§6-3).
@@ -27,6 +29,8 @@ export const KEY_MAX_DIFF_LINES = 'issue_max_diff_lines';
 export const KEY_MAX_DIFF_FILES = 'issue_max_diff_files';
 export const KEY_RISK_PATHS = 'issue_risk_paths';
 export const KEY_AUTO_MERGE_PAUSED = 'issue_auto_merge_paused';
+/** 자동 병합 관문을 약하게 만든 마지막 시각(밀리초 글). 그 전에 PR 을 올린 세션은 관문 1 에서 걸린다 */
+export const KEY_MERGE_POLICY_AT = 'issue_merge_policy_at';
 
 /** CI 대기 상한(분): 기본·최소·최대(정한 것 (ab)). */
 export const CI_TIMEOUT_MIN = { def: 60, min: 5, max: 1440 } as const;
@@ -52,42 +56,43 @@ export function parseAutoMergeMode(value: string | null | undefined): AutoMergeM
 }
 
 /** 「예상하지 못한 병합」으로 자동 병합을 멈춘 저장소 하나(`issue_auto_merge_paused` 의 항목 — `api/settings.ts` 의 `mergePaused`). */
-export interface MergePause {
+export interface MergePaused {
   readonly project: string;
   /** ISO */
   readonly at: string;
   readonly reason: string;
 }
 
+/** 멈춘 저장소 목록 읽기: 읽음(`list`) 또는 깨짐 — 관문은 깨진 값을 「걸림」으로 읽는다(어느 저장소가 멈췄는지 모른다). */
+export type MergePausedRead = { readonly ok: true; readonly list: MergePaused[] } | { readonly ok: false };
+
 /**
- * `issue_auto_merge_paused`(JSON 배열)를 읽는다. 빈 값이면 빈 목록, 모양이 맞지 않는 항목은 버린다.
- * 깨진 JSON 도 지금은 빈 목록으로 읽는다 — 관문이 깨진 값을 「걸림」으로 보게 하는 처리는 이 함수를 고쳐 넣는다(관문 구현과 함께).
+ * `issue_auto_merge_paused`(JSON 배열)를 읽는다. 빈 값이면 빈 목록. JSON 이 깨졌거나 배열이 아니거나 모양이 틀린 항목이
+ * 하나라도 있으면 깨짐이다 — 이 키는 `pauseMerge`·`resumeMerge` 만 쓰므로 틀린 모양은 손으로 고친 값이다.
  */
-export function parseMergePaused(text: string | null | undefined): MergePause[] {
+export function parseMergePaused(text: string | null | undefined): MergePausedRead {
   const v = (text ?? '').trim();
   if (v === '') {
-    return [];
+    return { ok: true, list: [] };
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(v);
   } catch {
-    return [];
+    return { ok: false };
   }
   if (!Array.isArray(parsed)) {
-    return [];
+    return { ok: false };
   }
-  const out: MergePause[] = [];
+  const list: MergePaused[] = [];
   for (const item of parsed as unknown[]) {
-    if (typeof item !== 'object' || item === null) {
-      continue;
+    const r = typeof item === 'object' && item !== null ? (item as Record<string, unknown>) : null;
+    if (r === null || typeof r.project !== 'string' || typeof r.at !== 'string' || typeof r.reason !== 'string') {
+      return { ok: false };
     }
-    const r = item as Record<string, unknown>;
-    if (typeof r.project === 'string' && typeof r.at === 'string' && typeof r.reason === 'string') {
-      out.push({ project: r.project, at: r.at, reason: r.reason });
-    }
+    list.push({ project: r.project, at: r.at, reason: r.reason });
   }
-  return out;
+  return { ok: true, list };
 }
 
 /** PR 리뷰 수준(설정값). off = CI 통과 뒤 리뷰 없이 병합 대기. `high` 는 내지 않는다(실측 — 범위 diff 를 읽지 않고 끝난 적이 있다). */
@@ -136,7 +141,7 @@ export interface IssueAutomation {
   reviewFixMax(): number;
   /** 범위 밖·정수가 아니면 저장하지 않고 false. */
   setReviewFixMax(n: number): boolean;
-  // ---- 자동 병합 관문(3.7.0) — 읽기만. 쓰기는 서버 갈래가 더한다
+  // ---- 자동 병합 관문(3.7.0). 모드·숫자·위험 경로 줄의 쓰기는 설정 라우트 쪽이 더한다
   /** 자동 병합 모드(off·observe·on, 기본 observe — 모르는 글은 기본값). */
   autoMerge(): AutoMergeMode;
   /** 하루 자동 병합 상한(건, 0~100, 기본 10). */
@@ -147,8 +152,28 @@ export interface IssueAutomation {
   maxDiffFiles(): number;
   /** 사용자가 더한 위험 경로(줄마다 glob 하나, 기본 빈 글) — 저장된 글 그대로. 고정 목록은 `merge-gate.ts` 의 `RISK_PATHS_BUILTIN` */
   riskPaths(): string;
-  /** 자동 병합을 멈춘 저장소(기본 빈 목록 — `parseMergePaused`). */
-  mergePaused(): MergePause[];
+  /** 자동 병합을 멈춘 저장소 — 조회용(기본 빈 목록, 깨졌으면 빈 목록). 관문은 `mergePausedRead` 를 쓴다. */
+  mergePaused(): MergePaused[];
+  /** 자동 병합을 멈춘 저장소 — 관문용(깨졌으면 ok:false = 걸림). */
+  mergePausedRead(): MergePausedRead;
+  /**
+   * 저장소의 자동 병합을 멈춘다(같은 저장소는 한 항목 — 경로는 `sameProject` 로 견준다). 새로 넣었으면 true, 이미 있었으면 그대로 두고 false.
+   * 목록이 깨져 있으면 덮어쓰지 않고 false(깨진 동안 관문은 모든 저장소를 걸림으로 본다 — 덮어쓰면 그것이 풀린다).
+   */
+  pauseMerge(project: string, reason: string, now: Date): boolean;
+  /** 멈춤을 푼다. 지웠으면 true, 없었거나 목록이 깨져 있으면 false. 이것은 관문을 약하게 만드는 변경이다 — 부르는 쪽이 `touchPolicy` 를 부른다. */
+  resumeMerge(project: string): boolean;
+  /**
+   * 관문을 약하게 만든 마지막 시각(밀리초, `issue_merge_policy_at`). 적힌 적이 없으면 null. 손으로 고친 이상한 값이면 무한대 —
+   * 어느 PR 도 「그 뒤에 올린 것」이 아니게 되어 관문이 걸린다.
+   */
+  policyAt(): number | null;
+  touchPolicy(now: Date): void;
+  /**
+   * 견줄 위험 경로 glob: 고정 목록 + 저장된 사용자 줄(`parseRiskLines`). 저장된 줄이 규칙에 맞지 않으면(옛 값·손으로 고친 값) ok:false —
+   * 관문은 걸림으로 본다(한 줄을 빼고 나머지로 보면 그 줄이 지키던 경로가 조용히 빠진다).
+   */
+  riskPatterns(): { readonly ok: true; readonly patterns: string[] } | { readonly ok: false };
 }
 
 /**
@@ -214,6 +239,44 @@ export function issueAutomation(settings: Pick<Settings, 'get' | 'set'>): IssueA
     maxDiffLines: () => num(KEY_MAX_DIFF_LINES, MAX_DIFF_LINES),
     maxDiffFiles: () => num(KEY_MAX_DIFF_FILES, MAX_DIFF_FILES),
     riskPaths: () => settings.get(KEY_RISK_PATHS) ?? '',
-    mergePaused: () => parseMergePaused(settings.get(KEY_AUTO_MERGE_PAUSED)),
+    mergePaused: () => {
+      const read = parseMergePaused(settings.get(KEY_AUTO_MERGE_PAUSED));
+      return read.ok ? read.list : [];
+    },
+    mergePausedRead: () => parseMergePaused(settings.get(KEY_AUTO_MERGE_PAUSED)),
+    pauseMerge: (project, reason, now) => {
+      const read = parseMergePaused(settings.get(KEY_AUTO_MERGE_PAUSED));
+      if (!read.ok || read.list.some((p) => sameProject(p.project, project))) {
+        return false;
+      }
+      const entry: MergePaused = { project: trimProjectPath(project), at: now.toISOString(), reason };
+      settings.set(KEY_AUTO_MERGE_PAUSED, JSON.stringify([...read.list, entry]));
+      return true;
+    },
+    resumeMerge: (project) => {
+      const read = parseMergePaused(settings.get(KEY_AUTO_MERGE_PAUSED));
+      if (!read.ok) {
+        return false;
+      }
+      const rest = read.list.filter((p) => !sameProject(p.project, project));
+      if (rest.length === read.list.length) {
+        return false;
+      }
+      settings.set(KEY_AUTO_MERGE_PAUSED, JSON.stringify(rest));
+      return true;
+    },
+    policyAt: () => {
+      const v = raw(KEY_MERGE_POLICY_AT);
+      if (v === '') {
+        return null;
+      }
+      const n = Number(v);
+      return Number.isSafeInteger(n) && n >= 0 ? n : Number.POSITIVE_INFINITY;
+    },
+    touchPolicy: (now) => settings.set(KEY_MERGE_POLICY_AT, String(now.getTime())),
+    riskPatterns: () => {
+      const user = parseRiskLines(settings.get(KEY_RISK_PATHS) ?? '');
+      return user.ok ? { ok: true, patterns: [...builtinRiskGlobs(), ...user.patterns] } : { ok: false };
+    },
   };
 }

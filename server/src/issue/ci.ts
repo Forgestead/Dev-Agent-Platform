@@ -352,16 +352,21 @@ export function matchList(patterns: readonly unknown[], value: string): boolean 
  * - `!` 를 뗀 뒤에도 `!` 로 시작하는 패턴, 빈 패턴
  */
 function globMatch(pattern: string, value: string): boolean | null {
+  return globSyntaxUnknown(pattern) ? null : new Bun.Glob(pattern).match(value);
+}
+
+/**
+ * `Bun.Glob` 과 GitHub 의 거르기 문법이 뜻을 달리 읽는 패턴인가(위 `globMatch` 의 목록). 자동 병합의 위험 경로(`merge-gate.ts`)도
+ * 이것을 지나지 못한 줄은 저장하지 않는다 — 같은 패턴이 두 곳에서 다른 뜻이 되지 않게.
+ */
+export function globSyntaxUnknown(pattern: string): boolean {
   if (pattern === '' || pattern.startsWith('!') || /[?+{}\\]/.test(pattern)) {
-    return null;
+    return true;
   }
   if (/[[\]]/.test(pattern.replace(/\[[A-Za-z0-9-]+\]/g, ''))) {
-    return null;
+    return true;
   }
-  if (/\*{3}|[^/]\*\*|\*\*[^/]/.test(pattern)) {
-    return null;
-  }
-  return new Bun.Glob(pattern).match(value);
+  return /\*{3}|[^/]\*\*|\*\*[^/]/.test(pattern);
 }
 
 /**

@@ -17,6 +17,8 @@ import {
   type MergeMethod,
   projectSettingsOf,
   readProjectSettings,
+  sameProject as same,
+  trimProjectPath as trimSlashes,
   validBranchName,
   validMergeMethod,
   validVerifyCommand,
@@ -105,6 +107,20 @@ export interface ProjectSettingsInput {
   readonly verifyCommand?: string | null;
   /** merge·squash·rebase, 또는 auto(빈 글과 같다 — 지움) */
   readonly mergeMethod?: string | null;
+  /** 개발 = 배포인 저장소에서도 자동 병합(3.7.0). null·없음 = 그대로. 화면에서만 바꾼다(라우트가 `fromPage` 를 본다) */
+  readonly autoMergeDeploy?: boolean | null;
+}
+
+/** 관문이 읽는 개발·배포 브랜치(`IssueProjects.branchBasis`): 값과 함께 「프로젝트 설정에 저장된 값인가 / 찾아낸 값인가」. */
+export interface BranchBasis {
+  /** 개발 브랜치(저장값, 없으면 저장소 기본 브랜치) */
+  readonly dev: string;
+  /** 개발 브랜치가 프로젝트 설정에 저장돼 있다(사람이 저장했거나 프로젝트를 더할 때 develop·dev 를 찾아 적었다) */
+  readonly devSaved: boolean;
+  /** 배포 브랜치(저장값, 없으면 `deployBranch` 가 찾은 값) */
+  readonly deploy: string;
+  /** 배포 브랜치가 저장값이 아니라 찾아낸 값이다 */
+  readonly deployGuessed: boolean;
 }
 
 export type { ProjectListItem } from '../api/settings.ts';
@@ -530,6 +546,23 @@ export class IssueProjects {
     return this.settingsOf(path).mergeMethod ?? null;
   }
 
+  /** 개발 = 배포(또는 개발 브랜치를 정하지 않은) 저장소에서도 자동 병합하는가(프로젝트 설정, 기본 꺼짐 — 3.7.0). */
+  autoMergeDeploy(path: string): boolean {
+    return this.settingsOf(path).autoMergeDeploy === true;
+  }
+
+  /**
+   * 자동 병합 관문이 읽는 개발·배포 브랜치: `devBranch`·`deployBranch` 와 같은 값에 「저장된 값인가 / 찾아낸 값인가」를 붙인다.
+   * 저장소 정보·배포 브랜치 찾기를 읽지 못하면 던진다(`deployBranch` 와 같다 — 지난 값이 있으면 그것) — 관문은 그것을 걸림으로 읽는다.
+   * 기본 브랜치로 조용히 물러서지 않는다. 둘 다 저장돼 있으면 GitHub 를 부르지 않는다.
+   */
+  async branchBasis(path: string): Promise<BranchBasis> {
+    const saved = this.settingsOf(path);
+    const dev = saved.devBranch ?? (await this.project(path)).defaultBranch;
+    const deploy = saved.deployBranch ?? (await this.deployBranch(path));
+    return { dev, devSaved: saved.devBranch !== undefined, deploy, deployGuessed: saved.deployBranch === undefined };
+  }
+
   /** 개발 브랜치: 설정, 없으면 저장소 기본 브랜치. 보통 작업이 갈라지고 PR 을 올리는 곳. */
   async devBranch(path: string): Promise<string> {
     return this.settingsOf(path).devBranch ?? (await this.project(path)).defaultBranch;
@@ -622,10 +655,9 @@ export class IssueProjects {
         envVerifyCommand: env,
         error: null,
         mergeMethod: saved.mergeMethod ?? null,
-        // 자동 병합 관문(3.7.0)의 칸 — 읽기·쓰기는 서버 갈래가 채운다
-        autoMergeDeploy: false,
-        devBranchSaved: false,
-        deployGuessed: false,
+        autoMergeDeploy: saved.autoMergeDeploy === true,
+        devBranchSaved: saved.devBranch !== undefined,
+        deployGuessed: saved.deployBranch === undefined,
       };
     } catch (e) {
       return {
@@ -638,9 +670,9 @@ export class IssueProjects {
         envVerifyCommand: env,
         error: `GitHub 에서 저장소 정보를 읽지 못했습니다: ${e instanceof GitHubError ? e.message : '알 수 없는 오류'}`,
         mergeMethod: saved.mergeMethod ?? null,
-        autoMergeDeploy: false,
-        devBranchSaved: false,
-        deployGuessed: false,
+        autoMergeDeploy: saved.autoMergeDeploy === true,
+        devBranchSaved: saved.devBranch !== undefined,
+        deployGuessed: saved.deployBranch === undefined, // 찾지 못했어도 저장값이 없으면 참
       };
     }
   }
@@ -657,7 +689,7 @@ export class IssueProjects {
       if (target === undefined) {
         return { ok: false, result: `'${wanted}' 는 대상 프로젝트가 아닙니다.` };
       }
-      const changes: Partial<Record<keyof ProjectSettingsValues, string | null>> = {};
+      const changes: Partial<Record<'devBranch' | 'deployBranch' | 'verifyCommand' | 'mergeMethod', string | null>> = {};
       const saved = this.settingsOf(target);
       for (const key of ['devBranch', 'deployBranch'] as const) {
         const raw = input[key];
@@ -694,20 +726,23 @@ export class IssueProjects {
         }
         changes.mergeMethod = m === '' || m === 'auto' ? null : m;
       }
-      if (Object.keys(changes).length === 0) {
+      const deployChange = input.autoMergeDeploy ?? undefined;
+      const changed = [...Object.keys(changes), ...(deployChange === undefined ? [] : ['autoMergeDeploy'])];
+      if (changed.length === 0) {
         return { ok: false, result: '바꿀 값이 없습니다.' };
       }
       // 브랜치 확인(await) 뒤에 다시 읽는다
       const cur = this.settingsOf(target);
-      const pick = (key: keyof ProjectSettingsValues): string | undefined => (key in changes ? (changes[key] ?? undefined) : cur[key]);
+      const pick = (key: keyof typeof changes): string | undefined => (key in changes ? (changes[key] ?? undefined) : cur[key]);
       writeProjectSettings(this.#settings, target, {
         devBranch: pick('devBranch'),
         deployBranch: pick('deployBranch'),
         verifyCommand: pick('verifyCommand'),
         mergeMethod: pick('mergeMethod'), // 검사는 writeProjectSettings 가 한 번 더 한다
+        autoMergeDeploy: deployChange ?? cur.autoMergeDeploy,
       });
       this.#deployCache.delete(target.toLowerCase());
-      log.info(`프로젝트 설정 저장: ${target} (${Object.keys(changes).join(', ')})`);
+      log.info(`프로젝트 설정 저장: ${target} (${changed.join(', ')})`);
       return { ok: true, result: `${target} 설정을 저장했습니다. 다음에 시작하는 세션부터 적용됩니다(진행 중인 세션은 시작할 때의 기준 브랜치를 씁니다).` };
     });
   }
@@ -931,14 +966,6 @@ function validPath(p: string): boolean {
   }
 }
 
-/** 앞뒤 공백을 떼고, 그다음 앞뒤의 `/` 를 뗀다. */
-function trimSlashes(path: string | null | undefined): string {
-  return (path ?? '').trim().replace(/^\/+|\/+$/g, '');
-}
-
-function same(a: string, b: string): boolean {
-  return a.toLowerCase() === b.toLowerCase();
-}
 
 function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e);

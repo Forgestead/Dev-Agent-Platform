@@ -6,6 +6,7 @@ import { type AppDatabase, openMemoryDatabase } from '../src/db/database.ts';
 import { createHandler } from '../src/http/app.ts';
 import { issueSettingsRoutes } from '../src/http/issue-settings-routes.ts';
 import { issueAutomation } from '../src/issue/automation.ts';
+import { RISK_PATHS_BUILTIN } from '../src/issue/merge-gate.ts';
 import { IssueProjects } from '../src/issue/projects.ts';
 import { IssueSessionStore } from '../src/issue/session-store.ts';
 import { VerifyService } from '../src/issue/verify.ts';
@@ -55,7 +56,7 @@ describe('프로젝트 설정 API', () => {
       mergeMethod: null,
       autoMergeDeploy: false,
       devBranchSaved: false,
-      deployGuessed: false,
+      deployGuessed: true, // 배포 브랜치를 저장하지 않았다 — 찾아낸 값
     });
     expect((await call('GET', '/api/project-settings?path=other/x')).body.error).toBe('대상 프로젝트가 아닙니다.');
     expect((await call('GET', '/api/project-settings')).status).toBe(400);
@@ -106,7 +107,7 @@ describe('이슈 자동화 API', () => {
       maxDiffLines: 500,
       maxDiffFiles: 30,
       riskPaths: '',
-      riskPathsBuiltin: [],
+      riskPathsBuiltin: [...RISK_PATHS_BUILTIN],
       mergePaused: [],
       autoMergeNote: null,
     });

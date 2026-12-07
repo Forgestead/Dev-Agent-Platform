@@ -13,6 +13,7 @@ import {
   KEY_MAX_DIFF_FILES,
   KEY_MAX_DIFF_LINES,
   KEY_MERGE_DAILY_CAP,
+  KEY_MERGE_POLICY_AT,
   KEY_PR_AUTOMATION,
   KEY_REVIEW_FIX_MAX,
   KEY_REVIEW_LEVEL,
@@ -28,6 +29,7 @@ import {
   REVIEW_FIX_MAX,
   REVIEW_LEVEL_DEFAULT,
 } from '../src/issue/automation.ts';
+import { builtinRiskGlobs } from '../src/issue/merge-gate.ts';
 import { Settings } from '../src/setting/settings.ts';
 
 /** PR 뒤 자동화 설정(설계서 §6-3): `bot_setting` 의 키 넷 — 기본값·저장·범위·이상한 값. */
@@ -168,12 +170,69 @@ describe('자동 병합 관문 설정(3.7.0) — 읽기와 기본값', () => {
     d.close();
   });
 
-  test('멈춘 저장소 목록: 모양이 맞는 항목만 읽는다', () => {
+  test('멈춘 저장소 목록: 빈 값은 빈 목록, 깨졌으면(JSON·배열 아님·모양 틀린 항목) 관문용은 ok:false · 조회용은 빈 목록', () => {
     const { d, settings, a } = setup();
     const at = '2026-12-07T00:00:00.000Z';
-    settings.set(KEY_AUTO_MERGE_PAUSED, JSON.stringify([{ project: 'acme/shop', at, reason: '예상하지 못한 병합' }, { project: 1 }, 'x']));
+    expect([parseMergePaused(''), parseMergePaused(null), parseMergePaused('  ')]).toEqual([
+      { ok: true, list: [] },
+      { ok: true, list: [] },
+      { ok: true, list: [] },
+    ]);
+    settings.set(KEY_AUTO_MERGE_PAUSED, JSON.stringify([{ project: 'acme/shop', at, reason: '예상하지 못한 병합' }]));
+    expect(a.mergePausedRead()).toEqual({ ok: true, list: [{ project: 'acme/shop', at, reason: '예상하지 못한 병합' }] });
     expect(a.mergePaused()).toEqual([{ project: 'acme/shop', at, reason: '예상하지 못한 병합' }]);
-    expect([parseMergePaused(''), parseMergePaused(null), parseMergePaused('{}')]).toEqual([[], [], []]);
+    for (const broken of ['{', '{}', '"x"', JSON.stringify([{ project: 'acme/shop', at, reason: 'r' }, { project: 1 }]), JSON.stringify(['x'])]) {
+      settings.set(KEY_AUTO_MERGE_PAUSED, broken);
+      expect({ broken, read: a.mergePausedRead(), view: a.mergePaused() }).toEqual({ broken, read: { ok: false }, view: [] });
+    }
+    d.close();
+  });
+
+  test('멈추기·풀기: 같은 저장소는 한 항목(대소문자·앞뒤 빗금 무시), 깨진 목록은 덮어쓰지 않는다', () => {
+    const { d, settings, a } = setup();
+    const now = new Date(Date.UTC(2026, 11, 7, 3, 0, 0));
+    expect(a.pauseMerge('acme/shop', '예상하지 못한 병합 (#12)', now)).toBe(true);
+    expect(a.pauseMerge(' /Acme/Shop/ ', '다시', new Date(now.getTime() + 1000))).toBe(false); // 이미 있다 — 그대로
+    expect(a.pauseMerge('acme/lib', '예상하지 못한 병합 (#3)', now)).toBe(true);
+    expect(a.mergePaused()).toEqual([
+      { project: 'acme/shop', at: '2026-12-07T03:00:00.000Z', reason: '예상하지 못한 병합 (#12)' },
+      { project: 'acme/lib', at: '2026-12-07T03:00:00.000Z', reason: '예상하지 못한 병합 (#3)' },
+    ]);
+    expect(a.resumeMerge('ACME/SHOP')).toBe(true);
+    expect(a.resumeMerge('acme/shop')).toBe(false); // 이미 풀림
+    expect(a.mergePaused().map((p) => p.project)).toEqual(['acme/lib']);
+    // 깨진 목록: 멈추기·풀기 모두 하지 않는다(깨진 동안 관문은 모든 저장소를 걸림으로 본다)
+    settings.set(KEY_AUTO_MERGE_PAUSED, '[{');
+    expect(a.pauseMerge('acme/x', 'r', now)).toBe(false);
+    expect(a.resumeMerge('acme/lib')).toBe(false);
+    expect(settings.get(KEY_AUTO_MERGE_PAUSED)).toBe('[{');
+    d.close();
+  });
+
+  test('정책 시각: 없으면 null, 적은 시각(밀리초), 손으로 고친 이상한 값은 무한대(관문이 걸린다)', () => {
+    const { d, settings, a } = setup();
+    expect(a.policyAt()).toBeNull();
+    const now = new Date(Date.UTC(2026, 11, 7, 4, 0, 0));
+    a.touchPolicy(now);
+    expect(settings.get(KEY_MERGE_POLICY_AT)).toBe(String(now.getTime()));
+    expect(a.policyAt()).toBe(now.getTime());
+    for (const bad of ['abc', '1.5', '-1', '1e400']) {
+      settings.set(KEY_MERGE_POLICY_AT, bad);
+      expect({ bad, at: a.policyAt() }).toEqual({ bad, at: Number.POSITIVE_INFINITY });
+    }
+    settings.set(KEY_MERGE_POLICY_AT, ' ');
+    expect(a.policyAt()).toBeNull();
+    d.close();
+  });
+
+  test('견줄 위험 경로: 고정 목록 + 사용자 줄, 저장된 줄이 규칙에 맞지 않으면 ok:false', () => {
+    const { d, settings, a } = setup();
+    const builtin = builtinRiskGlobs();
+    expect(a.riskPatterns()).toEqual({ ok: true, patterns: builtin });
+    settings.set(KEY_RISK_PATHS, '# 우리 배포\ndeploy/\n/Infra/main.yml');
+    expect(a.riskPatterns()).toEqual({ ok: true, patterns: [...builtin, '**/deploy/**', 'infra/main.yml'] });
+    settings.set(KEY_RISK_PATHS, 'deploy/\n!docs/**');
+    expect(a.riskPatterns()).toEqual({ ok: false });
     d.close();
   });
 });

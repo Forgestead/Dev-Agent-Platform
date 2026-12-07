@@ -183,6 +183,8 @@ export interface ProjectBranchSettings {
 export interface ProjectSettingsValues extends ProjectBranchSettings {
   /** 검증 단계의 빌드 명령. 있으면 `.env` 의 `ISSUE_VERIFY_COMMANDS` 그 저장소 항목보다 먼저다. 구성 묶음에 싣지 않는다. */
   readonly verifyCommand?: string;
+  /** 개발 브랜치와 배포 브랜치가 같은(또는 개발 브랜치를 정하지 않은) 저장소에서도 자동 병합(3.7.0). 켰을 때만 저장한다(없으면 꺼짐). 구성 묶음에 싣지 않는다. */
+  readonly autoMergeDeploy?: boolean;
 }
 
 /** `GET /api/project-settings?path=` */
@@ -204,13 +206,16 @@ export interface ProjectSettingsView {
   /** PR 병합 방식. null = auto(저장소가 허용하는 것 중 merge → squash → rebase). 대상이 아니면 null. */
   readonly mergeMethod: 'merge' | 'squash' | 'rebase' | null;
   /**
-   * 개발 브랜치와 배포 브랜치가 같은(또는 개발 브랜치를 정하지 않은) 저장소에서도 자동 병합(3.7.0, 기본 꺼짐).
-   * 구성 묶음에 싣지 않는다 — 그래서 `ProjectBranchSettings`·`saved` 밖의 칸이다. 저장: `POST /api/project-settings` 의 `autoMergeDeploy=true|false`
+   * 개발 브랜치와 배포 브랜치가 같은(또는 개발 브랜치를 정하지 않은) 저장소에서도 자동 병합(3.7.0, 기본 꺼짐) — `saved.autoMergeDeploy` 와 같다(없으면 false).
+   * 구성 묶음에 싣지 않는다(`ProjectBranchSettings` 밖). 저장: `POST /api/project-settings` 의 `autoMergeDeploy=true|false`
    */
   readonly autoMergeDeploy: boolean;
-  /** 개발 브랜치를 사람이 프로젝트 설정에 정했는가(아니면 `devBranch` 는 저장소 기본 브랜치 — 자동 병합 관문이 걸린다) */
+  /**
+   * 개발 브랜치가 프로젝트 설정에 저장돼 있는가(사람이 저장했거나, 프로젝트를 더할 때 develop·dev 를 찾아 적은 값). 아니면 `devBranch` 는
+   * 저장소 기본 브랜치를 쓴 것이다 — 자동 병합 관문이 걸린다
+   */
   readonly devBranchSaved: boolean;
-  /** 배포 브랜치가 저장값이 아니라 찾아낸 값인가 */
+  /** 배포 브랜치가 저장값이 아니라 찾아낸 값인가(찾지 못했을 때도 참 — 저장값이 없다) */
   readonly deployGuessed: boolean;
 }
 
