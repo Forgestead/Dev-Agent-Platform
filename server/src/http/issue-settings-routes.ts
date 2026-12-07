@@ -101,9 +101,9 @@ export function issueSettingsRoutes(d: IssueSettingsDeps): (app: Hono) => void {
       if (which === 'reviewFixMax') {
         const value = params.requiredInt('value'); // 숫자가 아니면 400
         if (!d.automation.setReviewFixMax(value)) {
-          return c.json({ ok: false, result: `리뷰 지적 수정 반복 상한은 ${REVIEW_FIX_MAX.min}~${REVIEW_FIX_MAX.max}회입니다.` } satisfies ActionResult);
+          return c.json({ ok: false, result: `리뷰 수정 반복 상한은 ${REVIEW_FIX_MAX.min}~${REVIEW_FIX_MAX.max}회입니다.` } satisfies ActionResult);
         }
-        return c.json({ ok: true, result: `리뷰 지적 수정 반복 상한 ${value}회${value === 0 ? '(리뷰가 지적하면 늘 사람에게)' : ''}` } satisfies ActionResult);
+        return c.json({ ok: true, result: `리뷰 수정 반복 상한 ${value}회${value === 0 ? '(리뷰가 지적하면 늘 사람에게)' : ''}` } satisfies ActionResult);
       }
       const on = params.requiredBool('on');
       if (which === 'design') {

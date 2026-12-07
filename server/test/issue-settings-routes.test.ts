@@ -150,12 +150,12 @@ describe('이슈 자동화 API', () => {
     expect((await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'true' })).status).toBe(400);
     expect((await call('POST', '/api/issue-automation', { which: 'reviewLevel' })).status).toBe(400);
     expect(automation.reviewLevel()).toBe('low');
-    expect((await call('POST', '/api/issue-automation', { which: 'reviewFixMax', value: '5' })).body).toEqual({ ok: true, result: '리뷰 지적 수정 반복 상한 5회' });
+    expect((await call('POST', '/api/issue-automation', { which: 'reviewFixMax', value: '5' })).body).toEqual({ ok: true, result: '리뷰 수정 반복 상한 5회' });
     expect((await call('POST', '/api/issue-automation', { which: 'reviewFixMax', value: '0' })).body).toEqual({
       ok: true,
-      result: '리뷰 지적 수정 반복 상한 0회(리뷰가 지적하면 늘 사람에게)',
+      result: '리뷰 수정 반복 상한 0회(리뷰가 지적하면 늘 사람에게)',
     });
-    expect((await call('POST', '/api/issue-automation', { which: 'reviewFixMax', value: '6' })).body).toEqual({ ok: false, result: '리뷰 지적 수정 반복 상한은 0~5회입니다.' });
+    expect((await call('POST', '/api/issue-automation', { which: 'reviewFixMax', value: '6' })).body).toEqual({ ok: false, result: '리뷰 수정 반복 상한은 0~5회입니다.' });
     expect((await call('POST', '/api/issue-automation', { which: 'reviewFixMax', value: '-1' })).body.ok).toBe(false);
     expect((await call('POST', '/api/issue-automation', { which: 'reviewFixMax', value: 'x' })).status).toBe(400);
     expect((await call('POST', '/api/issue-automation', { which: 'reviewFixMax' })).status).toBe(400);
