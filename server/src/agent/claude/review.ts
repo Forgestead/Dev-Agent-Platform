@@ -63,7 +63,9 @@ const KILLED = 'claude(agent) 실패 (exit=중단): 리뷰가 중단됐습니다
 export async function runReview(host: ReviewHost, request: ReviewRequest): Promise<ReviewRun> {
   const context: DetectContext = { level: request.level, base: request.base, cwd: [...new Set([request.cwd, realPathOr(request.cwd)])] };
   const listener = request.listener ?? null;
-  let { model, effort } = host.models();
+  const { effort } = host.models();
+  // 고른 모델을 쓸 수 없으면 대체 모델로 바뀌고, 남은 차례도 그 모델로 돈다
+  let { model } = host.models();
   let total = emptyResult();
   /** 요청의 id 는 첫 세션에 쓰고, 그 뒤의 세션(대체 실행·규칙 차례)은 새 id 를 만든다. */
   let nextId: string | null = request.sessionId;
