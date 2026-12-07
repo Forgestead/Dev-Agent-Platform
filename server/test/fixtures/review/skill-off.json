@@ -1,0 +1,102 @@
+{
+ "note": "온전하지 않음: 슬래시 명령을 끈 세션 — Skill 도구가 없어 호출이 오류(tool_use_result 가 글)",
+ "cwd": "/tmp/review-fixture/work",
+ "level": "low",
+ "base": "397b929e48f563a5f29de2c4d6a4d6c4d8596270",
+ "messages": [
+  {
+   "type": "system",
+   "subtype": "init",
+   "cwd": "/tmp/review-fixture/work",
+   "session_id": "00000000-0000-4000-8000-000000000001",
+   "tools": [
+    "Bash",
+    "Glob",
+    "Grep",
+    "ListAgents",
+    "McpTaskCheck",
+    "Monitor",
+    "Read",
+    "ReportFindings",
+    "TaskStop",
+    "ToolSearch"
+   ],
+   "mcp_servers": [],
+   "model": "claude-haiku-5-5",
+   "permissionMode": "dontAsk",
+   "slash_commands": [],
+   "apiKeySource": "none",
+   "claude_code_version": "2.1.337"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "content": [
+     {
+      "type": "tool_use",
+      "id": "toolu_01M8gczxkCqVkCHq7CiaPFns",
+      "name": "Skill",
+      "input": {
+       "skill": "code-review",
+       "args": "low 397b929e48f563a5f29de2c4d6a4d6c4d8596270...HEAD"
+      }
+     }
+    ]
+   },
+   "parent_tool_use_id": null
+  },
+  {
+   "type": "user",
+   "message": {
+    "content": [
+     {
+      "type": "tool_result",
+      "tool_use_id": "toolu_01M8gczxkCqVkCHq7CiaPFns",
+      "content": "<tool_use_error>Error: No such tool available: Skill. Skill is disabled for this session, in subagents as well as here.</tool_use_error>",
+      "is_error": true
+     }
+    ]
+   },
+   "parent_tool_use_id": null,
+   "tool_use_result": "Error: No such tool available: Skill. Skill is disabled for this session, in subagents as well as here."
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "content": [
+     {
+      "type": "text",
+      "text": "The code-review skill didn't run: the Skill tool is disabled for this session, so I have no output to return. I didn't use any other tool to work around it."
+     }
+    ]
+   },
+   "parent_tool_use_id": null
+  },
+  {
+   "type": "result",
+   "subtype": "success",
+   "is_error": false,
+   "num_turns": 2,
+   "result": "The code-review skill didn't run: the Skill tool is disabled for this session, so I have no output to return. I didn't use any other tool to work around it.",
+   "session_id": "00000000-0000-4000-8000-000000000001",
+   "total_cost_usd": 0.0024555400000000004,
+   "usage": {
+    "input_tokens": 4,
+    "output_tokens": 448,
+    "cache_read_input_tokens": 9534,
+    "cache_creation_input_tokens": 10015
+   },
+   "modelUsage": {
+    "claude-haiku-5-5": {
+     "inputTokens": 1252,
+     "outputTokens": 464,
+     "cacheReadInputTokens": 9534,
+     "cacheCreationInputTokens": 10015,
+     "costUSD": 0.0024555400000000004
+    }
+   },
+   "permission_denials": [],
+   "terminal_reason": "completed"
+  }
+ ]
+}
