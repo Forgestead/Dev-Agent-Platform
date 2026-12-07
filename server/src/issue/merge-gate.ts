@@ -3,8 +3,6 @@ import { globSyntaxUnknown, type PullStatus, rollupVerdict } from './ci.ts';
 import { sameProject } from './project-settings.ts';
 import {
   isTestPath,
-  REASON_AUTO_TRIED_PASSED,
-  REASON_LOCAL_AUTO_TRIED_PASSED,
   REASON_LOCAL_OBSERVE_WOULD_MERGE,
   REASON_OBSERVE_WOULD_MERGE,
   reasonGateHeld,
@@ -67,7 +65,19 @@ export const RISK_PATHS_BUILTIN: readonly string[] = [
   // 시험 실행기·린트 설정(고치면 CI 가 「도는 척 통과」한다)
   'jest.config*',
   'vitest.config*',
+  'vitest.workspace*',
+  'vite.config*', // Vitest 는 vite.config 의 test 블록도 읽는다
   'playwright.config*',
+  'cypress.config*',
+  'karma.conf*',
+  '.mocharc*',
+  'babel.config*',
+  '.babelrc*',
+  'webpack.config*',
+  'rollup.config*',
+  'turbo.json',
+  'nx.json',
+  'noxfile.py',
   'pytest.ini',
   'tox.ini',
   'conftest.py',
@@ -614,15 +624,20 @@ export function heldNames(view: MergeGateView): string[] {
 }
 
 /**
- * 관문 결과로 병합 대기의 까닭을 만든다(`local` = 검사 명령으로 통과한 PR). 관찰 모드면 「자동이었다면 병합/보류」, 켬이면 보류 —
- * 켬인데 모두 지난 평가는 이미 자동 병합을 시도한 커밋이다(`#reviewedReason` 이 다시 부를 때).
+ * 관문 결과로 병합 대기의 까닭을 만든다(`local` = 검사 명령으로 통과한 PR). 관찰 모드면 「자동이었다면 병합/보류」, 켬이면 보류.
+ * 켬인데 모두 지난 평가가 여기 오는 것은 병합 요청을 보내지 않았거나(요청 직전 설정 철회) GitHub 이 거부해 시도 기록을 지운 경우다 —
+ * 시도 기록이 남아 있으면(결과 모름) 부르는 쪽(`#reviewedReason`)이 먼저 「자동 병합을 시도한 커밋」으로 적는다. 그래서 여기서는
+ * 「시도했다」고 적지 않고 보류로 적는다(PR #33 리뷰).
  */
 export function gateWaitReason(view: MergeGateView, local: boolean): string {
   if (view.mode === 'observe') {
     return view.wouldMerge ? (local ? REASON_LOCAL_OBSERVE_WOULD_MERGE : REASON_OBSERVE_WOULD_MERGE) : reasonObserveHold(heldNames(view), local);
   }
-  return view.wouldMerge ? (local ? REASON_LOCAL_AUTO_TRIED_PASSED : REASON_AUTO_TRIED_PASSED) : reasonGateHeld(heldNames(view), local);
+  return reasonGateHeld(view.wouldMerge ? [GATE_PASSED_NOT_MERGED] : heldNames(view), local);
 }
+
+/** 켬 모드에서 관문을 모두 지났는데 병합하지 않은 세션의 보류 까닭(요청 직전 설정 철회·GitHub 거부 뒤 다시 만들 때). */
+export const GATE_PASSED_NOT_MERGED = '관문은 지났으나 병합하지 않음';
 
 /** 병합 대기 알림의 관문 줄(둘째 줄부터 싣는다): 머리 한 줄 + 걸린 항목마다 `· 이름 — detail`. */
 export function gateLines(view: MergeGateView): string[] {

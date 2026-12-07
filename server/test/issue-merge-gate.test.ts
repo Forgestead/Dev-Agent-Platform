@@ -181,6 +181,12 @@ describe('고정 목록(RISK_PATHS_BUILTIN)', () => {
       'build/rules.mk',
       'Taskfile.yml',
       'vitest.config.ts',
+      'web/vite.config.mts', // Vitest 가 test 블록을 읽는다 — 고치면 시험을 끈 채 CI 가 통과한다(PR #33 리뷰)
+      'babel.config.js',
+      '.mocharc.yml',
+      'karma.conf.js',
+      'webpack.config.js',
+      'turbo.json',
       'tsconfig.json',
       '.eslintrc.json',
       'Gemfile.lock',
@@ -450,13 +456,13 @@ describe('관문 결과의 글', () => {
   const onHeld = judgeGate(facts({ todayAuto: 10 }));
   const onPass = judgeGate(facts());
 
-  test('까닭(gateWaitReason): 관찰 모드는 「자동이었다면 병합/보류」, 켬은 보류 또는 시도한 커밋', () => {
+  test('까닭(gateWaitReason): 관찰 모드는 「자동이었다면 병합/보류」, 켬은 보류 — 모두 지났어도 「시도했다」고 적지 않는다', () => {
     expect(gateWaitReason(observe, false)).toBe(REASON_OBSERVE_WOULD_MERGE);
     expect(gateWaitReason(observe, true)).toBe(REASON_LOCAL_OBSERVE_WOULD_MERGE);
     expect(heldNames(observeHeld)).toEqual(['위험 규칙', '병합 가능 상태']);
     expect(gateWaitReason(observeHeld, false)).toBe('CI·리뷰 통과 — 관찰 모드: 자동이었다면 보류(위험 규칙, 병합 가능 상태), 사람 확인');
     expect(gateWaitReason(onHeld, true)).toBe('검사 명령·리뷰 통과(CI 없음) — 자동 병합 보류(브레이크), 사람 확인');
-    expect(gateWaitReason(onPass, false)).toBe(REASON_AUTO_TRIED_PASSED);
+    expect(gateWaitReason(onPass, false)).toBe('CI·리뷰 통과 — 자동 병합 보류(관문은 지났으나 병합하지 않음), 사람 확인');
   });
 
   test('알림 줄(gateLines): 머리 + 걸린 항목만', () => {
