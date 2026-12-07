@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import type { Stage } from '../src/agent/coding-agent.ts';
 import { locateClaude } from '../src/agent/claude/locator.ts';
 import { describeTool, firstLines, parseResult, resultText } from '../src/agent/claude/stream.ts';
-import { allowList, askFreeNames, disallowedTools, EDIT_TOOLS, permissionMode, REVIEW_TOOLS, skillStageKey, stageNote } from '../src/agent/claude/tools.ts';
+import { allowList, askFreeNames, disallowedTools, EDIT_TOOLS, permissionMode, REVIEW_SECRET_READS, REVIEW_TOOLS, skillStageKey, stageNote } from '../src/agent/claude/tools.ts';
 
 const STAGES: readonly Stage[] = ['ANALYZE', 'FIX', 'VERIFY', 'REVIEW'];
 const deny = (stage: Stage, maintain: boolean) => disallowedTools(stage, maintain, true, true);
@@ -299,6 +299,28 @@ describe('PR 리뷰(REVIEW) 단계', () => {
     // 다른 읽기 전용 단계에는 리뷰만의 금지가 붙지 않는다
     expect(deny('VERIFY', false)).not.toContain('WebFetch');
     expect(deny('ANALYZE', false)).not.toContain('Bash(git fetch:*)');
+  });
+
+  test('금지: 작업트리 밖을 읽는 길 — `git diff --no-index` 와 홈의 흔한 비밀 자리', () => {
+    const d = deny('REVIEW', false);
+    // 허용한 `git diff` 로 저장소와 무관한 파일을 읽지 못하게(옵션이 앞에 끼어도)
+    expect(d).toEqual(expect.arrayContaining(['Bash(git diff --no-index:*)', 'Bash(git diff * --no-index*)']));
+    // `~/` 는 Claude Code 권한 규칙의 홈 기준 표기다(engine smoke 가 같은 꼴의 규칙이 실제로 막는지 본다)
+    expect([...REVIEW_SECRET_READS]).toEqual([
+      'Read(~/.ssh/**)',
+      'Read(~/.config/gh/**)',
+      'Read(~/.git-credentials)',
+      'Read(~/.netrc)',
+      'Read(~/.aws/**)',
+      'Read(~/.claude/.credentials.json)',
+      'Read(~/.npmrc)',
+      'Read(~/.docker/config.json)',
+    ]);
+    expect(d).toEqual(expect.arrayContaining([...REVIEW_SECRET_READS]));
+    // 리뷰만의 금지다 — 다른 단계(사용자의 도구를 쓰는 작업 공간·플랫폼 관리 포함)에는 붙지 않는다
+    for (const other of [deny('ANALYZE', false), deny('VERIFY', false), deny('FIX', false), deny('FIX', true)]) {
+      expect(other.filter((t) => t.includes('--no-index') || t.startsWith('Read(~/'))).toEqual([]);
+    }
   });
 
   test('서브·팀 에이전트는 설정 토글과 무관하게 금지', () => {

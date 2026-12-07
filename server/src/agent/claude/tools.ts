@@ -109,8 +109,37 @@ export const REVIEW_TOOLS: readonly string[] = [
   'Bash(git status:*)',
 ];
 
-/** PR 리뷰 세션에만 더 금지하는 것: 밖으로 나가는 길(웹·gh·원격 git). 리뷰는 이 PC 의 작업트리만 읽는다. */
-const REVIEW_DENIED: readonly string[] = ['WebFetch', 'WebSearch', 'Bash(gh:*)', 'Bash(git push:*)', 'Bash(git fetch:*)', 'Bash(git pull:*)'];
+/**
+ * PR 리뷰 세션이 `Read` 로 열지 못하게 하는 홈의 흔한 비밀 자리(`~/` 는 Claude Code 권한 규칙에서 홈 기준 경로다).
+ * 리뷰의 지적 요약은 사람 확인 없이 PR 코멘트로 나간다 — diff 에 심은 지시가 이런 파일을 읽어 요약에 싣게 하는 길을 좁힌다.
+ * 목록에 없는 자리와 작업트리 밖의 다른 파일은 그대로 읽힌다(사고 막기지 보안 경계가 아니다).
+ */
+export const REVIEW_SECRET_READS: readonly string[] = [
+  'Read(~/.ssh/**)',
+  'Read(~/.config/gh/**)',
+  'Read(~/.git-credentials)',
+  'Read(~/.netrc)',
+  'Read(~/.aws/**)',
+  'Read(~/.claude/.credentials.json)',
+  'Read(~/.npmrc)',
+  'Read(~/.docker/config.json)',
+];
+
+/**
+ * PR 리뷰 세션에만 더 금지하는 것: 밖으로 나가는 길(웹·gh·원격 git)과 작업트리 밖을 읽는 길. 리뷰는 이 PC 의 작업트리만 읽는다.
+ * `git diff --no-index <파일> <파일>` 은 저장소와 무관한 두 파일을 견준다 — 허용한 `git diff` 로 아무 파일이나 읽게 된다(`.env` 금지도 비켜 간다).
+ */
+const REVIEW_DENIED: readonly string[] = [
+  'WebFetch',
+  'WebSearch',
+  'Bash(gh:*)',
+  'Bash(git push:*)',
+  'Bash(git fetch:*)',
+  'Bash(git pull:*)',
+  'Bash(git diff --no-index:*)',
+  'Bash(git diff * --no-index*)',
+  ...REVIEW_SECRET_READS,
+];
 
 export function disallowedTools(stage: Stage, maintain: boolean, subagents: boolean, teams: boolean): string[] {
   const review = stage === 'REVIEW';
