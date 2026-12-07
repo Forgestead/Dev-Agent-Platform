@@ -1,6 +1,6 @@
 import type { ReviewEngine } from '../../api/agent.ts';
 import { realPathOr } from '../../platform/real-path.ts';
-import { AgentError, type Listener, type ReviewPass, type ReviewRequest, type ReviewRun, type RunResult, UsageLimitError } from '../coding-agent.ts';
+import { AgentError, AgentTimeoutError, type Listener, type ReviewPass, type ReviewRequest, type ReviewRun, type RunResult, UsageLimitError } from '../coding-agent.ts';
 import { codeReviewAvailable, type DetectContext, detectCodeReview, detectDiffReview } from './review-detect.ts';
 import { builtinReviewPrompt, codeReviewPrompt, rulesReviewPrompt } from './review-prompts.ts';
 import type { StreamMessage } from './stream.ts';
@@ -9,8 +9,9 @@ import type { StreamMessage } from './stream.ts';
  * PR 리뷰 한 번(`CodingAgent.review`)의 흐름: 주 차례(`/code-review`, 없으면 내장 리뷰어) → 맞춤 규칙 차례(규칙이 있고 주 차례가 온전했을 때).
  * 세션을 띄우고 상한·중단·사용량 기록을 맡는 일은 엔진({@link ReviewHost} — `sdk-agent.ts`)이 하고, 여기는 차례를 잇고 결과를 가린다.
  *
- * 오류 규약(포트의 `review` 주석과 같다): 온전하지 않게 끝난 차례는 예외가 아니라 `ran=false` 다. 상한은 엔진이 던지는
+ * 오류 규약(포트의 `review` 주석과 같다): 온전하지 않게 끝난 차례는 예외가 아니라 `ran=false` 다. 주 차례의 상한은 엔진이 던지는
  * `AgentTimeoutError` 그대로, 한도 신호를 봤고 주 차례가 온전하지 않으면 `UsageLimitError`, 중단됐으면 `AgentError`(남은 차례를 시작하지 않는다).
+ * 규칙 차례의 상한·엔진 오류·한도는 던지지 않고 그 차례만 `ran=false` 로 돌려준다(온전했던 주 차례의 결과를 살린다).
  */
 
 /** 한도 신호(엔진이 스트림에서 읽은 것). */
@@ -128,7 +129,20 @@ export async function runReview(host: ReviewHost, request: ReviewRequest): Promi
   const rules = request.rules?.trim() ?? '';
   if (rules !== '' && main.pass.ran) {
     emit(listener, 'TEXT', '맞춤 규칙(PR 리뷰 규칙 스킬)으로 한 번 더 검토합니다', null);
-    const extra = await once('rules', rulesReviewPrompt(request.base, rules));
+    let extra: { run: PassRun; pass: ReviewPass };
+    try {
+      extra = await once('rules', rulesReviewPrompt(request.base, rules));
+    } catch (e) {
+      // 규칙 차례의 상한·엔진 오류가 온전했던 주 차례까지 버리지 않게(한도일 때와 같다) — 그 차례만 온전하지 않은 것으로 돌려준다.
+      // 중단은 그대로 던진다(끊긴 리뷰의 결과를 돌려주지 않는다)
+      if (host.killed() || !(e instanceof AgentError)) {
+        throw e;
+      }
+      const why = e instanceof AgentTimeoutError ? `규칙 검토가 실행 상한을 넘겼습니다: ${oneLine(e.message)}` : `규칙 검토 세션이 실패했습니다: ${oneLine(e.message)}`;
+      emit(listener, 'ERROR', why, e.message);
+      passes.push({ engine: 'rules', ran: false, why, raw: null, findings: null, capped: false, denials: 0 });
+      return { passes, result: { ...total, text: main.pass.raw ?? '', error: false, sessionId: request.sessionId } };
+    }
     if (extra.run.limit !== null && !extra.pass.ran) {
       // 주 차례의 결과는 살린다 — 규칙 차례만 온전하지 않은 것으로 돌려준다
       host.noteLimit(extra.run.limit);
@@ -157,6 +171,12 @@ function add(a: RunResult, b: RunResult): RunResult {
     cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
     cacheCreateTokens: a.cacheCreateTokens + b.cacheCreateTokens,
   };
+}
+
+/** 사람에게 보일 한 줄(줄바꿈을 펴고 200자까지). */
+function oneLine(s: string): string {
+  const line = s.replace(/\s+/g, ' ').trim();
+  return line.length > 200 ? `${line.slice(0, 200)}…` : line;
 }
 
 function emit(listener: Listener | null, kind: Parameters<Listener>[0], message: string, detail: string | null): void {

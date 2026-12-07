@@ -235,8 +235,9 @@ export interface CodingAgent {
   runInfo(sessionId: string | null): RunInfo | null;
   /**
    * PR 을 리뷰한다(읽기 전용 — 사용자 설정·MCP·메모리를 싣지 않은 새 세션). 온전하지 않게 끝난 것은 예외가 아니라 `ReviewPass.ran=false` 로 온다.
-   * 던지는 것: 실행 상한 {@link AgentTimeoutError}(차례마다 단계 상한), 한도 신호를 봤고 주 차례가 온전하지 않으면 {@link UsageLimitError},
-   * `kill(sessionId)` 로 끊겼으면 {@link AgentError}(남은 차례를 시작하지 않는다), 그 밖의 실패 {@link AgentError}.
+   * 던지는 것: 주 차례의 실행 상한 {@link AgentTimeoutError}(차례마다 단계 상한), 한도 신호를 봤고 주 차례가 온전하지 않으면 {@link UsageLimitError},
+   * `kill(sessionId)` 로 끊겼으면 {@link AgentError}(남은 차례를 시작하지 않는다), 그 밖의 주 차례 실패 {@link AgentError}.
+   * 맞춤 규칙 차례의 상한·실패·한도는 던지지 않는다 — 주 차례의 결과와 함께 그 차례만 `ran=false`(`why` 에 까닭)로 온다.
    */
   review(request: ReviewRequest): Promise<ReviewRun>;
   /** 구현체의 전용 리뷰 명령(Claude Code 의 `/code-review`)을 쓸 수 있는가. 토큰 없음. 「있다」만 기억하고, 없다·모른다는 부를 때마다 다시 잰다(구현체를 올리면 다시 띄우지 않아도 알아본다). 모르면 null(그때 `review` 는 스스로 가린다). */

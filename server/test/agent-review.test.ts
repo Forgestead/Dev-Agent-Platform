@@ -389,6 +389,44 @@ describe('맞춤 규칙 차례', () => {
     expect(run.passes.map((p) => `${p.engine}:${p.ran}`)).toEqual(['code-review:true', 'rules:false']);
     expect(run.passes[1]).toMatchObject({ why: '리뷰 결과를 읽지 못했습니다', findings: null, raw: '규칙을 어긴 곳은 없어 보입니다.' });
   });
+
+  test('규칙 차례가 상한을 넘겨도 온전했던 주 차례의 결과는 살린다(예외가 아니라 그 차례만 ran=false)', async () => {
+    const f = fixture('low-finding');
+    const stuck: Script = async function* (call) {
+      call.spawn();
+      yield init();
+      await call.untilAborted();
+    };
+    const e = reviewing([replay(f), stuck], { config: { ...CONFIG, reviewerTimeoutMs: 30, idleTimeoutMs: 0 } });
+    const events: string[] = [];
+    const run = await e.agent.review(reviewOf(f, { rules: RULES, listener: (kind, message) => events.push(`${kind} ${message}`) }));
+
+    expect(run.passes.map((p) => `${p.engine}:${p.ran}`)).toEqual(['code-review:true', 'rules:false']);
+    expect(run.passes[0]!.findings).toEqual([expect.objectContaining({ file: 'stats.js', severity: 'important' })]);
+    expect(run.passes[1]).toMatchObject({ raw: null, findings: null, capped: false, denials: 0 });
+    expect(run.passes[1]!.why).toStartWith('규칙 검토가 실행 상한을 넘겼습니다: claude(agent) 타임아웃');
+    expect(events.some((line) => line.startsWith('ERROR 규칙 검토가 실행 상한을 넘겼습니다'))).toBe(true);
+    // 멈춘 세션은 죽였고, 주 차례의 원문·토큰은 그대로 돌려준다
+    expect(e.killed).toHaveLength(1);
+    expect(run.result.text).toBe(run.passes[0]!.raw!);
+    expect(run.result.error).toBe(false);
+  });
+
+  test('규칙 차례의 세션이 결과 없이 끝나도(엔진 오류) 주 차례의 결과는 살린다', async () => {
+    const f = fixture('low-finding');
+    const broken: Script = async function* (call) {
+      const child = call.spawn();
+      yield init();
+      child.stderr.write('Not logged in');
+      await wait(5);
+      child.exit(1);
+      throw new Error('Claude Code process exited with code 1');
+    };
+    const e = reviewing([replay(f), broken]);
+    const run = await e.agent.review(reviewOf(f, { rules: RULES }));
+    expect(run.passes.map((p) => `${p.engine}:${p.ran}`)).toEqual(['code-review:true', 'rules:false']);
+    expect(run.passes[1]!.why).toStartWith('규칙 검토 세션이 실패했습니다: claude(agent) 실패 (exit=1): Not logged in');
+  });
 });
 
 describe('중단', () => {
