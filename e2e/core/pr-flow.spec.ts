@@ -666,6 +666,7 @@ test('TC-050 설정: 에이전트의 「리뷰」 모델 줄, 스킬의 「PR �
   // Page-level fake APIs: what the screen shows and sends (the app's settings and skills never change).
   const models = { designModel: 'opus', designEffort: 'high', devModel: 'sonnet', devEffort: 'high', verifyModel: 'sonnet', verifyEffort: 'medium', reviewModel: 'sonnet', reviewEffort: 'medium' };
   const modelPosts: Record<string, string>[] = [];
+  let modelReads = 0;
   await page.route(/\/api\/agent-models(\?|$)/, (route) => {
     if (route.request().method() === 'POST') {
       const form = Object.fromEntries(new URLSearchParams(route.request().postData() ?? ''));
@@ -673,6 +674,7 @@ test('TC-050 설정: 에이전트의 「리뷰」 모델 줄, 스킬의 「PR �
       Object.assign(models, form);
       return json(route, { result: '모델 설정을 저장했습니다.' });
     }
+    modelReads += 1;
     return json(route, { ...models, models: ['fable', 'opus', 'sonnet', 'haiku'], efforts: ['low', 'medium', 'high'], fallback: 'opus', subagents: true, teams: true });
   });
   let ui = await openScreen(page, '/settings#s=agent');
@@ -685,6 +687,10 @@ test('TC-050 설정: 에이전트의 「리뷰」 모델 줄, 스킬의 「PR �
   await ui.locator('#modelSaveBtn').click();
   await expect.poll(() => modelPosts.length).toBe(1);
   expect(Object.keys(modelPosts[0] ?? {}).filter((k) => k.startsWith('review'))).toEqual([]);
+  // The card reads the settings again after a save and that read replaces the edit state: pick only once it is back
+  // (the button is enabled again and the re-read has been answered).
+  await expect.poll(() => modelReads).toBeGreaterThanOrEqual(2);
+  await expect(ui.locator('#modelSaveBtn')).toBeEnabled();
   await expect(row.locator('#reviewModel')).toHaveValue('sonnet');
   await row.locator('#reviewModel').selectOption('haiku');
   await row.locator('#reviewEffort').selectOption('low');
