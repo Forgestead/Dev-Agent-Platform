@@ -125,6 +125,9 @@ describe('이슈 세션 저장소', () => {
       mergeAttemptSha: 'c'.repeat(40),
       mergeAttemptAt: new Date(Date.UTC(2026, 10, 17, 1)),
       mergeWaitSince: new Date(Date.UTC(2026, 10, 16, 2)),
+      mergeGate: '{"headSha":"a"}',
+      mergeAttemptKind: 'auto',
+      prOpenedAt: new Date(Date.UTC(2026, 10, 15)),
     });
     s.update(a);
     // 통째로 쓰기가 새 열도 쓴다
@@ -143,6 +146,8 @@ describe('이슈 세션 저장소', () => {
     expect([r.mergeManual, r.waitReason, r.mergedAt, r.mergeSha, r.mergeKind]).toEqual([false, null, null, null, null]);
     // 병합 시도 기록(N2)·병합 대기 시작 시각(N9)도
     expect([r.mergeAttemptSha, r.mergeAttemptAt, r.mergeWaitSince]).toEqual([null, null, null]);
+    // 자동 병합 관문의 기록(3.7.0)도
+    expect([r.mergeGate, r.mergeAttemptKind, r.prOpenedAt]).toEqual([null, null, null]);
     // 두 번째 요청은 거부(이미 다시 시작됨)
     expect(s.restartIfFinished(a.id, '또')).toBe(false);
 
@@ -247,22 +252,28 @@ describe('이슈 세션 저장소', () => {
     expect(s.findInStates([])).toEqual([]);
   });
 
-  test('새 열의 기본값과 목록용 조회는 ci_detail 을 싣지 않는다', () => {
+  test('새 열의 기본값과 목록용 조회는 ci_detail·merge_gate 를 싣지 않는다', () => {
     const s = store();
     const a = s.insertIgnore(issue(1))!;
     expect([a.prNumber, a.headSha, a.pushedShas, a.prAutomation, a.ciFixRounds, a.mergeManual]).toEqual([null, null, '[]', false, 0, false]);
-    Object.assign(a, { state: CI_WAIT, ciDetail: '{"big":true}', ciSince: new Date(Date.UTC(2026, 10, 16, 1)) });
+    expect([a.mergeGate, a.mergeAttemptKind, a.prOpenedAt]).toEqual([null, null, null]);
+    Object.assign(a, { state: CI_WAIT, ciDetail: '{"big":true}', mergeGate: '{"big":true}', ciSince: new Date(Date.UTC(2026, 10, 16, 1)) });
     s.update(a);
     const light = s.recentLight(10)[0]!;
     expect(light.ciDetail).toBeNull();
+    expect(light.mergeGate).toBeNull();
     expect(light.ciSince?.toISOString()).toBe('2026-11-16T01:00:00.000Z');
     const view = sessionView(s.find(a.id)!);
     expect(view.ciSince).toBe('2026-11-16T01:00:00.000Z');
     expect(view.mergedAt).toBeNull();
     expect([view.mergeAttemptSha, view.mergeAttemptAt, view.mergeWaitSince]).toEqual([null, null, null]);
-    Object.assign(a, { mergeAttemptAt: new Date(Date.UTC(2026, 10, 16, 2)), mergeWaitSince: new Date(Date.UTC(2026, 10, 16, 3)) });
+    Object.assign(a, {
+      mergeAttemptAt: new Date(Date.UTC(2026, 10, 16, 2)),
+      mergeWaitSince: new Date(Date.UTC(2026, 10, 16, 3)),
+      prOpenedAt: new Date(Date.UTC(2026, 10, 16, 4)),
+    });
     s.update(a);
     const later = sessionView(s.find(a.id)!);
-    expect([later.mergeAttemptAt, later.mergeWaitSince]).toEqual(['2026-11-16T02:00:00.000Z', '2026-11-16T03:00:00.000Z']);
+    expect([later.mergeAttemptAt, later.mergeWaitSince, later.prOpenedAt]).toEqual(['2026-11-16T02:00:00.000Z', '2026-11-16T03:00:00.000Z', '2026-11-16T04:00:00.000Z']);
   });
 });

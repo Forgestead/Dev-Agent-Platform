@@ -116,7 +116,33 @@
 .scr-settings .autoNums { display: grid; grid-template-columns: max-content 7.5em minmax(0, 1fr); align-items: center; gap: 6px 10px; margin: 8px 0; font-size: 13px; }
 .scr-settings .autoNums label { font-weight: 600; }
 .scr-settings .autoNums input, .scr-settings .autoNums select { width: 100%; min-width: 0; }
-@media (max-width: 520px) { .scr-settings .autoNums { grid-template-columns: max-content 7.5em; } .scr-settings .autoNums .hint { grid-column: 1 / -1; margin-top: -2px; } }
+/* 좁으면 안내가 두 칸을 걸친다 — 첫 칸을 그냥 max-content 로 두면 걸친 안내의 한 줄 폭만큼 첫 칸이 늘어 입력칸이 카드 밖으로 밀린다(자동 병합 절의 긴 안내, 390px 실측) */
+@media (max-width: 520px) { .scr-settings .autoNums { grid-template-columns: minmax(0, max-content) 7.5em; } .scr-settings .autoNums .hint { grid-column: 1 / -1; margin-top: -2px; } }
+/* 자동 병합 절(3.7.0) — 서버·사용자의 글(멈춘 까닭·병합 대기 까닭·거부 답)은 길게 이어질 수 있어 어디서든 끊는다 */
+.scr-settings .amSec { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 2px; }
+.scr-settings .amSec .hint { overflow-wrap: anywhere; }
+.scr-settings .amBlock { margin: 14px 0 6px; }
+.scr-settings .amLbl { display: block; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+.scr-settings .amBuiltin { margin: 6px 0; font-size: 12.5px; }
+.scr-settings .amBuiltin summary { cursor: pointer; color: var(--text2); }
+.scr-settings .amBuiltin pre { margin: 6px 0 0; padding: 8px 10px; max-height: 180px; overflow: auto; background: var(--surface2); border: 1px solid var(--line); border-radius: var(--r); font-family: var(--mono); font-size: 12px; white-space: pre; }
+.scr-settings #amRiskPaths { display: block; width: 100%; min-width: 0; box-sizing: border-box; font-family: var(--mono); font-size: 12.5px; resize: vertical; min-height: 92px; height: auto; padding: 8px 10px; }
+.scr-settings .amErr { color: var(--err); font-size: 12.5px; margin: 6px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.scr-settings .amPz { border: 1px solid var(--line); border-radius: var(--r); padding: 8px 10px; margin: 6px 0; font-size: 13px; }
+.scr-settings .amPzHead { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; }
+.scr-settings .amPzHead b { min-width: 0; overflow-wrap: anywhere; }
+.scr-settings .amPzHead .sp { flex: 1; }
+.scr-settings .amWhy { overflow-wrap: anywhere; white-space: pre-wrap; }
+.scr-settings .amPz .amWhy { margin-top: 4px; color: var(--text2); font-size: 12.5px; }
+.scr-settings .amStats { margin: 14px 0 4px; font-size: 13px; }
+.scr-settings .amStats > summary { cursor: pointer; font-weight: 600; }
+.scr-settings .amStatsBody { margin-top: 8px; }
+.scr-settings .amStatsTbl { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.scr-settings .amStatsTbl th { width: 7.5em; text-align: left; vertical-align: top; font-weight: 600; color: var(--text2); padding: 5px 8px 5px 0; }
+.scr-settings .amStatsTbl td { padding: 5px 0; overflow-wrap: anywhere; vertical-align: top; }
+.scr-settings .amStatsTbl tr + tr > * { border-top: 1px solid var(--line); }
+.scr-settings .amWaiting { margin: 0; padding-left: 18px; }
+.scr-settings .amWaiting li { margin: 2px 0; }
 
 /* 대상 프로젝트 칩의 설정 링크(톱니)와 프로젝트 설정 칸(#s=projects&p=…) */
 .scr-settings .chip .gear { display: inline-flex; align-items: center; color: inherit; opacity: .7; }
@@ -129,4 +155,8 @@
 .scr-settings .psform input.mono { font-family: var(--mono); font-size: 12.5px; }
 .scr-settings .psform input.mono:placeholder-shown { font-family: inherit; font-size: inherit; } /* 안내 글은 본문 글꼴로 */
 .scr-settings .psform .hint { grid-column: 2; margin-top: -2px; overflow-wrap: anywhere; }
+.scr-settings .psform label.psChk { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 400; color: var(--text); cursor: pointer; }
+.scr-settings .psform label.psChk input { width: auto; margin: 0; }
+.scr-settings .psAmNotes { margin: -4px 0 8px; color: var(--warn); }
+.scr-settings .psAmNotes .hint { color: inherit; overflow-wrap: anywhere; }
 .scr-settings #psSuggest { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; margin-bottom: 8px; }

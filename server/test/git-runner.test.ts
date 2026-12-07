@@ -601,6 +601,65 @@ describe('실제 git 으로', () => {
     await expect(git.mergeBase(dir, 'origin/nope')).rejects.toThrow();
   }, REAL_GIT_MS);
 
+  test('뒤따르는 커밋을 나눠서(C7): 커밋만 → 푸시. 푸시가 실패하면(올릴 수 없는 브랜치 포함) 커밋을 푼다', async () => {
+    const bare = origin();
+    const dir = await git.prepare('own/repo', bare, 'main', 12);
+    writeFileSync(join(dir, 'a.txt'), 'v1\n');
+    const first = await git.commitAndPush(dir, 'fix/12', 'fix: 처음');
+    writeFileSync(join(dir, 'a.txt'), 'v2\n');
+    const sha = await git.commitFollowUp(dir, 'fix: CI 실패 수정 (#12, 1회차)');
+    expect(sha).toMatch(/^[0-9a-f]{40}$/);
+    expect(await git.headSha(dir)).toBe(sha);
+    expect(sh(tmp, 'git', '--git-dir', bare, 'rev-parse', 'fix/12').trim()).toBe(first); // 아직 올리지 않았다
+    await git.pushFollowUp(dir, 'fix/12');
+    expect(sh(tmp, 'git', '--git-dir', bare, 'rev-parse', 'fix/12').trim()).toBe(sha);
+
+    writeFileSync(join(dir, 'a.txt'), 'v3\n');
+    await git.commitFollowUp(dir, 'fix: 또');
+    await expect(git.pushFollowUp(dir, 'main')).rejects.toThrow('허용되지 않은 브랜치');
+    expect(await git.headSha(dir)).toBe(sha);
+    expect(await git.hasChanges(dir)).toBe(true);
+    // 올릴 수 없는 브랜치면 한 번에 하는 쪽은 커밋도 만들지 않는다
+    await expect(git.commitAndPushFollowUp(dir, 'main', 'x')).rejects.toThrow('허용되지 않은 브랜치');
+    expect(await git.headSha(dir)).toBe(sha);
+  }, REAL_GIT_MS);
+
+  test('범위 모양: 모드 변경·링크·서브모듈·이진·줄 수와 diff 바이트(2MB 를 넘으면 null)', async () => {
+    const bare = origin();
+    const base = sh(join(tmp, 'seed'), 'git', 'rev-parse', 'HEAD').trim();
+    const dir = await git.prepare('own/repo', bare, 'main', 12);
+    expect(await git.rangeShape(dir, base)).toEqual({ files: [], bytes: 0 });
+
+    writeFileSync(join(dir, 'run.sh'), 'echo hi\n');
+    writeFileSync(join(dir, 'img.bin'), Buffer.from([0, 1, 2, 0, 255, 0]));
+    writeFileSync(join(dir, 'one line.txt'), 'x'.repeat(1000));
+    writeFileSync(join(dir, 'a.txt'), 'a\nb\n');
+    sh(dir, 'git', 'add', '-A');
+    sh(dir, 'git', 'update-index', '--chmod=+x', 'run.sh');
+    writeFileSync(join(tmp, 'target.txt'), 'run.sh');
+    const blob = sh(dir, 'git', 'hash-object', '-w', join(tmp, 'target.txt')).trim();
+    sh(dir, 'git', 'update-index', '--add', '--cacheinfo', `120000,${blob},link`);
+    sh(dir, 'git', 'update-index', '--add', '--cacheinfo', `160000,${base},sub`);
+    sh(dir, 'git', '-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-q', '-m', '모양');
+    const shape = await git.rangeShape(dir, base);
+    const byPath = Object.fromEntries(shape.files.map((f) => [f.path, f]));
+    expect(Object.keys(byPath).sort()).toEqual(['a.txt', 'img.bin', 'link', 'one line.txt', 'run.sh', 'sub']);
+    expect(byPath['a.txt']).toEqual({ path: 'a.txt', added: 1, deleted: 0, binary: false, kind: 'file', modeChanged: false });
+    expect(byPath['img.bin']).toMatchObject({ binary: true, added: 0, kind: 'file' });
+    expect(byPath['link']).toMatchObject({ kind: 'symlink' });
+    expect(byPath['sub']).toMatchObject({ kind: 'gitlink' });
+    expect(byPath['run.sh']).toMatchObject({ kind: 'file', modeChanged: true, added: 1 }); // 새로 더한 실행 파일
+    expect(byPath['one line.txt']).toMatchObject({ added: 1, binary: false });
+    expect(shape.bytes).toBeGreaterThan(1000);
+
+    // 2MB 를 넘는 diff 는 세기를 그치고 null
+    writeFileSync(join(dir, 'big.txt'), `${'y'.repeat(2 * 1024 * 1024 + 10)}\n`);
+    sh(dir, 'git', 'add', 'big.txt');
+    sh(dir, 'git', '-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-q', '-m', '큰 파일');
+    expect((await git.rangeShape(dir, base)).bytes).toBeNull();
+    await expect(git.rangeShape(dir, 'main')).rejects.toThrow('전체 SHA 가 아닙니다');
+  }, REAL_GIT_MS);
+
   test('patch-id 는 같은 변경이면 커밋이 달라도 같다', async () => {
     const bare = origin();
     const base = sh(join(tmp, 'seed'), 'git', 'rev-parse', 'HEAD').trim();

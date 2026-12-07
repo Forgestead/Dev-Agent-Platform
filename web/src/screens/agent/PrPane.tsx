@@ -2,18 +2,19 @@ import type { IssueSessionView, PrReviewView } from '@api/agent.ts';
 import { useMemo } from 'react';
 
 import { useNow } from '../../lib/awake.tsx';
-import { isActive, prView, type ReviewRoundView, reviewsView } from './view.ts';
+import { isActive, type MergeGatePane, mergeGateView, prView, type ReviewRoundView, reviewsView } from './view.ts';
 
 /**
- * 「PR」 탭(§7): PR 링크·head·CI 체크(또는 CI 가 없을 때의 검사 명령 결과)·실패 로그 끝·병합 대기 까닭·병합 기록·리뷰 기록(3.6.0).
+ * 「PR」 탭(§7): PR 링크·head·CI 체크(또는 CI 가 없을 때의 검사 명령 결과)·실패 로그 끝·병합 대기 까닭·병합 기록·병합 관문(3.7.0)·리뷰 기록(3.6.0).
  * 체크·로그는 지금 head 의 것만 보인다(앞 커밋의 것이면 「이 커밋의 CI 결과 없음」 안내 — 고침 I2).
- * 서버가 준 글(체크 이름·로그·까닭·리뷰의 요약·시나리오·반박·원문)은 React 가 이스케이프한다 — 이 파일은 `dangerouslySetInnerHTML` 을 쓰지 않는다.
+ * 서버가 준 글(체크 이름·로그·까닭·관문 항목의 근거·리뷰의 요약·시나리오·반박·원문)은 React 가 이스케이프한다 — 이 파일은 `dangerouslySetInnerHTML` 을 쓰지 않는다.
  * 주소는 `prView` 가 http(s) 만 남긴다.
  */
 export function PrPane({ s, reviews }: { readonly s: IssueSessionView; readonly reviews: readonly PrReviewView[] }) {
   const now = useNow(30_000, s.active);
   const v = prView(s, now);
   const rounds = useMemo(() => reviewsView(reviews, s), [reviews, s]);
+  const gate = useMemo(() => mergeGateView(s), [s]);
   if (v === null) {
     return (
       <div className="md" id="prPane">
@@ -48,6 +49,12 @@ export function PrPane({ s, reviews }: { readonly s: IssueSessionView; readonly 
           {v.merged}
         </div>
       ) : null}
+      {v.autoAttempt !== null ? (
+        <div className="callout warn" id="prAutoAttempt">
+          {v.autoAttempt}
+        </div>
+      ) : null}
+      {gate !== null ? <Gate g={gate} /> : null}
       {v.stale !== null ? (
         <div className="hint" id="prStale">
           {v.stale}
@@ -130,6 +137,60 @@ export function PrPane({ s, reviews }: { readonly s: IssueSessionView; readonly 
       ))}
       <Reviews rounds={rounds} state={s.state} />
     </div>
+  );
+}
+
+/**
+ * 병합 관문(3.7.0): 마지막 관문 평가의 결론(관찰 모드면 「자동이었다면 병합/보류」)·평가한 head·항목 표(이름·통과/걸림·근거).
+ * 평가한 head 가 지금 head 가 아니거나 평가 뒤 CI 가 바뀌었으면 경고 한 줄, 첫 평가가 달랐으면 그 한 줄.
+ * 항목의 이름·근거는 서버가 만든 글(브랜치 이름·경로·체크 이름이 든다) — 글 노드로만 그린다.
+ */
+function Gate({ g }: { readonly g: MergeGatePane }) {
+  return (
+    <section className="prgate" id="prGate" data-mode={g.mode}>
+      <h3>병합 관문</h3>
+      <div className="pghead">
+        <span className={`badge ${g.cls}`} id="prGateVerdict">
+          {g.title}
+        </span>
+        <code title={g.headSha}>{g.sha7}</code>
+        {g.current ? null : <span className="pgmeta">앞 커밋</span>}
+        {g.ciChanged ? <span className="pgmeta">평가 뒤 CI 가 바뀜</span> : null}
+        <span className="pgmeta">{g.at}</span>
+      </div>
+      {g.note !== null ? (
+        <div className="callout warn" id="prGateNote">
+          {g.note}
+        </div>
+      ) : null}
+      {g.first !== null ? (
+        <div className="hint" id="prGateFirst">
+          {g.first}
+        </div>
+      ) : null}
+      {g.rows.length > 0 ? (
+        <table className="pgitems" id="prGateItems">
+          <thead>
+            <tr>
+              <th>항목</th>
+              <th>결과</th>
+              <th>근거</th>
+            </tr>
+          </thead>
+          <tbody>
+            {g.rows.map((r, i) => (
+              <tr key={`${i}:${r.key}`} data-key={r.key} className={r.ok ? undefined : 'held'}>
+                <td>{r.name}</td>
+                <td>
+                  <span className={`badge ${r.cls}`}>{r.badge}</span>
+                </td>
+                <td className="pgdetail">{r.detail ?? ''}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+    </section>
   );
 }
 

@@ -142,6 +142,36 @@ describe('스킬', () => {
     expect(svc.reviewRules()).toBeNull();
   });
 
+  test('리뷰 규칙이 있던 것을 고치거나 끄거나 지우면 알린다(자동 병합 정책), 없다가 생기거나 다른 스킬이 바뀐 것은 아니다', () => {
+    const svc = bare();
+    const changed: string[] = [];
+    svc.setOnReviewRulesChange((what) => changed.push(what));
+    svc.save({ name: 'no-nan', description: 'NaN 금지', body: 'NaN 을 돌려주지 않는다.', stages: 'review' });
+    svc.save({ name: 'commit-rule', description: '커밋', body: '커밋 규칙', stages: 'fix' });
+    svc.save({ name: 'no-nan', description: '설명만 바꿈', body: 'NaN 을 돌려주지 않는다.', stages: 'review' });
+    svc.delete('commit-rule');
+    expect(changed).toEqual([]);
+
+    svc.save({ name: 'no-nan', description: 'NaN 금지', body: 'NaN 을 돌려주지 않는다(느슨하게).', stages: 'review' });
+    svc.save({ name: 'no-nan', description: 'NaN 금지', body: 'NaN 을 돌려주지 않는다(느슨하게).', stages: 'review', enabled: false });
+    svc.save({ name: 'no-nan', description: 'NaN 금지', body: 'NaN 을 돌려주지 않는다.', stages: 'review' });
+    svc.delete('no-nan');
+    expect(changed).toEqual(["PR 리뷰 규칙 스킬 'no-nan' 저장", "PR 리뷰 규칙 스킬 'no-nan' 저장", "PR 리뷰 규칙 스킬 'no-nan' 삭제"]);
+  });
+
+  test('리뷰 규칙을 하나 더 더한 것은 알리지 않는다 — 더한 규칙이 상한을 채워 앞의 규칙을 밀어내면 알린다(PR #33 리뷰)', () => {
+    const svc = bare();
+    const changed: string[] = [];
+    svc.setOnReviewRulesChange((what) => changed.push(what));
+    svc.save({ name: 'r2', description: 'd', body: '나'.repeat(3000), stages: 'review' });
+    svc.save({ name: 'r3', description: 'd', body: '다', stages: 'review' });
+    expect(changed).toEqual([]);
+
+    // 이름순으로 앞에 서는 r1 이 r2 를 밀어낸다(r1 + r2 가 상한을 넘는다) → r2 가 리뷰에서 빠진다
+    svc.save({ name: 'r1', description: 'd', body: '가'.repeat(3500), stages: 'review' });
+    expect(changed).toEqual(["PR 리뷰 규칙 스킬 'r1' 저장"]);
+  });
+
   test('reviewRules: 상한(6,000자)은 스킬 경계에서 지킨다 — 통째로 들어가는 스킬까지만 싣는다(문장 중간에서 자르지 않는다)', () => {
     const svc = bare();
     svc.save({ name: 'r1', description: 'd', body: '가'.repeat(3000), stages: 'review' });

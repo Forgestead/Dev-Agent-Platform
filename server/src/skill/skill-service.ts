@@ -80,18 +80,41 @@ export class SkillService {
     return this.#cache;
   }
 
+  /**
+   * PR 리뷰 규칙(단계 `review` 를 고른 켜진 스킬)이 바뀌었을 때 부를 것(조립이 자동 병합 정책 기록 `MergePolicyLog.weakened` 를 끼운다).
+   * 있던 규칙을 고치거나 끄거나 지우면 리뷰가 덜 짚을 수 있다 — 그 전에 PR 을 올린 세션은 자동 병합 관문이 사람에게 넘긴다(3.7.0).
+   * 리뷰에 싣던 규칙 절(`## 이름` + 본문)이 하나라도 그대로 남지 않았을 때만 부른다: 규칙을 새로 더한 것은 부르지 않고,
+   * 더한 규칙이 상한을 채워 앞의 규칙이 밀려났으면 부른다(PR #33 리뷰).
+   */
+  setOnReviewRulesChange(fn: ((what: string) => void) | null): void {
+    this.#onReviewRulesChange = fn;
+  }
+
+  #onReviewRulesChange: ((what: string) => void) | null = null;
+
   /** 등록·수정(이름이 같으면 덮어쓴다). 받을 수 없는 입력은 `InputError`. 다음 에이전트 실행부터 반영. 저장한 이름을 돌려준다. */
   save(input: SkillInput): string {
     const v = validate(input);
+    const before = this.#reviewRuleParts().parts;
     this.#store.upsert(v);
     this.#reload();
+    this.#reviewRulesChanged(before, `PR 리뷰 규칙 스킬 '${v.name}' 저장`);
     return v.name;
   }
 
   delete(name: string): boolean {
+    const before = this.#reviewRuleParts().parts;
     const removed = this.#store.delete(name);
     this.#reload();
+    this.#reviewRulesChanged(before, `PR 리뷰 규칙 스킬 '${name}' 삭제`);
     return removed;
+  }
+
+  #reviewRulesChanged(before: readonly string[], what: string): void {
+    const after = new Set(this.#reviewRuleParts().parts);
+    if (before.some((part) => !after.has(part))) {
+      this.#onReviewRulesChange?.(what);
+    }
   }
 
   /**
@@ -126,15 +149,27 @@ export class SkillService {
    * 싣지 않은 규칙은 검토되지 않는다 — 로그에 이름을 남긴다. 규칙은 짧게 쓴다.
    */
   reviewRules(): string | null {
-    const skills = this.#cache.filter((s) => appliesTo(s, REVIEW_STAGE));
-    if (skills.length === 0) {
+    const { parts, dropped, cut } = this.#reviewRuleParts();
+    if (parts.length === 0) {
       return null;
     }
+    if (cut !== null) {
+      log.warn(`PR 리뷰 규칙 스킬 '${cut}' 이 상한(${REVIEW_RULES_MAX}자)을 넘어 앞부분만 실었습니다.`);
+    }
+    if (dropped.length > 0) {
+      log.warn(`PR 리뷰 규칙이 상한(${REVIEW_RULES_MAX}자)을 넘어 스킬 ${dropped.length}개를 싣지 않았습니다: ${dropped.join(', ')}`);
+    }
+    return parts.join('\n\n');
+  }
+
+  /** {@link reviewRules} 가 싣는 절들(로그 없이 — 저장·삭제 전후를 견줄 때도 쓴다). `cut` = 상한을 넘어 잘라 실은 첫 스킬의 이름. */
+  #reviewRuleParts(): { parts: string[]; dropped: string[]; cut: string | null } {
     const parts: string[] = [];
     const dropped: string[] = [];
+    let cut: string | null = null;
     let size = 0;
     let full = false;
-    for (const s of skills) {
+    for (const s of this.#cache.filter((x) => appliesTo(x, REVIEW_STAGE))) {
       const part = `## ${s.name}\n${s.body.trim()}`;
       const next = size + (parts.length === 0 ? 0 : 2) + part.length;
       if (!full && next <= REVIEW_RULES_MAX) {
@@ -145,15 +180,12 @@ export class SkillService {
       full = true;
       if (parts.length === 0) {
         parts.push(part.slice(0, REVIEW_RULES_MAX));
-        log.warn(`PR 리뷰 규칙 스킬 '${s.name}' 이 상한(${REVIEW_RULES_MAX}자)을 넘어 앞부분만 실었습니다.`);
+        cut = s.name;
       } else {
         dropped.push(s.name);
       }
     }
-    if (dropped.length > 0) {
-      log.warn(`PR 리뷰 규칙이 상한(${REVIEW_RULES_MAX}자)을 넘어 스킬 ${dropped.length}개를 싣지 않았습니다: ${dropped.join(', ')}`);
-    }
-    return parts.join('\n\n');
+    return { parts, dropped, cut };
   }
 
   file(name: string): string {

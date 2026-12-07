@@ -68,6 +68,9 @@ test('TC-046 프로젝트 설정: 제안으로 개발 브랜치를 정하고 검
       envVerifyCommand: null,
       error: null,
       mergeMethod: null, // like the server: null is auto
+      autoMergeDeploy: false,
+      devBranchSaved: saved.devBranch !== undefined,
+      deployGuessed: saved.deployBranch === undefined,
     });
   });
 

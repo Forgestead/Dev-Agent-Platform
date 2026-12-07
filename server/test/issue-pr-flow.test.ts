@@ -1366,10 +1366,23 @@ describe('PR 수정: CI 실패(S11)', () => {
 
     const h2 = setup();
     await toCiWait(h2);
-    h2.git.failing.set('commitAndPushFollowUp', new Error('rejected (non-fast-forward)'));
+    h2.git.failing.set('pushFollowUp', new Error('rejected (non-fast-forward)'));
     h2.agent.script.push(FIXED);
     await failCi(h2);
     expect(h2.session(1)).toMatchObject({ state: 'MERGE_WAIT', headSha: SHA1, waitReason: '푸시 실패: rejected (non-fast-forward) — 커밋을 풀어 변경을 작업트리에 남김' });
+    // C7(가): 봇의 SHA 는 푸시 전에 적었고 실패해도 빼지 않는다 — 원격이 받았는데 응답만 잃었으면 그 head 를 봇의 것으로 읽는다
+    expect(JSON.parse(h2.session(1).pushedShas)).toEqual([SHA1, fakeSha(2)]);
+    expect(h2.git.lastSha).toBe(SHA1); // 커밋은 풀렸다
+
+    // 커밋을 만들지 못한 것은 푸시 실패로 적지 않는다(PR #33 리뷰) — 올리지 않았고 봇의 SHA 도 적지 않는다
+    const h3 = setup();
+    await toCiWait(h3);
+    h3.git.failing.set('commitFollowUp', new Error('pre-commit hook failed'));
+    h3.agent.script.push(FIXED);
+    await failCi(h3);
+    expect(h3.session(1)).toMatchObject({ state: 'MERGE_WAIT', headSha: SHA1, waitReason: '커밋 실패: pre-commit hook failed — 올리지 않음, 변경은 작업트리에 남김' });
+    expect(JSON.parse(h3.session(1).pushedShas)).toEqual([SHA1]);
+    expect(h3.git.calls.some((c) => c.startsWith('pushFollowUp'))).toBe(false);
   });
 
   test('맞춰 보니 다른 커밋이 들어와 있으면 그 위에 덮어 올리지 않고 사람에게', async () => {
@@ -1426,7 +1439,7 @@ describe('PR 수정: CI 실패(S11)', () => {
     await failCi(h);
     expect(h.session(1)).toMatchObject({ state: 'DONE', mergeKind: 'unexpected', mergeSha: 'd'.repeat(40) });
     expect(h.agent.killed).toContain('agent-session-1');
-    expect(h.git.calls.some((c) => c.startsWith('commitAndPushFollowUp'))).toBe(false);
+    expect(h.git.calls.some((c) => c.startsWith('commitFollowUp'))).toBe(false);
     expect(states(h).slice(-2)).toEqual(['PR_FIXING → MERGING', 'MERGING → DONE']);
   });
 });
@@ -1925,7 +1938,7 @@ describe('PR 단계의 중단·재기동·한도(S13)', () => {
     await check(h);
     expect(h.session(1)).toMatchObject({ state: 'ABORTED', lastError: '사용자 요청(대시보드)' });
     expect(h.agent.killed).toContain('agent-session-1');
-    expect(h.git.calls.some((c) => c.startsWith('commitAndPushFollowUp'))).toBe(false);
+    expect(h.git.calls.some((c) => c.startsWith('commitFollowUp'))).toBe(false);
     expect(h.git.calls.filter((c) => c.startsWith('syncToRemote'))).toEqual(['syncToRemote fix/1']); // 수정 전 맞춤 하나뿐
     expect(existsSync(h.git.sessionDir('acme/shop', 1))).toBe(false);
     expect(h.log(1).some((l) => l.includes('PR 수정 멈춤'))).toBe(false); // 병합 대기로 가지 않았다
@@ -2110,6 +2123,86 @@ describe('PR 단계의 중단·재기동·한도(S13)', () => {
     await check(h);
     expect(h.session(merging.id)).toMatchObject({ state: 'DONE', mergeKind: 'human_github' });
     expect(h.session(tried.id)).toMatchObject({ state: 'DONE', mergeKind: 'human_button' });
+  });
+
+  test('C7(가): 봇의 SHA 를 적고 푸시한 뒤 head 를 옮기기 전에 끊겼으면 다음 확인이 그 head 를 봇의 것으로 이어 간다', async () => {
+    // 기록 뒤·푸시 뒤 재기동: PR_FIXING → 병합 대기(재시작) → 확인이 GitHub head X(봇이 적어 둔 것)를 보고 head 를 옮겨 다시 알린다
+    const h = setup();
+    await toCiWait(h);
+    const x = fakeSha(2);
+    const s = h.session(1);
+    Object.assign(s, { state: 'PR_FIXING', pushedShas: JSON.stringify([SHA1, x]) });
+    h.sessions.update(s);
+    h.github.setPr(1, { headRefOid: x, checks: [ciRun('test', null)] });
+    h.git.changed = [];
+    await h.service.start();
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', headSha: SHA1 });
+    const waits = h.sent.filter((m) => m.wait !== null).length;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', headSha: x, ciState: 'pending', waitReason: '봇의 커밋(abc1235)이 올라가 있음 — CI 를 다시 봅니다' });
+    expect(JSON.parse(h.session(1).pushedShas)).toEqual([SHA1, x]); // 다른 커밋으로 읽지 않았다
+    const wait = h.sent.filter((m) => m.wait !== null);
+    expect(wait).toHaveLength(waits + 1); // 같은 상태로 다시 — 새 head 의 버튼으로 다시 알린다
+    expect(wait.at(-1)!.wait).toMatchObject({ state: 'MERGE_WAIT', sha: x });
+    expect(h.log(1)).toContain('REMOTE 봇이 올린 커밋 abc1235 이(가) PR head — head 를 옮기고 CI 를 처음부터 봅니다');
+
+    // 다음 확인(10분 뒤): 그 head 의 CI 가 통과하면 CI 까닭이라 통과로 고쳐 쓴다(리뷰는 다시 돌리지 않는다)
+    h.github.setPr(1, { checks: [ciRun('test', 'SUCCESS')] });
+    h.clock.now += 11 * 60_000;
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', headSha: x, ciState: 'success', waitReason: REASON_CI_PASSED });
+
+    // CI 확인 중이면 head 를 옮기고 CI 를 처음부터 — 병합 대기로 가지 않는다
+    const h2 = setup();
+    await toCiWait(h2);
+    const s2 = h2.session(1);
+    s2.pushedShas = JSON.stringify([SHA1, x]);
+    h2.sessions.update(s2);
+    h2.github.setPr(1, { headRefOid: x, checks: [ciRun('test', 'FAILURE')] });
+    await check(h2);
+    expect(h2.session(1)).toMatchObject({ state: 'CI_WAIT', headSha: x, ciState: 'pending', ciDetail: null, waitReason: null });
+    expect(h2.agent.requests.filter((r) => r.stage === 'FIX')).toHaveLength(1); // 그 응답의 체크로 고치러 가지 않았다(처음 수정 하나뿐)
+    h2.github.setPr(1, { checks: [ciRun('test', 'SUCCESS')] });
+    await check(h2);
+    expect(h2.session(1)).toMatchObject({ state: 'MERGE_WAIT', headSha: x, waitReason: REASON_REVIEW_OFF });
+
+    // 봇이 앞에 올린 SHA 로 돌아간 head(누가 되돌림·반영 전)는 지금처럼 판정하지 않는다
+    const h3 = setup();
+    await toCiWait(h3);
+    const s3 = h3.session(1);
+    Object.assign(s3, { headSha: x, pushedShas: JSON.stringify([SHA1, x]) });
+    h3.sessions.update(s3);
+    h3.github.setPr(1, { headRefOid: SHA1, checks: [ciRun('test', 'SUCCESS')] });
+    await check(h3);
+    expect(h3.session(1)).toMatchObject({ state: 'CI_WAIT', headSha: x });
+  });
+
+  test('C7(가): 봇의 SHA 를 적은 뒤 푸시 전에 끊겼으면 원격 head 는 그대로 — 적어 둔 SHA 는 해가 없다', async () => {
+    const h = setup();
+    await toCiWait(h);
+    const s = h.session(1);
+    Object.assign(s, { state: 'PR_FIXING', pushedShas: JSON.stringify([SHA1, fakeSha(2)]) });
+    h.sessions.update(s);
+    h.git.changed = ['A.java'];
+    await h.service.start();
+    h.github.setPr(1, { checks: [ciRun('test', 'SUCCESS')] });
+    await check(h);
+    expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', headSha: SHA1, waitReason: '재시작으로 수정이 끊김 — 안 올린 변경: A.java' });
+    expect(h.log(1).some((l) => l.includes('봇이 올린 커밋'))).toBe(false);
+  });
+
+  test('C7(가): 커밋한 사이 중단되면 올리지 않는다 — 봇의 SHA 도 적지 않는다', async () => {
+    const h = setup();
+    await toCiWait(h);
+    h.agent.script.push(editing(h.git, ['A.java'], result('## 변경 요약\n- 고침')));
+    h.git.before.set('commitFollowUp', async () => {
+      await h.service.abortSession(1);
+    });
+    await failCi(h);
+    expect(h.session(1).state).toBe('ABORTED');
+    expect(h.git.calls.some((c) => c.startsWith('pushFollowUp'))).toBe(false);
+    expect(JSON.parse(h.session(1).pushedShas)).toEqual([SHA1]);
+    expect(h.log(1)).toContain('INFO 커밋 abc1235 은(는) 만들었지만 그 사이 중단·종료 — 올리지 않음');
   });
 
   test('병합 뒤 정리가 재기동으로 끊겼으면 적어 둔 판정을 두고 이슈 코멘트를 다시 달지 않는다', async () => {

@@ -8,6 +8,7 @@ import {
   MAX_PROJECTS,
   MAX_REQUEST_PATHS,
   PROJECT_CACHE_MS,
+  projectPolicyChanges,
   REPO_FAILURE_CACHE_MS,
   type ProjectsGitHub,
   type RepoListResult,
@@ -905,5 +906,188 @@ describe('대상 프로젝트 — 개발·배포 브랜치(설계서 4절)', () 
     expect(projects.mergeMethod('me/app')).toBeNull();
     expect(projectSettingsOf(settings, 'me/app')).toEqual({ devBranch: 'develop', verifyCommand: './gradlew test' });
     expect(projects.branchSettings()).toEqual({ 'me/app': { devBranch: 'develop' } });
+  });
+
+  test('개발 = 배포 자동 병합(autoMergeDeploy): 기본 꺼짐, 저장 함수로만 켜고 끄고, 브랜치만 저장해도 남는다', async () => {
+    store('me/app');
+    stubProject('me/app', 1);
+    server.on('GET /repos/me/app/branches/develop', branchOk('develop'));
+    expect(projects.autoMergeDeploy('me/app')).toBe(false);
+    expect(await projects.saveSettings('other/x', { autoMergeDeploy: true })).toEqual({ ok: false, result: "'other/x' 는 대상 프로젝트가 아닙니다." });
+    expect(await projects.saveSettings('me/app', { autoMergeDeploy: null })).toEqual({ ok: false, result: '바꿀 값이 없습니다.' });
+
+    expect((await projects.saveSettings('ME/APP', { autoMergeDeploy: true })).ok).toBe(true);
+    expect(projects.autoMergeDeploy('/Me/App/')).toBe(true);
+    expect(server.requests.some((r) => r.pathAndQuery.includes('/branches/'))).toBe(false); // 브랜치를 묻지 않는다
+    // 브랜치·검사 명령만 저장해도 남는다
+    expect((await projects.saveSettings('me/app', { devBranch: 'develop', verifyCommand: 'make test' })).ok).toBe(true);
+    expect(projectSettingsOf(settings, 'me/app')).toEqual({ devBranch: 'develop', verifyCommand: 'make test', autoMergeDeploy: true });
+    expect((await projects.saveSettings('me/app', { autoMergeDeploy: false })).ok).toBe(true);
+    expect(projects.autoMergeDeploy('me/app')).toBe(false);
+    expect(projectSettingsOf(settings, 'me/app')).toEqual({ devBranch: 'develop', verifyCommand: 'make test' });
+  });
+
+  test('묶음: autoMergeDeploy 는 내보내지 않고, 가져오기가 지우지도 켜지도 않는다', async () => {
+    store('me/app', 'me/lib');
+    stubProject('me/app', 1);
+    stubProject('me/lib', 2);
+    writeProjectSettings(settings, 'me/app', { devBranch: 'develop', autoMergeDeploy: true });
+    expect(projects.branchSettings()).toEqual({ 'me/app': { devBranch: 'develop' } });
+
+    server.on('GET /repos/me/app/branches/release', branchOk('release'));
+    server.on('GET /repos/me/lib/branches/release', branchOk('release'));
+    const note = await projects.mergeBranchSettings({
+      'me/app': { deployBranch: 'release', autoMergeDeploy: false },
+      'me/lib': { deployBranch: 'release', autoMergeDeploy: true },
+    });
+    expect(note).toBe('프로젝트 설정 2 · 거부 0');
+    expect(projectSettingsOf(settings, 'me/app')).toEqual({ devBranch: 'develop', deployBranch: 'release', autoMergeDeploy: true });
+    expect(projectSettingsOf(settings, 'me/lib')).toEqual({ deployBranch: 'release' });
+    expect(projects.autoMergeDeploy('me/lib')).toBe(false);
+  });
+
+  test('브랜치 근거(branchBasis): 저장값이면 GitHub 를 부르지 않고, 아니면 devBranch·deployBranch 와 같은 값에 표시를 단다', async () => {
+    store('me/app', 'me/d');
+    writeProjectSettings(settings, 'me/app', { devBranch: 'develop', deployBranch: 'release' });
+    expect(await projects.branchBasis('Me/App')).toEqual({ dev: 'develop', devSaved: true, deploy: 'release', deployGuessed: false });
+    expect(server.requests).toHaveLength(0);
+
+    // 개발 브랜치를 정하지 않음 → 저장소 기본 브랜치, 배포는 찾아낸 값(기본 브랜치 develop → main 이 있다)
+    server.on('GET /repos/me/d', repoWithDefault('me/d', 9, 'develop'));
+    server.on('GET /repos/me/d/branches/main', branchOk('main'));
+    const basis = await projects.branchBasis('me/d');
+    expect(basis).toEqual({ dev: 'develop', devSaved: false, deploy: 'main', deployGuessed: true });
+    expect(basis.dev).toBe(await projects.devBranch('me/d'));
+    expect(basis.deploy).toBe(await projects.deployBranch('me/d'));
+
+    // 배포만 저장했으면 개발 브랜치를 위해서만 저장소 정보를 읽는다
+    writeProjectSettings(settings, 'me/d', { deployBranch: 'main' });
+    expect(await projects.branchBasis('me/d')).toEqual({ dev: 'develop', devSaved: false, deploy: 'main', deployGuessed: false });
+  });
+
+  test('브랜치 근거: 저장소 정보·배포 브랜치 찾기를 읽지 못하면 던진다(기본 브랜치로 물러서지 않는다)', async () => {
+    store('me/down', 'me/half');
+    server.on('GET /repos/me/down', json(500, '{"message":"down"}'));
+    await expect(projects.branchBasis('me/down')).rejects.toThrow();
+    // 개발 브랜치는 저장돼 있어도 배포 브랜치를 찾지 못하면 던진다
+    writeProjectSettings(settings, 'me/half', { devBranch: 'develop' });
+    server.on('GET /repos/me/half', repoWithDefault('me/half', 3, 'develop'));
+    server.on('GET /repos/me/half/branches/main', json(500, '{"message":"down"}'));
+    await expect(projects.branchBasis('me/half')).rejects.toThrow();
+  });
+
+  test('설정 조회(settingsView): autoMergeDeploy·devBranchSaved·deployGuessed 를 실제 값으로, 읽지 못해도 저장값에서', async () => {
+    store('me/app', 'me/down');
+    stubProject('me/app', 1);
+    writeProjectSettings(settings, 'me/app', { devBranch: 'develop', autoMergeDeploy: true });
+    const view = await projects.settingsView('me/app', () => null);
+    expect({ a: view.autoMergeDeploy, d: view.devBranchSaved, g: view.deployGuessed, deploy: view.deployBranch, error: view.error }).toEqual({
+      a: true,
+      d: true,
+      g: true,
+      deploy: 'main',
+      error: null,
+    });
+    writeProjectSettings(settings, 'me/app', { deployBranch: 'main' });
+    const saved = await projects.settingsView('me/app', () => null);
+    expect({ a: saved.autoMergeDeploy, d: saved.devBranchSaved, g: saved.deployGuessed }).toEqual({ a: false, d: false, g: false });
+
+    server.on('GET /repos/me/down', json(500, '{"message":"down"}'));
+    writeProjectSettings(settings, 'me/down', { devBranch: 'develop', autoMergeDeploy: true });
+    const down = await projects.settingsView('me/down', () => null);
+    expect(down.error).toStartWith('GitHub 에서 저장소 정보를 읽지 못했습니다');
+    expect({ a: down.autoMergeDeploy, d: down.devBranchSaved, g: down.deployGuessed }).toEqual({ a: true, d: true, g: true });
+  });
+});
+
+describe('대상 프로젝트 — 자동 병합 관문에 닿는 설정 변경(3.7.0)', () => {
+  type Call = { project: string; changes: readonly string[]; via: string };
+  function watch(): Call[] {
+    const calls: Call[] = [];
+    projects.setOnPolicyChange((changes, via) => {
+      for (const c of changes) {
+        calls.push({ project: c.project, changes: c.changes, via });
+      }
+    });
+    return calls;
+  }
+
+  test('projectPolicyChanges: 바뀐 브랜치·검사 명령·켬만, 명령의 글은 싣지 않는다', () => {
+    expect(projectPolicyChanges({}, {})).toEqual([]);
+    expect(projectPolicyChanges({ devBranch: 'develop', mergeMethod: 'merge' }, { devBranch: 'develop', mergeMethod: 'squash' })).toEqual([]);
+    expect(projectPolicyChanges({}, { devBranch: 'develop', deployBranch: 'release', verifyCommand: 'echo 비밀', autoMergeDeploy: true })).toEqual([
+      '개발 브랜치 (기본 브랜치) → develop',
+      '배포 브랜치 (자동) → release',
+      '검사 명령 정함',
+      '배포 브랜치로도 자동 병합 꺼짐 → 켬',
+    ]);
+    expect(projectPolicyChanges({ devBranch: 'develop', deployBranch: 'release', verifyCommand: 'a' }, { verifyCommand: 'b' })).toEqual([
+      '개발 브랜치 develop → (기본 브랜치)',
+      '배포 브랜치 release → (자동)',
+      '검사 명령 바뀜',
+    ]);
+    expect(projectPolicyChanges({ verifyCommand: 'a', autoMergeDeploy: true }, {})).toEqual(['검사 명령 지움(.env·자동 감지로)']); // 끄는 것은 약하게 하지 않는다
+  });
+
+  test('화면 저장: 실제로 바뀐 것만 한 번, 같은 값·병합 방식·끄기는 부르지 않는다', async () => {
+    store('me/app');
+    stubProject('me/app', 1);
+    server.on('GET /repos/me/app/branches/develop', branchOk('develop'));
+    const calls = watch();
+
+    await projects.saveSettings('me/app', { devBranch: 'develop', verifyCommand: 'make test' });
+    await projects.saveSettings('me/app', { devBranch: 'develop', verifyCommand: 'make test' }); // 같은 값
+    await projects.saveSettings('me/app', { mergeMethod: 'squash' });
+    await projects.saveSettings('me/app', { autoMergeDeploy: true });
+    await projects.saveSettings('me/app', { autoMergeDeploy: false });
+    expect(await projects.saveSettings('me/app', { devBranch: 'nope' })).toMatchObject({ ok: false }); // 거부된 저장(없는 브랜치)
+
+    expect(calls).toEqual([
+      { project: 'me/app', changes: ['개발 브랜치 (기본 브랜치) → develop', '검사 명령 정함'], via: 'settings' },
+      { project: 'me/app', changes: ['배포 브랜치로도 자동 병합 꺼짐 → 켬'], via: 'settings' },
+    ]);
+  });
+
+  test('부를 때는 이미 저장돼 있다(같은 동기 구간 — 정책 시각보다 쓰기가 먼저)', async () => {
+    store('me/app');
+    stubProject('me/app', 1);
+    server.on('GET /repos/me/app/branches/release', branchOk('release'));
+    let seen: string | undefined;
+    projects.setOnPolicyChange(() => {
+      seen = projectSettingsOf(settings, 'me/app').deployBranch;
+    });
+    await projects.saveSettings('me/app', { deployBranch: 'release' });
+    expect(seen).toBe('release');
+  });
+
+  test('구성 묶음: 바뀐 항목마다 via=bundle, 받지 않은 항목·같은 값은 부르지 않는다', async () => {
+    store('me/app', 'me/lib');
+    stubProject('me/app', 1);
+    stubProject('me/lib', 2);
+    writeProjectSettings(settings, 'me/lib', { devBranch: 'develop' });
+    server.on('GET /repos/me/app/branches/release', branchOk('release'));
+    server.on('GET /repos/me/lib/branches/develop', branchOk('develop'));
+    const calls = watch();
+
+    const note = await projects.mergeBranchSettings({
+      'me/app': { deployBranch: 'release', autoMergeDeploy: true },
+      'me/lib': { devBranch: 'develop' },
+      'me/other': { devBranch: 'develop' },
+    });
+
+    expect(note).toBe('프로젝트 설정 2 · 거부 1');
+    expect(calls).toEqual([{ project: 'me/app', changes: ['배포 브랜치 (자동) → release'], via: 'bundle' }]);
+  });
+
+  test('개발 브랜치 자동 감지: via=detect 로 부른다, 찾지 못하면 부르지 않는다', async () => {
+    stubProject('me/new', 5);
+    stubProject('me/plain', 6);
+    server.on('GET /repos/me/new/branches/develop', branchOk('develop'));
+    const calls = watch();
+
+    await projects.addProjectChecked('me/new', false);
+    await projects.addProjectChecked('me/plain', false);
+
+    expect(calls).toEqual([{ project: 'me/new', changes: ['개발 브랜치 (기본 브랜치) → develop'], via: 'detect' }]);
   });
 });

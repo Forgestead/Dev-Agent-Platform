@@ -5,6 +5,8 @@ import { api } from '../../lib/api.ts';
 import { useOnShow } from '../../lib/changes.ts';
 import { Gear } from '../../ui/icons.tsx';
 import { toast } from '../../ui/toast.tsx';
+import { AutoMergeSection } from './AutoMerge.tsx';
+import { rangeValue } from './auto-merge.ts';
 
 /**
  * 리뷰 확인 자동이 돌지 않는 설치의 안내(PASS 판정이 생기지 않는다). 둘 다 켜져 있으면 null.
@@ -43,21 +45,15 @@ export function reviewLevelNote(level: string): string {
   return 'low — 바뀐 줄의 버그만 봅니다. 시험 파일과 CLAUDE.md 는 보지 않습니다(시험 파일만 바뀐 PR 은 그 회차만 medium 으로 돕니다).';
 }
 
-/** 숫자 칸의 값: 정수이고 [min, max] 안이면 그 수, 아니면 null(서버도 같은 범위를 본다 — 정한 것 (ab)). */
-export function rangeValue(raw: string, min: number, max: number): number | null {
-  const t = raw.trim();
-  if (!/^\d+$/.test(t)) {
-    return null;
-  }
-  const n = Number(t);
-  return n >= min && n <= max ? n : null;
-}
+// 숫자 칸의 값 읽기는 자동 병합 절과 함께 쓴다(`auto-merge.ts` — 두 파일이 서로 가져오지 않게 그쪽에 둔다)
+export { rangeValue };
 
 /**
  * 「이슈 자동화」 구획: Draft PR 을 올리기 전의 두 확인(설계·리뷰)을 조건이 맞을 때 묻지 않고 넘긴다(바로 저장, 기본 꺼짐).
  * 검증이나 독립 리뷰어가 꺼진 설치는 PASS 판정이 생기지 않아 리뷰 확인 자동이 돌지 않는다고 알린다.
  * PR 뒤 자동화(켜기·CI 대기 상한·CI 수정 반복 상한·병합 뒤 브랜치 지우기, 3.5.0): 켜고 끄기는 바로 저장, 숫자는 「숫자 저장」.
  * PR 리뷰(3.6.0): 리뷰 수준(끔·low·medium — 고르면 바로 저장)과 리뷰 수정 반복 상한(0~5 — 「숫자 저장」의 세 번째 숫자).
+ * 자동 병합(3.7.0): `AutoMerge.tsx` 의 절 — 저장은 이 카드의 `act` 로 한다(바쁨·조회 순번을 함께 쓴다).
  * 다른 브라우저 탭에서 바꿨을 수 있으니 다시 보일 때 다시 읽는다.
  */
 export function AutomationCard({ reload }: { readonly reload: number }) {
@@ -167,6 +163,22 @@ export function AutomationCard({ reload }: { readonly reload: number }) {
     void load(true);
   };
 
+  /** 자동 병합 절의 저장: 바쁨 표시 · 앞서 나간 조회 버리기 · 저장 뒤 다시 읽기(그 절의 입력칸은 절이 스스로 채운다) */
+  const act = async (fn: () => Promise<void>) => {
+    if (busy || info === null) {
+      return;
+    }
+    setBusy(true);
+    seq.current += 1;
+    try {
+      await fn();
+    } catch {
+      toast('저장 실패', 'err');
+    }
+    setBusy(false);
+    void load();
+  };
+
   /** 숫자 칸의 Enter = 숫자 저장(한글 조합을 끝내는 Enter 는 건너뛴다) */
   const onNumKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
@@ -223,7 +235,8 @@ export function AutomationCard({ reload }: { readonly reload: number }) {
         PR 뒤 자동화
         <small className="hint">
           켜면 PR 을 Draft 가 아닌 일반 PR 로 올리고(리뷰 요청·팀 알림이 바로 갑니다) CI 를 지켜봅니다 — 실패하면 같은 수정 세션이 고쳐 커밋을 더하고, 통과하면 PR 을
-          리뷰한 뒤(아래 리뷰 수준이 「끔」이면 리뷰 없이) 병합 대기로 알립니다. 병합은 사람이 합니다(에이전트 화면의 「병합」 버튼·메신저 「병합」). 다음에 PR 을 올리는 세션부터 적용
+          리뷰한 뒤(아래 리뷰 수준이 「끔」이면 리뷰 없이) 병합 대기로 알립니다. 병합은 사람이 합니다(에이전트 화면의 「병합」 버튼·메신저 「병합」) — 아래 「자동 병합」을
+          켜면 조건을 모두 지난 PR 은 봇이 병합합니다. 다음에 PR 을 올리는 세션부터 적용
         </small>
       </label>
       {prNote === null ? null : (
@@ -302,6 +315,7 @@ export function AutomationCard({ reload }: { readonly reload: number }) {
         <small className="hint">저장소의 「병합 뒤 브랜치 자동 삭제」가 켜져 있으면 GitHub 이 지웁니다</small>
       </label>
       <div className="hint">CI 를 읽으려면 GitHub 토큰에 Checks·Actions·Commit statuses 읽기 권한이 있어야 합니다 — 설정 → 시스템의 설치 점검(GitHub)이 알려 줍니다.</div>
+      <AutoMergeSection info={info} busy={busy} act={act} />
     </section>
   );
 }

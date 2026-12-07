@@ -12,10 +12,21 @@ import {
   maskSecrets,
   isReviewConfigPath,
   isTestPath,
+  REASON_AUTO_MERGE_HEAD,
+  REASON_AUTO_MERGE_UNKNOWN,
+  REASON_AUTO_TRIED_PASSED,
   REASON_CI_PASSED,
+  REASON_LOCAL_AUTO_TRIED_PASSED,
+  REASON_LOCAL_OBSERVE_WOULD_MERGE,
   REASON_LOCAL_REVIEW_OFF,
   REASON_LOCAL_REVIEW_PASSED,
   REASON_LOCAL_TRIED_PASSED,
+  REASON_OBSERVE_WOULD_MERGE,
+  reasonAutoMergeError,
+  reasonAutoMergeFailed,
+  reasonBotHeadMoved,
+  reasonGateHeld,
+  reasonObserveHold,
   REASON_REVIEW_EMPTY,
   REASON_REVIEW_OFF,
   REASON_REVIEW_PASSED,
@@ -494,6 +505,10 @@ describe('PR 리뷰의 글(3.6.0)', () => {
       'src/a.spec.tsx',
       'src\\Test\\A.java',
       './test/a.js',
+      'src/__mocks__/fs.ts',
+      'src/__snapshots__/a.tsx.snap',
+      'ui/Button.snap',
+      'src/__fixtures__/a.json',
     ]) {
       expect([p, isTestPath(p)]).toEqual([p, true]);
     }
@@ -636,8 +651,8 @@ describe('PR 리뷰의 글(3.6.0)', () => {
   test('리뷰에서 나온 병합 대기 까닭', () => {
     expect(REASON_REVIEW_OFF).toBe('CI 통과 — 리뷰 꺼짐, 사람 확인');
     expect(REASON_LOCAL_REVIEW_OFF).toBe('검사 명령 통과(CI 없음) — 리뷰 꺼짐, 사람 확인');
-    expect(REASON_REVIEW_PASSED).toBe('CI·리뷰 통과 — 자동 병합 미구현, 사람 확인');
-    expect(REASON_LOCAL_REVIEW_PASSED).toBe('검사 명령·리뷰 통과(CI 없음) — 자동 병합 미구현, 사람 확인');
+    expect(REASON_REVIEW_PASSED).toBe('CI·리뷰 통과 — 자동 병합 꺼짐, 사람 확인');
+    expect(REASON_LOCAL_REVIEW_PASSED).toBe('검사 명령·리뷰 통과(CI 없음) — 자동 병합 꺼짐, 사람 확인');
     expect(REASON_CI_PASSED).toBe('CI 통과(늦게 끝남) — 리뷰 안 함, 사람 확인');
     expect(REASON_REVIEW_EMPTY).toBe('리뷰할 변경이 없음');
     expect(REASON_REVIEW_REPEAT).toBe('같은 리뷰 지적에 앞서 반박함 — 사람 판단');
@@ -693,6 +708,70 @@ describe('PR 리뷰의 글(3.6.0)', () => {
     expect([reasonTriedFailed(['test']), reasonTriedFailed([], true), REASON_TRIED_PASSED, reasonFixMax(2), null].map((r) => isTriedFailedReason(r))).toEqual([true, true, false, false, false]);
     // 병합 대기 알림은 까닭에 「실패」가 들어도 wait
     expect(issueLevel(`병합 대기 acme/shop#1: ${reasonTriedFailed(['test'])}`)).toBe('wait');
+  });
+
+  test('자동 병합 관문의 까닭(3.7.0): 글과 분류', () => {
+    expect(REASON_OBSERVE_WOULD_MERGE).toBe('CI·리뷰 통과 — 관찰 모드: 자동이었다면 병합, 사람 확인');
+    expect(REASON_LOCAL_OBSERVE_WOULD_MERGE).toBe('검사 명령·리뷰 통과(CI 없음) — 관찰 모드: 자동이었다면 병합, 사람 확인');
+    expect(reasonObserveHold(['위험 규칙', '브레이크'])).toBe('CI·리뷰 통과 — 관찰 모드: 자동이었다면 보류(위험 규칙, 브레이크), 사람 확인');
+    expect(reasonObserveHold(['위험 규칙'], true)).toBe('검사 명령·리뷰 통과(CI 없음) — 관찰 모드: 자동이었다면 보류(위험 규칙), 사람 확인');
+    expect(reasonGateHeld(['관문 평가 오류'])).toBe('CI·리뷰 통과 — 자동 병합 보류(관문 평가 오류), 사람 확인');
+    expect(reasonGateHeld(['a', 'b', 'c', 'd', 'e', 'f'], true)).toBe('검사 명령·리뷰 통과(CI 없음) — 자동 병합 보류(a, b, c, d, e 외 1개), 사람 확인');
+    expect(REASON_AUTO_TRIED_PASSED).toBe('CI 통과 — 자동 병합을 시도한 커밋이라 다시 하지 않음, 사람 확인');
+    expect(REASON_LOCAL_AUTO_TRIED_PASSED).toBe('검사 명령 통과(CI 없음) — 자동 병합을 시도한 커밋이라 다시 하지 않음, 사람 확인');
+    expect(REASON_AUTO_MERGE_UNKNOWN).toBe('자동 병합의 결과를 모름 — 사람 확인');
+    expect(REASON_AUTO_MERGE_HEAD).toBe('자동 병합 직전에 PR 이 바뀜 — 사람 확인');
+    expect(reasonAutoMergeFailed(422, 'Base branch was modified')).toBe('자동 병합을 GitHub 이 거부함(422: Base branch was modified) — 사람 확인');
+    expect(reasonAutoMergeFailed(405, '')).toBe('자동 병합을 GitHub 이 거부함(405) — 사람 확인(병합 방식·브랜치 보호·승인 조건)');
+    expect(reasonAutoMergeError('boom')).toBe('자동 병합 처리 중 오류: boom — 사람 확인(병합됐는지는 다음 확인이 봅니다)');
+    expect(reasonBotHeadMoved('a'.repeat(40))).toBe('봇의 커밋(aaaaaaa)이 올라가 있음 — CI 를 다시 봅니다');
+    // 관문의 통과 계열은 「통과로 알린 까닭」이고 CI 까닭이다(늦은 실패는 다시 알리고, 여전히 통과면 그대로 둔다)
+    for (const r of [
+      REASON_OBSERVE_WOULD_MERGE,
+      REASON_LOCAL_OBSERVE_WOULD_MERGE,
+      reasonObserveHold(['위험 규칙']),
+      reasonObserveHold(['위험 규칙'], true),
+      reasonGateHeld(['브레이크']),
+      reasonGateHeld(['브레이크'], true),
+      REASON_AUTO_TRIED_PASSED,
+      REASON_LOCAL_AUTO_TRIED_PASSED,
+    ]) {
+      expect([r, isPassedReason(r), isCiReason(r)]).toEqual([r, true, true]);
+    }
+    // 봇의 커밋을 따라간 까닭은 CI 까닭이지만 통과는 아니다(새 커밋의 CI 결과가 나오면 고쳐 쓴다)
+    expect([isPassedReason(reasonBotHeadMoved('b'.repeat(40))), isCiReason(reasonBotHeadMoved('b'.repeat(40)))]).toEqual([false, true]);
+    // 자동 병합의 실패 까닭은 CI 까닭이 아니다(CI 가 바뀌어도 글을 그대로 둔다)
+    for (const r of [REASON_AUTO_MERGE_UNKNOWN, REASON_AUTO_MERGE_HEAD, reasonAutoMergeFailed(405, 'x'), reasonAutoMergeError('x')]) {
+      expect([r, isPassedReason(r), isCiReason(r)]).toEqual([r, false, false]);
+    }
+    // 병합 대기 알림은 관문 까닭에도 wait
+    for (const r of [reasonObserveHold(['CI 통과']), reasonGateHeld(['관문 평가 오류']), REASON_AUTO_MERGE_UNKNOWN, reasonAutoMergeFailed(422, '실패')]) {
+      expect(issueLevel(`병합 대기 acme/shop#1: ${r}`)).toBe('wait');
+    }
+  });
+
+  test('병합 대기 알림의 관문 줄은 덧붙임 다음, 제목 앞에 싣는다(첫 줄에는 넣지 않는다)', () => {
+    const info = {
+      ref: 'acme/shop#1',
+      title: '주문 오류',
+      reason: reasonObserveHold(['위험 규칙']),
+      prUrl: 'https://github.com/acme/shop/pull/101',
+      headSha: 'a'.repeat(40),
+      base: 'develop',
+      mergeState: 'CLEAN',
+      port: 8777,
+      sessionId: 1,
+    };
+    const lines = mergeWaitText({ ...info, note: '덧붙임', gate: ['자동 병합 관문(관찰): 자동이었다면 보류', '· 위험 규칙 — 위험 경로: Makefile', ''] }).split('\n');
+    expect(lines.slice(0, 5)).toEqual([
+      '병합 대기 acme/shop#1: CI·리뷰 통과 — 관찰 모드: 자동이었다면 보류(위험 규칙), 사람 확인',
+      '덧붙임',
+      '자동 병합 관문(관찰): 자동이었다면 보류',
+      '· 위험 규칙 — 위험 경로: Makefile',
+      '제목: 주문 오류',
+    ]);
+    expect(mergeWaitText({ ...info, gate: null })).toBe(mergeWaitText(info));
+    expect(mergeWaitText({ ...info, gate: [] })).toBe(mergeWaitText(info));
   });
 
   test('리뷰의 알림 첫 줄이 알림함 수준을 흐리지 않는다', () => {

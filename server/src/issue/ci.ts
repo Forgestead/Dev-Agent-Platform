@@ -31,8 +31,15 @@ export interface PullStatus {
   readonly state: string;
   readonly merged: boolean;
   readonly headRefOid: string;
+  /** PR 의 기준 브랜치 이름(`baseRefName`, 3.7.0 — 자동 병합 관문이 세션의 기준 브랜치와 견준다). 읽지 못하면 null */
+  readonly baseRef: string | null;
   readonly mergeStateStatus: string | null;
   readonly mergeCommitSha: string | null;
+  /**
+   * GitHub 이 병합을 끝낸 시각(`mergedAt`, 3.7.0). 응답을 받지 못한 자동 병합의 시도 기록이 남은 head 가 병합돼 있을 때, 그 시도의
+   * 병합인지 그 뒤 사람이 GitHub 에서 한 병합인지 가른다(`#mergeKindOf`). 읽지 못하면 null — 빠지면(옛 시험 자료) 모름으로 본다.
+   */
+  readonly mergedAt?: Date | null;
   readonly checks: readonly RollupCheck[];
   /** 500개를 넘겨 다 읽지 못함 */
   readonly truncated: boolean;
@@ -63,7 +70,7 @@ export interface WorkflowFile {
 /** GraphQL 한 번으로 PR 상태와 마지막 커밋의 체크를 읽는다(§2-2). contexts 는 100개씩 쪽을 넘긴다. */
 export const PULL_STATUS_QUERY =
   'query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){' +
-  'state merged headRefOid mergeStateStatus mergeCommit{oid} commits(last:1){nodes{commit{oid statusCheckRollup{state ' +
+  'state merged mergedAt headRefOid baseRefName mergeStateStatus mergeCommit{oid} commits(last:1){nodes{commit{oid statusCheckRollup{state ' +
   'contexts(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{__typename ' +
   '... on CheckRun{name status conclusion isRequired(pullRequestNumber:$number) detailsUrl databaseId checkSuite{status workflowRun{id}}} ' +
   '... on StatusContext{context state isRequired(pullRequestNumber:$number) targetUrl}}}}}}}}}}';
@@ -132,8 +139,10 @@ export function parsePullStatusPage(body: unknown): PullStatusPage {
       state: pr.state,
       merged: pr.merged === true,
       headRefOid,
+      baseRef: typeof pr.baseRefName === 'string' && pr.baseRefName !== '' ? pr.baseRefName : null,
       mergeStateStatus: typeof pr.mergeStateStatus === 'string' ? pr.mergeStateStatus : null,
       mergeCommitSha: mergeCommit,
+      mergedAt: dateOrNull(pr.mergedAt),
       checks,
       truncated: false,
       checksError,
@@ -349,16 +358,21 @@ export function matchList(patterns: readonly unknown[], value: string): boolean 
  * - `!` 를 뗀 뒤에도 `!` 로 시작하는 패턴, 빈 패턴
  */
 function globMatch(pattern: string, value: string): boolean | null {
+  return globSyntaxUnknown(pattern) ? null : new Bun.Glob(pattern).match(value);
+}
+
+/**
+ * `Bun.Glob` 과 GitHub 의 거르기 문법이 뜻을 달리 읽는 패턴인가(위 `globMatch` 의 목록). 자동 병합의 위험 경로(`merge-gate.ts`)도
+ * 이것을 지나지 못한 줄은 저장하지 않는다 — 같은 패턴이 두 곳에서 다른 뜻이 되지 않게.
+ */
+export function globSyntaxUnknown(pattern: string): boolean {
   if (pattern === '' || pattern.startsWith('!') || /[?+{}\\]/.test(pattern)) {
-    return null;
+    return true;
   }
   if (/[[\]]/.test(pattern.replace(/\[[A-Za-z0-9-]+\]/g, ''))) {
-    return null;
+    return true;
   }
-  if (/\*{3}|[^/]\*\*|\*\*[^/]/.test(pattern)) {
-    return null;
-  }
-  return new Bun.Glob(pattern).match(value);
+  return /\*{3}|[^/]\*\*|\*\*[^/]/.test(pattern);
 }
 
 /**
@@ -460,4 +474,13 @@ function str(v: unknown): string | null {
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** GraphQL 의 DateTime(ISO 글) → Date. 글이 아니거나 읽지 못하면 null. */
+function dateOrNull(v: unknown): Date | null {
+  if (typeof v !== 'string' || v === '') {
+    return null;
+  }
+  const t = Date.parse(v);
+  return Number.isFinite(t) ? new Date(t) : null;
 }

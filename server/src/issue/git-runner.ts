@@ -6,6 +6,7 @@ import type { IssueConfig } from '../config/issue.ts';
 import { log } from '../log.ts';
 import { cleanEnv } from '../platform/child-env.ts';
 import { realPath, sameFile } from '../platform/real-path.ts';
+import { parseRangeShape, RANGE_BYTES_MAX, type RangeShape } from './merge-gate.ts';
 
 /**
  * 저장소 git 조작. 인증 토큰은 `.git/config` 에 남기지 않도록 명령별 환경변수(`GIT_CONFIG_*`)로
@@ -360,11 +361,28 @@ export class GitRunner {
     return (await this.#run(dir, 'rev-parse', 'HEAD')).trim();
   }
 
-  /** PR 브랜치에 커밋을 더해 푸시한다(PR_FIXING). 강제 푸시 없음. 실패하면 커밋을 풀어 변경을 작업트리에 돌려놓는다. 돌려주는 값: 전체 SHA. */
+  /**
+   * PR 브랜치에 커밋을 더해 푸시한다(커밋 → 푸시를 한 번에 — 시험·도구용). 강제 푸시 없음. 실패하면 커밋을 풀어 변경을 작업트리에 돌려놓는다.
+   * 돌려주는 값: 전체 SHA. 서비스는 둘 사이에 봇이 올린 SHA 를 기록해야 하므로 `commitFollowUp` → `pushFollowUp` 을 따로 부른다(C7).
+   */
   async commitAndPushFollowUp(dir: string, branch: string, message: string): Promise<string> {
+    this.#requirePushable(branch); // 커밋하기 전에(올릴 수 없는 브랜치면 커밋도 만들지 않는다)
+    const sha = await this.commitFollowUp(dir, message);
+    await this.pushFollowUp(dir, branch);
+    return sha;
+  }
+
+  #requirePushable(branch: string): void {
     if (!this.isPushable(branch)) {
       throw new Error(`허용되지 않은 브랜치 이름(컨벤션 접두어 [${this.#issue.prefixes.join(', ')}]/… 만, 기준 브랜치 금지): ${branch}`);
     }
+  }
+
+  /**
+   * PR 브랜치에 더할 커밋을 만든다(푸시하지 않는다 — C7: 서비스가 이 SHA 를 `pushed_shas` 에 적은 뒤 `pushFollowUp` 을 부른다.
+   * 푸시와 기록 사이에 플랫폼이 죽어도 다음 확인이 봇의 커밋을 남의 커밋으로 읽지 않게). 돌려주는 값: 전체 SHA.
+   */
+  async commitFollowUp(dir: string, message: string): Promise<string> {
     return this.#serial(queueKey(dir), async () => {
       this.verifyWorktree(dir);
       await this.#run(dir, 'add', '-A');
@@ -379,16 +397,28 @@ export class GitRunner {
         '-m',
         message,
       );
+      const sha = (await this.#run(dir, 'rev-parse', 'HEAD')).trim();
+      requireSha(sha);
+      return sha;
+    });
+  }
+
+  /**
+   * `commitFollowUp` 이 만든 커밋(작업트리 HEAD)을 PR 브랜치로 푸시한다. 강제 푸시 없음. 실패하면 그 커밋을 풀어 변경을 작업트리에
+   * 돌려놓고 던진다(`#commitAndPush` 와 같은 까닭: 커밋이 남으면 작업트리가 깨끗해 보여 다시 시도할 수 없다).
+   */
+  async pushFollowUp(dir: string, branch: string): Promise<void> {
+    return this.#serial(queueKey(dir), async () => {
+      this.verifyWorktree(dir);
       try {
+        this.#requirePushable(branch); // 올릴 수 없는 브랜치도 푸시 실패와 같게 커밋을 푼다
         await this.#runRemote(dir, 'push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`);
       } catch (e) {
-        // `#commitAndPush` 와 같은 까닭: 커밋이 남으면 작업트리가 깨끗해 보여 다시 시도할 수 없다
         await this.#run(dir, 'reset', '--quiet', '--mixed', 'HEAD~1').catch((undo: unknown) => {
           log.warn(`푸시 실패 뒤 커밋 되돌리기 실패 ${dir}: ${(undo as Error).message}`);
         });
         throw e;
       }
-      return (await this.#run(dir, 'rev-parse', 'HEAD')).trim();
     });
   }
 
@@ -528,6 +558,23 @@ export class GitRunner {
       }
       const id = out.trim().split(/\s+/)[0] ?? '';
       return /^[0-9a-f]{40,64}$/.test(id) ? id : null;
+    });
+  }
+
+  /**
+   * `<base>...HEAD` 의 모양(자동 병합 관문의 위험 규칙, 3.7.0): 파일마다 모드(`--raw` — 링크·서브모듈·모드 변경)와 줄 수(`--numstat` —
+   * 이진은 `-`), 그리고 범위 diff(`--no-color`)의 바이트 수. 바이트는 `RANGE_BYTES_MAX` 에서 세기를 그치고 null(넘침)로 준다 —
+   * 큰 diff 를 메모리에 다 올리지 않는다. 이름 바꾸기는 찾지 않는다(옮긴 파일은 지움 + 더함 — 리뷰 설정 파일 가드와 같은 목록).
+   */
+  async rangeShape(dir: string, baseSha: string): Promise<RangeShape> {
+    requireSha(baseSha);
+    return this.#serial(queueKey(dir), async () => {
+      this.verifyWorktree(dir);
+      const range = `${baseSha}...HEAD`;
+      const raw = await this.#run(dir, 'diff', ...DIFF_SAFE, '--no-renames', '--raw', '-z', range, '--');
+      const numstat = await this.#run(dir, 'diff', ...DIFF_SAFE, '--no-renames', '--numstat', '-z', range, '--');
+      const bytes = await this.#countBytes(dir, ['diff', ...DIFF_SAFE, '--no-color', '--no-renames', range, '--'], RANGE_BYTES_MAX);
+      return parseRangeShape(raw, numstat, bytes);
     });
   }
 
@@ -770,6 +817,52 @@ export class GitRunner {
   /** 로컬 명령을 돌려 종료 코드와 출력을 돌려준다(0 이 아니어도 던지지 않는다 — 종료 코드가 답인 명령용). 실행 실패·상한은 예외. */
   #execCode(cwd: string, args: readonly string[]): Promise<{ code: number; out: string }> {
     return this.#spawn(cwd, false, args);
+  }
+
+  /**
+   * 로컬 명령의 표준 출력 바이트 수만 센다(내용은 버린다). `max` 를 넘으면 그 자리에서 명령을 죽이고 null.
+   * 실패(0 이 아닌 종료)·상한은 예외.
+   */
+  async #countBytes(cwd: string, args: readonly string[], max: number): Promise<number | null> {
+    const { cmd, env } = this.command(false, args);
+    let child: Bun.Subprocess<'ignore', 'pipe', 'pipe'>;
+    try {
+      child = Bun.spawn(cmd, { cwd, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+    } catch (e) {
+      throw new Error(`git 실행 실패: ${(e as Error).message}`);
+    }
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, this.#timeoutMs);
+    try {
+      const err = new Response(child.stderr).text();
+      let bytes = 0;
+      let over = false;
+      for await (const chunk of child.stdout) {
+        bytes += chunk.byteLength;
+        if (bytes > max) {
+          over = true;
+          child.kill('SIGKILL');
+          break;
+        }
+      }
+      const code = await child.exited;
+      const errText = await err;
+      if (timedOut) {
+        throw new Error(`git 타임아웃: ${redact(args).join(' ')}`);
+      }
+      if (over) {
+        return null;
+      }
+      if (code !== 0) {
+        throw new Error(`git ${redact(args).join(' ')} 실패(exit=${code}): ${errText.trim()}`);
+      }
+      return bytes;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** `input` 을 주면 표준 입력으로 넣는다(`patch-id` 처럼 입력을 읽는 명령). */

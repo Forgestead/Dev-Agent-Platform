@@ -6,6 +6,8 @@ import {
   MERGE_METHODS,
   projectSettingsOf,
   readProjectSettings,
+  sameProject,
+  trimProjectPath,
   validBranchName,
   validMergeMethod,
   validVerifyCommand,
@@ -70,6 +72,34 @@ describe('프로젝트 설정 저장', () => {
     expect(readProjectSettings(settings)).toEqual({});
     settings.set(KEY_PROJECT_SETTINGS, JSON.stringify({ 'me/a': { mergeMethod: 'octopus', deployBranch: 'main' }, 'me/b': { mergeMethod: 'rebase' } }));
     expect(readProjectSettings(settings)).toEqual({ 'me/a': { deployBranch: 'main' }, 'me/b': { mergeMethod: 'rebase' } });
+  });
+
+  test('개발 = 배포 자동 병합(autoMergeDeploy, 3.7.0): 켰을 때만 저장하고, 끄면 지운다 — 다른 칸과 함께 남는다', () => {
+    writeProjectSettings(settings, 'me/app', { devBranch: 'develop', autoMergeDeploy: true });
+    expect(projectSettingsOf(settings, 'me/app')).toEqual({ devBranch: 'develop', autoMergeDeploy: true });
+    writeProjectSettings(settings, 'me/app', { ...projectSettingsOf(settings, 'me/app'), verifyCommand: 'make test' });
+    expect(projectSettingsOf(settings, 'me/app')).toEqual({ devBranch: 'develop', verifyCommand: 'make test', autoMergeDeploy: true });
+    writeProjectSettings(settings, 'me/app', { devBranch: 'develop', autoMergeDeploy: false });
+    expect(projectSettingsOf(settings, 'me/app')).toEqual({ devBranch: 'develop' });
+    // 켬 하나만 있어도 항목이 남는다
+    writeProjectSettings(settings, 'me/b', { autoMergeDeploy: true });
+    expect(projectSettingsOf(settings, 'me/b')).toEqual({ autoMergeDeploy: true });
+    // 손으로 고친 값: true 가 아닌 것은 꺼짐(읽지 않는다)
+    settings.set(KEY_PROJECT_SETTINGS, JSON.stringify({ 'me/a': { autoMergeDeploy: 'true', deployBranch: 'main' }, 'me/c': { autoMergeDeploy: 1 } }));
+    expect(readProjectSettings(settings)).toEqual({ 'me/a': { deployBranch: 'main' } });
+  });
+
+  test('프로젝트 경로 견주기: 앞뒤 공백·빗금을 떼고 대소문자 무시', () => {
+    expect(trimProjectPath('  /Acme/Shop/ ')).toBe('Acme/Shop');
+    expect(trimProjectPath(null)).toBe('');
+    expect(sameProject(' /Acme/Shop/', 'acme/shop')).toBe(true);
+    expect(sameProject('acme/shop', 'acme/shop2')).toBe(false);
+    expect(sameProject(undefined, '')).toBe(true);
+    // 읽기·쓰기도 같은 규칙으로 견준다 — 빗금이 붙은 표기로 써도 정리한 경로 하나로 남는다
+    writeProjectSettings(settings, 'me/app', { devBranch: 'develop' });
+    expect(projectSettingsOf(settings, '/Me/App/')).toEqual({ devBranch: 'develop' });
+    writeProjectSettings(settings, ' /me/app/ ', { devBranch: 'dev' });
+    expect(readProjectSettings(settings)).toEqual({ 'me/app': { devBranch: 'dev' } });
   });
 
   test('검사 명령은 한 줄·500자까지', () => {

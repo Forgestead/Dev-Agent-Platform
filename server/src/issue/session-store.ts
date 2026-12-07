@@ -37,6 +37,7 @@ export function sessionView(s: IssueSession): IssueSessionView {
     mergedAt: s.mergedAt === null ? null : s.mergedAt.toISOString(),
     mergeAttemptAt: s.mergeAttemptAt === null ? null : s.mergeAttemptAt.toISOString(),
     mergeWaitSince: s.mergeWaitSince === null ? null : s.mergeWaitSince.toISOString(),
+    prOpenedAt: s.prOpenedAt === null ? null : s.prOpenedAt.toISOString(),
     waiting: isWaiting(s),
     active: isActive(s),
     pending: isPending(s),
@@ -127,6 +128,10 @@ export class IssueSessionStore {
         mergeAttemptSha: null,
         mergeAttemptAt: null,
         mergeWaitSince: null,
+        // 자동 병합 관문(3.7.0)의 기록도 — 새 실행은 새 PR 로 처음부터 평가한다
+        mergeGate: null,
+        mergeAttemptKind: null,
+        prOpenedAt: null,
         issueTitle: title,
         updatedAt: new Date(this.#now()),
       })
@@ -229,16 +234,16 @@ export class IssueSessionStore {
     return this.#db.select().from(issueSession).orderBy(desc(issueSession.updatedAt), desc(issueSession.id)).limit(limit).all();
   }
 
-  /** 목록용: 긴 본문(설계안·변경 요약·검증 보고·CI 자료)은 null 로 — 화면이 15초마다 부른다. */
+  /** 목록용: 긴 본문(설계안·변경 요약·검증 보고·CI 자료·병합 관문)은 null 로 — 화면이 15초마다 부른다. */
   recentLight(limit: number): IssueSession[] {
-    const { designText: _d, changeSummary: _c, verifyResult: _v, ciDetail: _ci, ...light } = COLUMNS;
+    const { designText: _d, changeSummary: _c, verifyResult: _v, ciDetail: _ci, mergeGate: _g, ...light } = COLUMNS;
     return this.#db
       .select(light)
       .from(issueSession)
       .orderBy(desc(issueSession.updatedAt), desc(issueSession.id))
       .limit(limit)
       .all()
-      .map((r) => ({ ...r, designText: null, changeSummary: null, verifyResult: null, ciDetail: null }));
+      .map((r) => ({ ...r, designText: null, changeSummary: null, verifyResult: null, ciDetail: null, mergeGate: null }));
   }
 
   #oldestIn(state: string): IssueSession | null {
@@ -288,6 +293,9 @@ export class IssueSessionStore {
         mergeAttemptSha: s.mergeAttemptSha,
         mergeAttemptAt: s.mergeAttemptAt,
         mergeWaitSince: s.mergeWaitSince,
+        mergeGate: s.mergeGate,
+        mergeAttemptKind: s.mergeAttemptKind,
+        prOpenedAt: s.prOpenedAt,
         issueTitle: s.issueTitle,
         updatedAt: at,
       })
@@ -339,6 +347,9 @@ const COLUMNS = {
   mergeAttemptSha: issueSession.mergeAttemptSha,
   mergeAttemptAt: issueSession.mergeAttemptAt,
   mergeWaitSince: issueSession.mergeWaitSince,
+  mergeGate: issueSession.mergeGate,
+  mergeAttemptKind: issueSession.mergeAttemptKind,
+  prOpenedAt: issueSession.prOpenedAt,
   createdAt: issueSession.createdAt,
   updatedAt: issueSession.updatedAt,
 } as const;

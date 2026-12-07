@@ -2,7 +2,8 @@ import type { ProjectSettingsValues, ProjectSettingsView } from '../api/settings
 import type { Settings } from '../setting/settings.ts';
 
 /**
- * 프로젝트별 설정(`bot_setting.project_settings`): 프로젝트 경로(`owner/repo`) → `{devBranch?, deployBranch?, verifyCommand?, mergeMethod?}` JSON 하나.
+ * 프로젝트별 설정(`bot_setting.project_settings`): 프로젝트 경로(`owner/repo`) → `{devBranch?, deployBranch?, verifyCommand?, mergeMethod?, autoMergeDeploy?}` JSON 하나.
+ * 구성 묶음에 싣는 것은 브랜치 둘과 병합 방식뿐이다(`IssueProjects.branchSettings`·`mergeBranchSettings`) — 검사 명령·`autoMergeDeploy` 는 싣지도 받지도 않는다.
  * 대상 프로젝트에서 빼도 남긴다(다시 넣으면 쓴다). 쓰기는 `IssueProjects` 가 검사를 거쳐 부른다 — 다른 곳에서 이 키를 직접 고치지 않는다.
  */
 export const KEY_PROJECT_SETTINGS = 'project_settings';
@@ -23,12 +24,23 @@ export function validMergeMethod(v: unknown): v is MergeMethod {
   return typeof v === 'string' && (MERGE_METHODS as readonly string[]).includes(v);
 }
 
+/** 프로젝트 경로의 표기 정리: 앞뒤 공백을 떼고, 그다음 앞뒤의 `/` 를 뗀다(`IssueProjects` 가 받는 경로를 다루는 규칙). */
+export function trimProjectPath(path: string | null | undefined): string {
+  return (path ?? '').trim().replace(/^\/+|\/+$/g, '');
+}
+
+/** 같은 프로젝트인가(표기 정리 뒤 대소문자 무시 — GitHub 저장소 이름은 대소문자를 가리지 않는다). */
+export function sameProject(a: string | null | undefined, b: string | null | undefined): boolean {
+  return trimProjectPath(a).toLowerCase() === trimProjectPath(b).toLowerCase();
+}
+
 /** 쓰기에 받는 값(묶음·DB 에서 온 모르는 모양도 받는다 — 검사를 통과한 것만 남긴다). */
 export interface RawValues {
   readonly devBranch?: unknown;
   readonly deployBranch?: unknown;
   readonly verifyCommand?: unknown;
   readonly mergeMethod?: unknown;
+  readonly autoMergeDeploy?: unknown;
 }
 
 /** 저장된 프로젝트 설정 전체. 형식이 틀린 값(손으로 고친 DB 등)은 빼고 읽는다. 돌려주는 객체는 고쳐도 된다(매번 새로 만든다). */
@@ -58,10 +70,10 @@ export function readProjectSettings(settings: Pick<Settings, 'get'>): Record<str
   return out;
 }
 
-/** 한 프로젝트의 설정(경로는 대소문자 무시). 없으면 빈 객체. */
+/** 한 프로젝트의 설정(경로는 `sameProject` 로 견준다 — 앞뒤 빗금·대소문자 무시). 없으면 빈 객체. */
 export function projectSettingsOf(settings: Pick<Settings, 'get'>, path: string): ProjectSettingsValues {
   const all = readProjectSettings(settings);
-  const key = Object.keys(all).find((k) => k.toLowerCase() === path.toLowerCase());
+  const key = Object.keys(all).find((k) => sameProject(k, path));
   return key === undefined ? {} : all[key]!;
 }
 
@@ -69,13 +81,13 @@ export function projectSettingsOf(settings: Pick<Settings, 'get'>, path: string)
 export function writeProjectSettings(settings: Pick<Settings, 'get' | 'set'>, path: string, values: RawValues): void {
   const all = readProjectSettings(settings);
   for (const k of Object.keys(all)) {
-    if (k.toLowerCase() === path.toLowerCase()) {
+    if (sameProject(k, path)) {
       delete all[k];
     }
   }
   const clean = cleanValues(values);
   if (Object.keys(clean).length > 0) {
-    all[path] = clean;
+    all[trimProjectPath(path)] = clean;
   }
   settings.set(KEY_PROJECT_SETTINGS, JSON.stringify(all));
 }
@@ -103,7 +115,7 @@ export function validVerifyCommand(command: string): boolean {
 }
 
 function cleanValues(v: RawValues): ProjectSettingsValues {
-  const out: { devBranch?: string; deployBranch?: string; verifyCommand?: string; mergeMethod?: MergeMethod } = {};
+  const out: { devBranch?: string; deployBranch?: string; verifyCommand?: string; mergeMethod?: MergeMethod; autoMergeDeploy?: boolean } = {};
   for (const key of ['devBranch', 'deployBranch'] as const) {
     const b = v[key];
     if (typeof b === 'string' && validBranchName(b.trim())) {
@@ -116,6 +128,9 @@ function cleanValues(v: RawValues): ProjectSettingsValues {
   }
   if (validMergeMethod(v.mergeMethod)) {
     out.mergeMethod = v.mergeMethod;
+  }
+  if (v.autoMergeDeploy === true) {
+    out.autoMergeDeploy = true; // 꺼짐은 적지 않는다(없음 = 꺼짐)
   }
   return out;
 }

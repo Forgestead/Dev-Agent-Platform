@@ -28,6 +28,8 @@ export interface NewPrReview {
   readonly raw: string | null;
   readonly findings: readonly PrReviewFindingView[];
   readonly verdict: ReviewVerdict;
+  /** 그 회차의 권한 거부·도구 오류 수(차례마다의 `denials` 합). 주지 않으면 0 */
+  readonly denials?: number;
 }
 
 /** 세션 상세에 싣는 리뷰 행 수(최근 순). */
@@ -48,7 +50,7 @@ export class PrReviewStore {
   insert(r: NewPrReview): PrReviewRow {
     return this.#db
       .insert(prReview)
-      .values({ ...r, findings: JSON.stringify(r.findings), createdAt: new Date(this.#now()) })
+      .values({ ...r, findings: JSON.stringify(r.findings), denials: r.denials ?? 0, createdAt: new Date(this.#now()) })
       .returning()
       .get();
   }
@@ -153,6 +155,7 @@ export function reviewView(row: PrReviewRow): PrReviewView {
     findings: findingsOf(row),
     rebuttal: row.rebuttal,
     raw: row.raw,
+    denials: row.denials,
     createdAt: row.createdAt.toISOString(),
   };
 }
