@@ -153,7 +153,7 @@ describe('PR 리뷰: CI 통과 뒤', () => {
     expect(reviewComments(h)[0]).toStartWith('🤖 **Dev Agent 리뷰 1회차** · `abc1234` · code-review/low\n\n**판정: 통과**');
     // 알림은 병합 대기 하나(리뷰 통과를 따로 알리지 않는다)
     expect(h.sent).toHaveLength(sent + 1);
-    expect(lastSent(h).split('\n')[0]).toBe('[이슈] 병합 대기 acme/shop#1: CI·리뷰 통과 — 자동 병합 미구현, 사람 확인');
+    expect(lastSent(h).split('\n')[0]).toBe('[이슈] 병합 대기 acme/shop#1: CI·리뷰 통과 — 자동 병합 꺼짐, 사람 확인');
     expect(h.sent.at(-1)!.wait).toMatchObject({ state: 'MERGE_WAIT', sha: SHA1 });
     expect(h.notifications.recent()[0]!.level).toBe('wait');
     // 실행 이름은 화면 스테퍼가 리뷰 칸으로 묶는 「PR 리뷰」로 시작한다(화면 계약)
@@ -1118,7 +1118,7 @@ describe('PR 리뷰: 병합 대기의 CI 재확인(P5)', () => {
     await check(h);
     expect(h.session(1)).toMatchObject({ state: 'MERGE_WAIT', ciState: 'success', waitReason: REASON_REVIEW_PASSED });
     expect(h.sent.length).toBe(sent + 2);
-    expect(lastSent(h).split('\n')[0]).toBe('[이슈] 병합 대기 acme/shop#1: CI·리뷰 통과 — 자동 병합 미구현, 사람 확인');
+    expect(lastSent(h).split('\n')[0]).toBe('[이슈] 병합 대기 acme/shop#1: CI·리뷰 통과 — 자동 병합 꺼짐, 사람 확인');
     expect(h.agent.reviewRequests).toHaveLength(1);
     expect(fixRuns(h)).toBe(1);
     // 그 뒤의 확인은 통과 그대로 — 다시 쓰지도 알리지도 않는다
