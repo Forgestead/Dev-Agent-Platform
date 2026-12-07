@@ -251,9 +251,17 @@ const tests: Record<string, () => Promise<void>> = {
     const rowsBefore = database.db.select().from(claudeUsage).all().length;
 
     const low = await reviewed('low', agent, 'low', null);
-    check('리뷰 low: /code-review 가 온전히 돌았다', low.passes.length === 1 && low.passes[0]!.engine === 'code-review' && low.passes[0]!.ran, low.passes[0]?.why ?? '');
+    // low 의 /code-review 는 가끔 diff 명령을 권한에 걸리는 꼴로 골라 온전하지 않게 끝난다 — 그때 엔진은 같은 호출에서 내장 리뷰어로
+    // 한 번 더 본다(주 차례가 builtin). 어느 쪽이든 온전하면 된다. /code-review 자체가 도는지는 아래 medium 이 본다
+    const lowEngine = low.passes[0]?.engine ?? '?';
+    check('리뷰 low: 온전히 돌았다(/code-review, 못 읽었으면 내장 리뷰어로)', low.passes.length === 1 && low.passes[0]!.ran, `${lowEngine} ${low.passes[0]?.why ?? ''}`);
     check('리뷰 low: stats.js 의 버그를 important 로 짚는다', bug(low), JSON.stringify(low.passes[0]?.findings ?? null).slice(0, 160));
-    check('리뷰 low: 원문이 줄 형식이다', /^stats\.js:\d+ — important — /m.test(low.passes[0]?.raw ?? ''), (low.passes[0]?.raw ?? '').slice(0, 80));
+    if (lowEngine === 'code-review') {
+      // 경로를 백틱으로 감싸기도 한다(`stats.js:11` — important — …)
+      check('리뷰 low: 원문이 줄 형식이다', /^`?stats\.js:\d+`? — important — /m.test(low.passes[0]?.raw ?? ''), (low.passes[0]?.raw ?? '').slice(0, 80));
+    } else {
+      console.log(`    (low 는 이번에 내장 리뷰어로 끝났다 — 줄 형식 확인은 건너뜀)`);
+    }
     check('리뷰: 대상 저장소의 훅이 돌지 않는다(프로젝트 설정을 싣지 않는다)', !existsSync(hookRan));
     check('리뷰: 토큰 기록의 단계가 REVIEW 다', database.db.select().from(claudeUsage).all().slice(rowsBefore).every((row) => row.stage === 'REVIEW' && row.model === MODEL));
 
