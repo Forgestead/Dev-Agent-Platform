@@ -307,6 +307,23 @@ describe('범위 diff 를 읽었는가', () => {
     expect(run([`git diff ${BASE}...HEAD --stat`, '거부', true], ['git diff main...HEAD', PATCH])).toBe(false);
   });
 
+  test('HEAD 까지의 전문이라도 이름 있는 참조에서 시작한 것만 범위를 품는다(최근 커밋만 본 것은 읽은 것이 아니다)', () => {
+    const withStat = (command: string): boolean => run([`git diff ${BASE}...HEAD --stat`, STAT], [command, PATCH]);
+    // 이름 있는 참조
+    for (const ref of ['main', 'master', 'origin/HEAD', 'origin/develop', 'release/v1.2_x', 'headless-fix']) {
+      expect([ref, withStat(`git diff ${ref}...HEAD`)]).toEqual([ref, true]);
+    }
+    expect(withStat("git diff 'origin/main..HEAD'")).toBe(true);
+    // HEAD 에서 센 것·git 이 옮기는 참조·SHA·셸이 푸는 값
+    for (const ref of ['HEAD~1', 'HEAD^', 'HEAD~3', '@~1', '@', 'HEAD', 'head', 'main~2', 'main@{1}', 'ORIG_HEAD', 'FETCH_HEAD', 'b'.repeat(40), 'b1c2d3e', '$BASE', '$(git']) {
+      expect([ref, withStat(`git diff ${ref}...HEAD`)]).toEqual([ref, false]);
+      expect([ref, withStat(`git diff ${ref}..HEAD`)]).toEqual([ref, false]);
+    }
+    // 한 호출 안에서도 같다
+    expect(run([`git diff ${BASE}...HEAD --stat; git diff HEAD^..HEAD`, `${STAT}\n${PATCH}`])).toBe(false);
+    expect(run([`git diff ${BASE}...HEAD --stat; git diff HEAD~1...HEAD`, `${STAT}\n${PATCH}`])).toBe(false);
+  });
+
   test('뒤 토막이 실패해 오류로 표시된 호출도 diff 가 나왔으면 읽은 것이다', () => {
     expect(run([`git diff ${BASE}...HEAD; grep -rn foo --include=*.js .`, `${PATCH}\n(eval):1: no matches found: --include=*.js`, true])).toBe(true);
   });

@@ -159,7 +159,8 @@ export function detectDiffReview(messages: readonly StreamMessage[], engine: 'bu
  * - **범위를 통계로 확인 + HEAD 까지의 diff 전문**: 기준을 담은 `git diff … --stat` 의 결과(`N files changed`)가 있고, 다른 토막·다른 호출이
  *   `git diff <ref>...HEAD`(또는 `..HEAD`) 전문을 읽었다. medium 은 `git diff main...HEAD; git diff <base>...HEAD --stat` 처럼 읽기도 한다
  *   (실측 6번 중 1번). 그 diff 는 이 범위를 품는다 — 기본 브랜치에는 이 PR 의 커밋이 없으니 그쪽 merge-base 가 이 범위의 기준보다 뒤일 수
- *   없다(넘치는 쪽은 부르는 쪽이 「범위 밖」으로 가른다).
+ *   없다(넘치는 쪽은 부르는 쪽이 「범위 밖」으로 가른다). `<ref>` 는 이름 있는 참조여야 한다({@link fromNamedRef} — `HEAD~1...HEAD` 나
+ *   다른 SHA 에서 시작한 diff 는 이 PR 의 뒤쪽 커밋만 보인다).
  *
  * 참이 아닌 것(실측): `git diff <base>...HEAD --stat` 만 돌린 것, `git diff origin/HEAD...HEAD` 가 `fatal` 로 끝나고 통계만 나온 것,
  * diff 명령이 권한 거부로 돌지 않아 파일 내용만 읽은 것, 기본 브랜치와의 diff 만 읽고 이 범위는 보지 않은 것, 시험 파일을 빼고 읽어 빈 diff.
@@ -192,9 +193,31 @@ export function readRangeDiff(messages: readonly StreamMessage[], parent: string
 const STAT_ONLY = /(?:^|\s)--(?:stat|shortstat|numstat|dirstat|summary|name-only|name-status|quiet|check)\b/;
 const STAT_SUMMARY = /(?:^|\s)--(?:stat|shortstat)\b/;
 const WITH_PATCH = /(?:^|\s)(?:-p|-u|--patch)(?:\s|$)/;
-const TO_HEAD = /\S\.\.\.?HEAD(?:\s|$|['"])/;
+/** `<참조>...HEAD`(`..HEAD`)의 앞쪽 참조. */
+const TO_HEAD = /(?:^|[\s'"])([^\s'"]+?)\.{2,3}HEAD(?=\s|$|['"])/g;
+/** 이름으로 적은 참조에 쓰이는 글자만(`~`·`^`·`@{…}`·`$변수`·`$(…)` 가 든 것은 이름이 아니다). */
+const REF_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+/** `HEAD` 와 git 이 스스로 옮기는 참조(`ORIG_HEAD`·`FETCH_HEAD`·`MERGE_HEAD` …). `origin/HEAD` 는 기본 브랜치라 여기 들지 않는다. */
+const MOVING_REF = /^(?:[a-z]+_)*head(?![a-z0-9])/i;
+const HEX_SHA = /^[0-9a-f]{7,}$/i;
 
-/** 명령의 토막(`;`·`&&`·`||`·줄바꿈으로 나눈 것)들이 무엇을 내는가: 이 기준과의 diff 전문 / 이 기준과의 통계 / 다른 기준에서 HEAD 까지의 diff 전문. */
+/**
+ * 「다른 기준에서 HEAD 까지」의 그 기준이 이름 있는 참조(`main`·`origin/HEAD`·`origin/develop` …)인가. 그런 diff 만 이 범위를 품는다고 본다.
+ * `HEAD~1...HEAD`·`HEAD^..HEAD`·`<PR 중간 커밋 SHA>...HEAD` 는 이 PR 의 뒤쪽 커밋만 보인다 — 범위를 통계로만 확인하고 마지막 커밋의 diff 를
+ * 읽은 리뷰를 온전하다고 하지 않는다. 이 범위의 기준 SHA 자신은 `rangeFull` 이 다룬다. 16진 글자만으로 된 7자 이상의 브랜치 이름은
+ * SHA 와 가를 수 없어 받지 않는다(온전하지 않은 쪽으로 — 내장 리뷰어가 한 번 더 본다).
+ */
+function fromNamedRef(piece: string): boolean {
+  for (const m of piece.matchAll(TO_HEAD)) {
+    const ref = m[1]!;
+    if (REF_NAME.test(ref) && !MOVING_REF.test(ref) && !HEX_SHA.test(ref)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 명령의 토막(`;`·`&&`·`||`·줄바꿈으로 나눈 것)들이 무엇을 내는가: 이 기준과의 diff 전문 / 이 기준과의 통계 / 이름 있는 다른 기준에서 HEAD 까지의 diff 전문. */
 function diffKinds(command: string, base: string): { rangeFull: boolean; rangeStat: boolean; otherFull: boolean } {
   const prefix = base.slice(0, BASE_PREFIX);
   const kinds = { rangeFull: false, rangeStat: false, otherFull: false };
@@ -209,7 +232,7 @@ function diffKinds(command: string, base: string): { rangeFull: boolean; rangeSt
       kinds.rangeFull ||= full;
       kinds.rangeStat ||= STAT_SUMMARY.test(head);
     } else {
-      kinds.otherFull ||= full && TO_HEAD.test(head);
+      kinds.otherFull ||= full && fromNamedRef(head);
     }
   }
   return kinds;
