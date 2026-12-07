@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
+import type { PrReviewFindingView } from '../src/api/agent.ts';
 import { IssuePrompts } from '../src/issue/prompts.ts';
 
 const prompts = new IssuePrompts({ testHint: '' }, () => '');
@@ -32,5 +33,52 @@ describe('PR 수정 프롬프트', () => {
     const checks = prompts.prChecksPrompt('## 봇 검사\n[FAIL] 빌드');
     expect(checks).toContain('[FAIL] 빌드');
     expect(checks).toContain('git 으로 커밋/브랜치/푸시를 하지 마세요');
+  });
+});
+
+describe('리뷰 지적 수정 프롬프트(3.6.0)', () => {
+  const finding = (over: Partial<PrReviewFindingView> = {}): PrReviewFindingView => ({
+    source: 'code-review',
+    file: 'src/stats.js',
+    line: 10,
+    severity: 'important',
+    summary: 'mean 이 배열 끝을 하나 넘겨 읽는다',
+    scenario: 'mean([1,2,3]) 이 NaN',
+    inRange: true,
+    disposition: null,
+    ...over,
+  });
+
+  test('범위 안 important 만 「고칠 지적」, nit·pre_existing 은 참고, 범위 밖은 싣지 않는다', () => {
+    const p = prompts.reviewFixPrompt(
+      pr,
+      [
+        finding(),
+        finding({ source: 'rules', file: 'src/log.js', line: null, summary: '토큰을 로그에 쓴다', scenario: null }),
+        finding({ severity: 'nit', line: 3, summary: '이름이 모호하다', scenario: '' }),
+        finding({ severity: 'pre_existing', line: 40, summary: '원래 있던 버그' }),
+        finding({ inRange: false, file: 'median.js', summary: '범위 밖의 지적' }),
+      ],
+      1,
+      2,
+    );
+    expect(p).toStartWith('PR #34(fix/12 → develop)을 리뷰한 결과 고쳐야 할 지적이 있습니다. 자동 수정 1/2회차입니다.');
+    expect(p).toContain('--- 고칠 지적(2건) ---\n- src/stats.js:10 — mean 이 배열 끝을 하나 넘겨 읽는다 — 실패하는 경우: mean([1,2,3]) 이 NaN\n- src/log.js — 토큰을 로그에 쓴다\n');
+    expect(p).toContain('--- 참고(고치지 않아도 됩니다) ---\n- src/stats.js:3 — 이름이 모호하다\n- src/stats.js:40 — 원래 있던 버그 — 실패하는 경우: mean([1,2,3]) 이 NaN\n');
+    expect(p).not.toContain('범위 밖의 지적');
+    expect(p).toContain('지적이 틀렸거나 의도된 동작이면 코드를 바꾸지 말고 `## 반박` 절에');
+    expect(p).toContain('테스트를 지우거나 건너뛰게 하지 마세요');
+    expect(p).toContain('git 으로 커밋/브랜치/푸시를 하지 마세요');
+    expect(p).toEndWith('## 반박\n(코드를 바꾸지 않은 까닭·질문의 답. 바꿨으면 「없음」)');
+  });
+
+  test('참고가 없으면 그 절을 싣지 않고, 여러 줄·긴 글은 한 줄로 줄인다', () => {
+    const p = prompts.reviewFixPrompt({ ...pr, baseBranch: null }, [finding({ summary: `첫 줄\n  둘째 줄 ${'가'.repeat(700)}`, scenario: `한\n줄 ${'나'.repeat(500)}` })], 2, 2);
+    expect(p).toStartWith('PR #34(fix/12 → main)을 리뷰한 결과 고쳐야 할 지적이 있습니다. 자동 수정 2/2회차입니다.');
+    expect(p).not.toContain('--- 참고');
+    const line = p.split('\n').find((l) => l.startsWith('- src/stats.js:10'))!;
+    expect(line).toStartWith('- src/stats.js:10 — 첫 줄 둘째 줄 가가');
+    expect(line).toContain('… — 실패하는 경우: 한 줄 나나');
+    expect(line.length).toBeLessThan(1100);
   });
 });

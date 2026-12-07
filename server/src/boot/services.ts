@@ -32,6 +32,7 @@ import { IssueNotifier } from '../issue/notifier.ts';
 import { IssueProjects } from '../issue/projects.ts';
 import { IssuePrompts } from '../issue/prompts.ts';
 import { IssueReferences } from '../issue/references.ts';
+import { PrReviewStore } from '../issue/review-store.ts';
 import { IssueScheduler } from '../issue/scheduler.ts';
 import { IssueSessionStore } from '../issue/session-store.ts';
 import { VerifyService } from '../issue/verify.ts';
@@ -115,13 +116,17 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
   // 작업 디렉터리는 홈 기준(실행한 폴더가 아니라) — `--check` 처럼 홈이 다른 폴더여도 그 안에 만든다
   const git = new GitRunner({ workDir: resolve(config.home, config.issue.workDir), issue: config.issue, github: config.github });
   const sessions = new IssueSessionStore(db);
+  // PR 리뷰 기록(pr_review): 리뷰 회차마다 한 행 — 세션 상세의 리뷰 절, 「이미 리뷰한 head」 판정
+  const reviews = new PrReviewStore(db);
   const events = new IssueEventBus(db);
   const projects = new IssueProjects(config.issue, github, settings, sessions);
   const refs = new IssueReferences({ github, git, events, projects });
   const prompts = new IssuePrompts(config.issue, (id) => refs.referenceNote(id));
   const notifier = new IssueNotifier({ issue: config.issue, notifications, alerts, usage, channel: issueChannel(messenger, choices) });
-  // 설정 → 이슈 자동화(PR 전 두 확인의 자동 통과)
+  // 설정 → 이슈 자동화(PR 전 두 확인의 자동 통과, PR 뒤 자동화, PR 리뷰 수준)
   const automation = issueAutomation(settings);
+  // PR 리뷰가 실제로 도는가: PR 을 만들고(ISSUE_CREATE_PR) PR 뒤 자동화를 켰고 리뷰 수준이 off 가 아니다 — 설치 점검의 리뷰 항목이 읽는다
+  const reviewWanted = (): boolean => config.issue.createPr && automation.prAutomation() && automation.reviewLevel() !== 'off';
   // 검사 명령: 설정 → 대상 프로젝트의 「검사 명령」이 `.env` 의 ISSUE_VERIFY_COMMANDS 보다 먼저
   const verifier = new VerifyService(config.issue.verify, { projectCommand: (p) => projects.verifyCommand(p) });
   const issues = new IssueAgentService({
@@ -131,6 +136,7 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     git,
     agent,
     sessions,
+    reviews,
     events,
     verifier,
     refs,
@@ -141,6 +147,8 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     models: () => agentConfig.models(),
     alerts,
     automation,
+    // PR 리뷰의 맞춤 규칙(스킬 단계 `review` 를 고른 스킬의 본문). 합칠 때: () => skills.reviewRules()
+    reviewRules: () => null,
   });
   const issueScheduler = new IssueScheduler(issues, config.issue);
 
@@ -221,6 +229,8 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
     projects: () => projects.projects(),
     // PR 을 만들지 않으면(ISSUE_CREATE_PR=false) PR 뒤 자동화도 돌지 않는다
     prAutomation: () => config.issue.createPr && automation.prAutomation(),
+    // 합칠 때: 아래 줄의 주석을 풀어 설치 점검의 리뷰 항목에 잇는다(`Doctor` 의 선택 의존 `reviewWanted` — 갈래 A)
+    // reviewWanted,
     agent,
     messenger,
     database,

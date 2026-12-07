@@ -1,12 +1,24 @@
 import { existsSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 
-import { AgentTimeoutError, type CodingAgent, isSessionMissing, type RunInfo, type RunResult, tokensText, UsageLimitError } from '../agent/coding-agent.ts';
-import type { CiDetail, CiPresence, CreateIssueResult, OpenIssueItem, OpenIssueList, StartIssueResult } from '../api/agent.ts';
+import {
+  AgentTimeoutError,
+  type CodingAgent,
+  isSessionMissing,
+  type ReviewPass,
+  type ReviewRun,
+  type RunInfo,
+  type RunResult,
+  tokensText,
+  UsageLimitError,
+} from '../agent/coding-agent.ts';
+import type { CiDetail, CiPresence, CreateIssueResult, OpenIssueItem, OpenIssueList, PrReviewView, ReviewLevel, StartIssueResult } from '../api/agent.ts';
 import type { ActionResult } from '../api/common.ts';
 import type { IssueConfig } from '../config/issue.ts';
 import { log } from '../log.ts';
 import { type Alerts, errorText } from '../ops/alerts.ts';
+import { realPathOr } from '../platform/real-path.ts';
 import type { AgentModels } from '../setting/agent-settings.ts';
 import type { IssueAutomation } from './automation.ts';
 import {
@@ -32,6 +44,8 @@ import type { IssueNotifier, WaitTarget } from './notifier.ts';
 import type { AddResult, IssueProjects, OwnRepo } from './projects.ts';
 import type { IssuePrompts } from './prompts.ts';
 import type { IssueReferences } from './references.ts';
+import { judgeReview, markDisposition, repeatsRebutted, REVIEW_MAX_LINES, reviewCommentBody } from './review.ts';
+import { findingsOf, type PrReviewRow, type PrReviewStore, reviewView } from './review-store.ts';
 import type { IssueSessionStore } from './session-store.ts';
 import {
   ABORTED,
@@ -51,6 +65,7 @@ import {
   NEW,
   PR_FIXING,
   PR_POLL_STATES,
+  PR_REVIEWING,
   PREPARING,
   PUSHING,
   READY,
@@ -80,6 +95,8 @@ import {
   isApproveOrVerify,
   isCancelledReason,
   isCiReason,
+  isReviewConfigPath,
+  isTestPath,
   isVerifyOnly,
   leftoverNote,
   lastLine,
@@ -93,15 +110,20 @@ import {
   parseWorkType,
   REASON_AUTOMATION_OFF,
   REASON_CHECKS_FAILED,
+  REASON_CI_PASSED,
   REASON_CI_RUNNING,
   REASON_DIRTY,
   REASON_LIMIT,
-  REASON_LOCAL_PASS,
+  REASON_LOCAL_REVIEW_OFF,
+  REASON_LOCAL_REVIEW_PASSED,
   REASON_MERGE_UNKNOWN,
   REASON_NO_CHECKS,
-  REASON_NO_REVIEW,
   REASON_NO_RUN,
   REASON_NOTHING,
+  REASON_REVIEW_EMPTY,
+  REASON_REVIEW_OFF,
+  REASON_REVIEW_PASSED,
+  REASON_REVIEW_REPEAT,
   reasonCancelled,
   reasonCheckError,
   reasonChecksUnreadable,
@@ -118,6 +140,14 @@ import {
   reasonRebuttal,
   reasonRebuttalLeft,
   reasonRestart,
+  reasonReviewBroken,
+  reasonReviewConfig,
+  reasonReviewed,
+  reasonReviewedBroken,
+  reasonReviewFixMax,
+  reasonReviewRebuttal,
+  reasonReviewTooBig,
+  reasonReviewTree,
   reasonSyncFailed,
   reasonTimeout,
   reasonWorktree,
@@ -139,7 +169,9 @@ import { WorkQueue } from './work-queue.ts';
  *   ↳ 답변 「진행」 → [FIXING] 코드 수정 → [VERIFYING] 검사 + 독립 리뷰 → 변경 요약 알림 → REVIEW_WAIT
  *   ↳ 답변 「진행」 → [PUSHING] 컨벤션 브랜치 커밋·푸시 → 이슈 코멘트·Draft PR → DONE
  *   ↳ (PR 뒤 자동화) [PUSHING] → 일반 PR → [CI_WAIT] 1분 확인 ─(실패)→ [PR_FIXING] → 푸시 → CI_WAIT
- *                                              └(통과·사람 판단)→ MERGE_WAIT ─「병합」→ [MERGING] → DONE
+ *                                              ├(통과)→ [PR_REVIEWING] 리뷰 ─(지적)→ [PR_FIXING] → 푸시 → CI_WAIT
+ *                                              │                           └(통과·판정 없음)→ MERGE_WAIT
+ *                                              └(사람 판단)→ MERGE_WAIT ─「병합」→ [MERGING] → DONE
  *   ↳ 그 외 답변 = 피드백 → 같은 에이전트 세션에 이어서 재설계·재수정
  *   ↳ 「중단」 → ABORTED (작업트리 정리)
  * ```
@@ -249,9 +281,15 @@ export interface IssueAgentDeps {
     | 'pathsAt'
     | 'mergeTreeConflicts'
     | 'checkTree'
+    | 'mergeBase'
+    | 'changedSinceNoRenames'
+    | 'rangeStat'
+    | 'patchId'
   >;
   readonly agent: CodingAgent;
   readonly sessions: IssueSessionStore;
+  /** PR 리뷰 기록(`pr_review`). */
+  readonly reviews: PrReviewStore;
   readonly events: IssueEventBus;
   readonly verifier: IssueVerifier;
   readonly refs: IssueReferences;
@@ -261,8 +299,16 @@ export interface IssueAgentDeps {
   readonly usage: { isLimited(): boolean; limitUntilText(): string | null };
   readonly models: () => AgentModels;
   readonly alerts: Alerts;
-  /** 설정 → 이슈 자동화: PR 전 두 확인의 자동 통과, PR 뒤 자동화와 그 상한(판정할 때마다 읽는다). */
-  readonly automation: Pick<IssueAutomation, 'autoDesign' | 'autoReview' | 'prAutomation' | 'ciTimeoutMin' | 'ciFixMax' | 'deleteBranch'>;
+  /** 설정 → 이슈 자동화: PR 전 두 확인의 자동 통과, PR 뒤 자동화와 그 상한, PR 리뷰 수준과 그 상한(판정할 때마다 읽는다). */
+  readonly automation: Pick<
+    IssueAutomation,
+    'autoDesign' | 'autoReview' | 'prAutomation' | 'ciTimeoutMin' | 'ciFixMax' | 'deleteBranch' | 'reviewLevel' | 'reviewFixMax'
+  >;
+  /**
+   * PR 리뷰의 맞춤 규칙 본문(스킬 단계 `review` 를 고른 스킬 — 조립이 `SkillService.reviewRules` 를 잇는다). 없으면 null(규칙 차례를 돌리지 않는다).
+   * 주지 않으면 규칙 없음.
+   */
+  readonly reviewRules?: () => string | null;
   readonly now?: () => number;
   /** 에이전트 세션 id(UUID)를 만든다. */
   readonly newId?: () => string;
@@ -323,6 +369,8 @@ type PrOutcome =
   | { readonly kind: 'foreign'; readonly head: string; readonly detail: CiDetail }
   | { readonly kind: 'wait'; readonly reason: string; readonly ciState: string; readonly detail: CiDetail | null }
   | { readonly kind: 'fix'; readonly ciState: 'failure' | 'local_failure'; readonly detail: CiDetail }
+  /** CI(또는 검사 명령)가 통과했고 리뷰할 차례다 — CI_WAIT 에 통과 상태로 머물며 칸을 기다린다(`#startNextIfIdle` 이 집는다). */
+  | { readonly kind: 'review'; readonly ciState: 'success' | 'local_success'; readonly detail: CiDetail }
   | { readonly kind: 'stay'; readonly ciState: string | null; readonly detail: CiDetail | null; readonly flip?: CiFlip };
 
 /**
@@ -340,8 +388,11 @@ const ROUND_DIFF_MAX = 50_000_000;
 /** 병합 대기에서 지금 체크로 다시 정하는 CI 표시(`ci_state`). 로컬 검사 판정(local_*)·「확인할 수 없음」(none)·비어 있음(다른 커밋)은 그대로 둔다. */
 const REDERIVED_CI_STATES: readonly string[] = ['success', 'failure', 'pending', 'timeout', 'no_run'];
 
-/** PR 에 커밋을 더하는 수정(PR_FIXING): CI 실패(`ci`) 또는 병합 대기에서 사람의 피드백(`human`). */
-type PrFixJob = { readonly kind: 'ci' } | { readonly kind: 'human'; readonly feedback: string };
+/** PR 에 커밋을 더하는 수정(PR_FIXING): CI 실패(`ci`) · 리뷰 지적(`review` — 그 리뷰 행) · 병합 대기에서 사람의 피드백(`human`). */
+type PrFixJob = { readonly kind: 'ci' } | { readonly kind: 'review'; readonly reviewId: number } | { readonly kind: 'human'; readonly feedback: string };
+
+/** 한 번의 리뷰 요청에서 재시도까지의 횟수(주 차례가 온전하지 않으면 한 번 더). */
+const REVIEW_ATTEMPTS = 2;
 
 /** 확인하는 사이 세션이 PR 확인 상태를 벗어났다(중단·병합 뒤 정리) — 결과 없이 조용히 물러난다(N11). */
 class SessionLeftPrStage extends Error {
@@ -363,6 +414,8 @@ export class IssueAgentService {
 
   /** 세션의 본 에이전트 세션과 따로 도는 보조 세션(검증의 리뷰어, 푸시 전 요약 생성)의 id. 중단 때 함께 끝낸다. */
   readonly #reviewerSessions = new Map<number, string>();
+  /** 지금 도는 PR 리뷰 세션(PR_REVIEWING)의 id. 중단·GitHub 쪽 끝맺음·남의 커밋이 이것을 끝낸다(수정 세션과 다른 새 세션이다). */
+  readonly #reviewSessions = new Map<number, string>();
   /**
    * 사용량 한도로 멈춰 리뷰 대기에 둔 세션 → 리셋 뒤 자동으로 이을 일(`FIX` = 수정 이어서, `VERIFY` = 검증 다시).
    * 다시 띄우면 비워지므로 그때는 사람이 잇는다.
@@ -418,7 +471,8 @@ export class IssueAgentService {
    * 기동 때 한 번: 작업 중이던 세션을 정리한다.
    * 작업 중(ANALYZING·FIXING·VERIFYING·PUSHING)이던 세션은 어디까지 했는지 알 수 없으므로 실패로 닫는다(다시 시작할 수 있다).
    * 확인 대기는 그대로 두고 답변을 계속 받는다. 선분석 중이던 세션은 아직 보여 준 것이 없으니 조용히 큐로 되돌린다.
-   * PR 단계는 PR 이 살아 있으니 실패로 닫지 않는다: CI_WAIT·MERGE_WAIT 는 그대로 잇고, PR_FIXING·MERGING 은 병합 대기로(사람에게 — §11).
+   * PR 단계는 PR 이 살아 있으니 실패로 닫지 않는다: CI_WAIT·MERGE_WAIT 는 그대로 잇고, PR_FIXING·MERGING 은 병합 대기로(사람에게 — §11),
+   * PR_REVIEWING 은 CI 확인으로 되돌린다(리뷰는 읽기 전용이라 남은 것이 없다).
    */
   async start(): Promise<void> {
     const { projects, sessions, events, git } = this.#d;
@@ -430,6 +484,14 @@ export class IssueAgentService {
     for (const active of sessions.findActiveAll()) {
       if (active.state === CI_WAIT || active.state === MERGE_WAIT) {
         events.emit(active.id, INFO, '봇 재기동 — PR 확인·병합 대기를 이어 갑니다');
+        continue;
+      }
+      if (active.state === PR_REVIEWING) {
+        // 리뷰가 끊겼다: CI 확인으로 되돌리되 CI 표시는 pending 으로 — 첫 확인이 병합·닫힘·남의 커밋을 본 뒤에야 다시 리뷰 차례로 집힌다
+        // (통과 표시를 두면 꺼져 있던 동안 바뀐 PR 을 스캔이 먼저 집어 리뷰한다). 판정을 이미 적은 head 는 다시 리뷰하지 않는다
+        events.emit(active.id, INFO, '봇 재기동 — PR 리뷰가 끊김: CI 를 다시 확인한 뒤 이어 갑니다');
+        active.ciState = 'pending';
+        this.#transition(active, CI_WAIT);
         continue;
       }
       if (active.state === PR_FIXING) {
@@ -1151,8 +1213,8 @@ export class IssueAgentService {
   // ---------------------------------------------------------------- 상태 전이 (작업 줄)
 
   /**
-   * 자리(동시 처리 수)가 남으면 CI 실패 수정 → READY → NEW 순으로 다음 건을 시작한다. PR 을 올린 일의 CI 실패 수정이 새 이슈보다
-   * 먼저다(오래된 순). 선분석이 끝난(READY) 세션이 있으면 분석 없이 바로 설계안을 보여 주고, 없으면 NEW 세션을 분석한다.
+   * 자리(동시 처리 수)가 남으면 CI 실패 수정 → PR 리뷰 → READY → NEW 순으로 다음 건을 시작한다. PR 을 올린 일의 CI 실패 수정과
+   * CI 가 통과한 PR 의 리뷰가 새 이슈보다 먼저다(오래된 순). 선분석이 끝난(READY) 세션이 있으면 분석 없이 바로 설계안을 보여 주고, 없으면 NEW 세션을 분석한다.
    * 그다음 선분석을 할 수 있는지 본다.
    */
   #startNextIfIdle(): void {
@@ -1175,6 +1237,20 @@ export class IssueAgentService {
         slots -= 1;
         const id = s.id;
         this.#queue.submitFor(id, () => this.#prFix(id, { kind: 'ci' }));
+      }
+    }
+    // CI 가 통과해 리뷰 차례를 기다리는 PR(통과 상태로 CI_WAIT 에 머문다)
+    for (const s of sessions.findInStates([CI_WAIT])) {
+      if (slots <= 0) {
+        break;
+      }
+      if ((s.ciState !== 'success' && s.ciState !== 'local_success') || this.#queue.isBusy(s.id)) {
+        continue;
+      }
+      if (this.#claimPrReview(s)) {
+        slots -= 1;
+        const id = s.id;
+        this.#queue.submitFor(id, () => this.#prReview(id));
       }
     }
     for (let i = 0; i < slots; i++) {
@@ -2346,7 +2422,8 @@ export class IssueAgentService {
       all.push(pre);
     }
     for (const s of all) {
-      const info = agent.runInfo(s.claudeSessionId) ?? agent.runInfo(this.#reviewerSessions.get(s.id) ?? null);
+      const info =
+        agent.runInfo(s.claudeSessionId) ?? agent.runInfo(this.#reviewerSessions.get(s.id) ?? null) ?? agent.runInfo(this.#reviewSessions.get(s.id) ?? null);
       if (info !== null) {
         out.set(s.id, info);
       }
@@ -2466,7 +2543,7 @@ export class IssueAgentService {
     }
   }
 
-  // ---------------------------------------------------------------- PR 뒤 (CI_WAIT · PR_FIXING · MERGE_WAIT · MERGING)
+  // ---------------------------------------------------------------- PR 뒤 (CI_WAIT · PR_REVIEWING · PR_FIXING · MERGE_WAIT · MERGING)
 
   /** 새 head 로 CI_WAIT 에 들어간다: head·푸시 목록·CI 기록을 그 head 기준으로 처음부터. */
   #toCiWait(s: IssueSession, sha: string): void {
@@ -2597,7 +2674,7 @@ export class IssueAgentService {
   }
 
   /**
-   * 한 번의 판정: 병합 → 닫힘 → (PR_FIXING 은 여기까지) → head 비교 → 체크를 읽지 못한 응답 → 병합 대기 → 충돌 → CI.
+   * 한 번의 판정: 병합 → 닫힘 → (PR_FIXING 은 여기까지) → head 비교 → (PR_REVIEWING 은 여기까지) → 체크를 읽지 못한 응답 → 병합 대기 → 충돌 → CI.
    * `s` 는 확인을 시작할 때 읽은 것이다 — 결과는 `#apply` 가 다시 읽어 상태·head 가 그대로일 때만 쓴다.
    */
   async #evaluate(s: IssueSession, st: PullStatus): Promise<PrOutcome> {
@@ -2623,6 +2700,10 @@ export class IssueAgentService {
         ? { kind: 'wait', reason: reasonHeadBehind(st.headRefOid), ciState: s.ciState ?? 'pending', detail: null }
         : { kind: 'stay', ciState: s.ciState, detail: null };
     }
+    if (s.state === PR_REVIEWING) {
+      // 리뷰 중에는 병합·닫힘·남의 커밋만 본다(CI 는 통과한 뒤다 — 다시 판정하지 않는다). 남의 커밋은 위에서 `foreign` 으로 나갔다
+      return { kind: 'stay', ciState: s.ciState, detail: null };
+    }
     // 여기부터는 GitHub 의 head 가 세션의 head 와 같다 — `#baseDetail`·`#judgeCi` 는 이때만 부른다(I1)
     const unreadable = st.checksError ?? null;
     if (unreadable !== null) {
@@ -2644,6 +2725,8 @@ export class IssueAgentService {
    * 앞 작업이 끝난 뒤에야 생긴다) 화면이 「CI 통과」로 남지 않게. 수정을 시작하거나 병합 대기를 떠나지는 않는다(사람이 불려 와 있다).
    * - 표시: 통과 → success, 실패 → failure, 도는 중 → pending(시간 초과로 넘긴 것은 timeout 그대로), 체크 없음 → 그대로.
    * - 까닭이 CI 에서 나온 것이면(`isCiReason`) 바뀐 결과로 고쳐 쓴다(`flip`). 다른 까닭은 그대로 둔다.
+   * - 판정이 통과이고 표시가 이미 통과였으면 까닭을 그대로 둔다 — 「CI·리뷰 통과」·「리뷰 꺼짐」이 「CI 통과」로 덮이지 않게. 실패·도는 중·시간 초과에서
+   *   통과로 바뀌었을 때만 「CI 통과(늦게 끝남)」로 고쳐 알린다. 리뷰는 다시 돌리지 않는다(사람이 불려 와 있다).
    */
   #mergeWaitCi(s: IssueSession, st: PullStatus, detail: CiDetail): PrOutcome {
     if (s.ciState === null || !REDERIVED_CI_STATES.includes(s.ciState)) {
@@ -2657,7 +2740,7 @@ export class IssueAgentService {
         return { kind: 'stay', ciState: s.ciState, detail };
       case 'success':
         ciState = 'success';
-        reason = REASON_NO_REVIEW;
+        reason = s.ciState === 'success' ? null : REASON_CI_PASSED;
         break;
       case 'failure': {
         const names = verdict.failed.map((c) => c.name);
@@ -2741,7 +2824,7 @@ export class IssueAgentService {
         return this.#onFailure(s, { ...detail, failure: kept ?? (await this.#failureInfo(s, verdict.failed)) }, 'failure');
       }
       case 'success':
-        return { kind: 'wait', reason: this.prAutomationOn() ? REASON_NO_REVIEW : REASON_AUTOMATION_OFF, ciState: 'success', detail };
+        return this.#onPass(s, detail, 'success');
       case 'pending': {
         const min = this.#d.automation.ciTimeoutMin();
         return elapsed > min * 60_000 ? { kind: 'wait', reason: reasonTimeout(min), ciState: 'timeout', detail } : { kind: 'stay', ciState: 'pending', detail };
@@ -2753,7 +2836,7 @@ export class IssueAgentService {
         }
         if (detail.local !== null) {
           // 이 head 로 이미 돌렸다(`#baseDetail` 은 같은 head 의 결과만 물려준다) — 다시 돌리지 않는다(실패한 채 칸을 기다리는 세션)
-          return detail.local.ok ? { kind: 'wait', reason: REASON_LOCAL_PASS, ciState: 'local_success', detail } : this.#onFailure(s, detail, 'local_failure');
+          return detail.local.ok ? this.#onPass(s, detail, 'local_success') : this.#onFailure(s, detail, 'local_failure');
         }
         return elapsed < NO_CI_GRACE_MS ? { kind: 'stay', ciState: 'pending', detail } : this.#noChecks(s, detail);
     }
@@ -2822,7 +2905,7 @@ export class IssueAgentService {
       const local = { command, ok: c.ok, output: tailLines(c.output, LOG_TAIL_LINES), elapsedMs: c.elapsedMs };
       const withLocal: CiDetail = { ...detail, local };
       events.emit(s.id, INFO, `검사 명령 ${local.ok ? '통과' : '실패'} (${Math.round(c.elapsedMs / 1000)}s)`, local.output);
-      return local.ok ? { kind: 'wait', reason: REASON_LOCAL_PASS, ciState: 'local_success', detail: withLocal } : this.#onFailure(s, withLocal, 'local_failure');
+      return local.ok ? this.#onPass(s, withLocal, 'local_success') : this.#onFailure(s, withLocal, 'local_failure');
     } finally {
       await tree.dispose().catch((e: unknown) => log.warn(`임시 검사 작업트리 지우기 실패 ${sessionRef(s)}: ${errorText(e)}`));
     }
@@ -2838,6 +2921,41 @@ export class IssueAgentService {
       return { kind: 'wait', reason: reasonFixMax(max), ciState, detail };
     }
     return { kind: 'fix', ciState, detail };
+  }
+
+  /** CI(또는 검사 명령) 통과의 행선지: 리뷰하지 않을 까닭이 있으면 사람에게, 아니면 리뷰 차례(통과 상태로 CI_WAIT 에 머문다). */
+  #onPass(s: IssueSession, detail: CiDetail, ciState: 'success' | 'local_success'): PrOutcome {
+    const settled = this.#passWithoutReview(s, ciState);
+    return settled !== null ? { kind: 'wait', reason: settled, ciState, detail } : { kind: 'review', ciState, detail };
+  }
+
+  /**
+   * 통과한 PR 을 리뷰하지 않고 사람에게 넘길 까닭. null 이면 리뷰한다. 확인(`#onPass`)·칸 받기(`#claimPrReview`)·리뷰 직전(`#prReviewSteps`)이
+   * 같은 규칙을 본다 — 그 사이 설정이 바뀌었을 수 있다.
+   * - PR 뒤 자동화를 껐다 → 「PR 뒤 자동화 꺼짐」. 리뷰 수준이 off → 「리뷰 꺼짐」.
+   * - **이 세션이 이 head 를 이미 리뷰했다**(`pr_review` 에 행이 있다) → 다시 리뷰하지 않고 그 판정대로 사람에게. 같은 head 로 CI_WAIT 에
+   *   돌아오는 길(사람의 「병합」 응답을 못 받음·판정을 적은 뒤 재기동)에서 리뷰가 다시 돌면, 사람이 병합하려던 PR 에 자동 수정이 커밋을 더한다.
+   *   판정이 없던 리뷰(온전하지 않음)도 같다 — 다시 돌려 볼지는 사람이 정한다.
+   */
+  #passWithoutReview(s: IssueSession, ciState: string | null): string | null {
+    const local = ciState === 'local_success';
+    if (!this.prAutomationOn()) {
+      return REASON_AUTOMATION_OFF;
+    }
+    if (this.#d.automation.reviewLevel() === 'off') {
+      return local ? REASON_LOCAL_REVIEW_OFF : REASON_REVIEW_OFF;
+    }
+    const done = s.headSha === null ? null : this.#d.reviews.latestForHead(s.id, s.headSha);
+    if (done === null) {
+      return null;
+    }
+    if (done.verdict === 'pass') {
+      return local ? REASON_LOCAL_REVIEW_PASSED : REASON_REVIEW_PASSED;
+    }
+    if (done.verdict === 'fail') {
+      return reasonReviewed(findingsOf(done).filter((f) => f.inRange && f.severity === 'important').length);
+    }
+    return reasonReviewedBroken(done.why);
   }
 
   /**
@@ -2896,7 +3014,7 @@ export class IssueAgentService {
 
   /**
    * PR 단계의 작업트리. 없으면 PR 브랜치에서 다시 만든다(기준 clone 으로 물러서지 않는다). 못 만들면 예외.
-   * 세션을 다시 읽어 PR 확인 상태(CI_WAIT·PR_FIXING·MERGE_WAIT)가 아니면 만들지 않고, 만드는 사이 끝났으면 치운다(N11) — 둘 다 `SessionLeftPrStage`.
+   * 세션을 다시 읽어 PR 확인 상태(CI_WAIT·PR_REVIEWING·PR_FIXING·MERGE_WAIT)가 아니면 만들지 않고, 만드는 사이 끝났으면 치운다(N11) — 둘 다 `SessionLeftPrStage`.
    */
   async #prWorktree(s: IssueSession): Promise<string> {
     const { git, sessions, projects, events } = this.#d;
@@ -2973,6 +3091,9 @@ export class IssueAgentService {
         return;
       case 'foreign':
         events.emit(id, REMOTE, `다른 커밋이 PR 에 들어옴: ${shortSha(o.head)}`);
+        if (s.state === PR_REVIEWING) {
+          this.#killReview(id, '다른 커밋이 들어와'); // 앞 head 의 리뷰는 버린다 — `#prReview` 가 상태를 보고 물러난다
+        }
         s.headSha = o.head; // 푸시 목록(pushed_shas)에는 넣지 않는다 — 봇이 올린 것만 적는다
         s.ciState = null;
         s.ciSince = new Date(this.#now());
@@ -3002,6 +3123,19 @@ export class IssueAgentService {
         }
         if (changed) {
           events.emit(id, INFO, `CI 실패(${(o.detail.failure?.names ?? []).join(', ') || '검사 명령'}) — 수정 차례를 기다립니다`);
+        }
+        this.#startNextIfIdle();
+        return;
+      }
+      case 'review': {
+        // `fix` 와 같은 틀: 통과 상태로 CI_WAIT 에 머물고(바뀐 것이 있을 때만 쓴다) 칸이 나면 `#startNextIfIdle` 이 리뷰로 집는다
+        const changed = s.ciState !== o.ciState;
+        s.ciState = o.ciState;
+        if (this.#setDetail(s, o.detail) || changed) {
+          sessions.update(s);
+        }
+        if (changed) {
+          events.emit(id, INFO, `${o.ciState === 'local_success' ? '검사 명령' : 'CI'} 통과 — 리뷰 차례를 기다립니다`);
         }
         this.#startNextIfIdle();
         return;
@@ -3096,6 +3230,9 @@ export class IssueAgentService {
     if (from === PR_FIXING && s.claudeSessionId !== null && agent.kill(s.claudeSessionId)) {
       events.emit(id, INFO, 'GitHub 에서 PR 이 끝나 돌던 수정 세션을 종료');
     }
+    if (from === PR_REVIEWING) {
+      this.#killReview(id, 'GitHub 에서 PR 이 끝나');
+    }
     const settle = (task: () => Promise<void>): void =>
       this.#queue.isBusy(id) ? this.#queue.submitFor(id, task, { slot: false }) : this.#queue.submit(task);
     if (!o.merged) {
@@ -3117,7 +3254,7 @@ export class IssueAgentService {
 
   /**
    * GitHub 에서 병합된 PR 을 누가 병합했나: 사람의 병합 버튼이 그 head 로 병합을 시도했으면(응답을 못 받았거나 재시작 — N2) 그 버튼,
-   * 아니면 병합 대기 중이면 사람이 GitHub 에서, 그 밖(CI_WAIT·PR_FIXING)이면 봇이 부르지 않은 병합.
+   * 아니면 병합 대기 중이면 사람이 GitHub 에서, 그 밖(CI_WAIT·PR_REVIEWING·PR_FIXING)이면 봇이 부르지 않은 병합.
    * 이미 적어 둔 판정이 있으면(끝맺다가 재기동으로 끊겼다) 그것을 쓴다 — 되돌아온 병합 대기에서 다시 정하면 `unexpected` 가 `human_github` 로 덮인다.
    */
   #mergeKindOf(s: IssueSession, from: string, head: string | null): MergeKind {
@@ -3417,7 +3554,7 @@ export class IssueAgentService {
   /**
    * PR 단계의 중단 요청(§5 「중단」). 돌려주는 값: 접수 결과 문구.
    * - MERGING: 표시만 — 병합 호출이 끝난 뒤 병합됐으면 DONE(「중단 요청이 늦어 이미 병합됨」), 병합되지 않은 것이 확실하면 ABORTED.
-   * - 이 세션의 작업(PR 수정·답 처리)이 돌고 있음: 표시 + 돌던 Claude 를 끝냄 → 그 작업이 물러난 뒤 줄 선 `#abort`(자리 없이)가 닫는다.
+   * - 이 세션의 작업(PR 리뷰·PR 수정·답 처리)이 돌고 있음: 표시 + 돌던 Claude(수정 세션·리뷰 세션)를 끝냄 → 그 작업이 물러난 뒤 줄 선 `#abort`(자리 없이)가 닫는다.
    * - 돌고 있는 작업이 없음(CI_WAIT·MERGE_WAIT·자리를 기다리는 사람 피드백): 바로 닫는다 — 줄 선 작업·진행 중인 확인은 상태를 보고 물러난다.
    */
   async #requestAbortPr(s: IssueSession, reason: string): Promise<string> {
@@ -3430,12 +3567,17 @@ export class IssueAgentService {
     }
     if (this.#queue.isBusy(id)) {
       this.#abortRequested.add(id);
-      const killed = s.claudeSessionId !== null && agent.kill(s.claudeSessionId);
+      let killed = s.claudeSessionId !== null && agent.kill(s.claudeSessionId);
+      // 리뷰 세션은 수정 세션과 다른 id 다 — 이것도 끝내야 리뷰가 끝날 때까지(상한 60분) 중단이 밀리지 않는다
+      const review = this.#reviewSessions.get(id);
+      if (review !== undefined) {
+        killed = agent.kill(review) || killed;
+      }
       if (killed) {
         events.emit(id, INFO, '중단 요청 — 실행 중인 Claude 프로세스 종료');
       }
       this.#queue.submitFor(id, () => this.#abort(id, reason), { slot: false });
-      return `${sessionRef(s)} 중단 요청을 접수했습니다.${killed ? ' (실행 중이던 수정을 종료합니다)' : ''}`;
+      return `${sessionRef(s)} 중단 요청을 접수했습니다.${killed ? ` (실행 중이던 ${s.state === PR_REVIEWING ? '리뷰를' : '수정을'} 종료합니다)` : ''}`;
     }
     await this.#abortPr(s, reason);
     return `${sessionRef(s)} 중단 요청을 접수했습니다.`;
@@ -3475,7 +3617,348 @@ export class IssueAgentService {
     );
   }
 
-  // ---------------------------------------------------------------- PR 수정 (PR_FIXING — CI 실패·사람 피드백)
+  // ---------------------------------------------------------------- PR 리뷰 (PR_REVIEWING — CI 통과 뒤, 3.6.0)
+
+  /** 세션의 PR 리뷰 기록(최근 순, 최대 20) — 세션 상세 화면의 「리뷰」 절. */
+  reviewsOf(id: number): PrReviewView[] {
+    return this.#d.reviews.listFor(id).map(reviewView);
+  }
+
+  /**
+   * 칸 하나를 받아 PR 리뷰를 시작한다(await 없음 — `#claimPrFix` 와 같은 틀). 그 사이 자동화·리뷰를 껐거나 이 head 를 이미 리뷰했으면
+   * 사람에게 넘기고 false. 칸 고르기 안에서 불리므로 `#toMergeWait` 가 다음 건을 다시 고르지 않게 한다.
+   * `s` 는 방금 읽은 CI_WAIT 세션이어야 한다.
+   */
+  #claimPrReview(s: IssueSession): boolean {
+    const settled = this.#passWithoutReview(s, s.ciState);
+    if (settled !== null) {
+      this.#toMergeWait(s, settled, { next: false });
+      return false;
+    }
+    s.waitReason = null;
+    this.#transition(s, PR_REVIEWING);
+    return true;
+  }
+
+  /** PR_REVIEWING 그대로이고 중단 표시가 없으면 DB 의 최신 세션, 아니면 null — 중단·GitHub 쪽 끝맺음·남의 커밋이 상태를 가져갔다. */
+  #stillReviewing(id: number): IssueSession | null {
+    if (this.#abortRequested.has(id)) {
+      return null;
+    }
+    const s = this.#d.sessions.find(id);
+    return s !== null && s.state === PR_REVIEWING ? s : null;
+  }
+
+  /** PR_REVIEWING 이 그대로일 때만 사람에게(MERGE_WAIT). */
+  #reviewToWait(id: number, reason: string): void {
+    const s = this.#stillReviewing(id);
+    if (s === null) {
+      return;
+    }
+    this.#d.events.emit(id, INFO, `PR 리뷰 끝 → 병합 대기: ${abbreviate(reason, 200)}`);
+    this.#toMergeWait(s, reason);
+  }
+
+  /** 돌고 있는 리뷰 세션을 끝낸다(없으면 아무 일도 없다). */
+  #killReview(id: number, why: string): void {
+    const review = this.#reviewSessions.get(id);
+    if (review !== undefined && this.#d.agent.kill(review)) {
+      this.#d.events.emit(id, INFO, `${why} 돌던 리뷰 세션을 종료`);
+    }
+  }
+
+  /**
+   * PR 리뷰: 작업트리 확인 → 범위(merge-base) → 가드·크기·수준 → 리뷰 세션 → 판정 → 기록(`pr_review`) → PR 코멘트 → 전이.
+   * 칸을 쥔 채 돈다. 예외를 밖으로 내지 않는다 — 예상하지 못한 예외(git 호출 등)도 사람에게 넘긴다. CI_WAIT 로 되돌리지 않는다:
+   * 통과 상태로 머무는 세션은 1분마다 다시 집혀 리뷰가 되풀이된다(사용량 한도만 예외 — 한도 동안에는 집지 않는다).
+   * 끝나면 중단 표시를 지운다(`#prFix` 와 같은 까닭).
+   */
+  async #prReview(id: number): Promise<void> {
+    try {
+      await this.#prReviewSteps(id);
+    } catch (e) {
+      if (this.#stillReviewing(id) !== null) {
+        this.#d.events.emit(id, ERROR, `PR 리뷰 중 오류: ${abbreviate(messageOf(e), 300)}`, errorText(e));
+        this.#reviewToWait(id, reasonReviewBroken(messageOf(e)));
+      }
+    } finally {
+      this.#reviewSessions.delete(id);
+      this.#abortRequested.delete(id);
+    }
+  }
+
+  /** 모든 `await` 뒤에 `#stillReviewing` 을 본다 — 아니면 아무것도 쓰지 않고(행·PR 코멘트·전이) 물러난다. */
+  async #prReviewSteps(id: number): Promise<void> {
+    const { events, git, reviews, automation, github, sessions } = this.#d;
+    let s = this.#stillReviewing(id);
+    if (s === null) {
+      const cur = sessions.find(id);
+      events.emit(id, INFO, `줄 서 있던 PR 리뷰 버림 — 세션이 ${cur?.state ?? '없음'}${this.#abortRequested.has(id) ? ' (중단 요청)' : ''}`);
+      return;
+    }
+    const head = s.headSha;
+    const baseBranch = prBaseOf(s);
+    if (head === null || baseBranch === '') {
+      this.#reviewToWait(id, reasonReviewBroken('PR 의 head·기준 브랜치를 모릅니다'));
+      return;
+    }
+    const local = s.ciState === 'local_success';
+
+    // 1) 작업트리: PR head 그대로이고 안 올린 변경이 없어야 한다 — 리뷰 세션은 `git diff HEAD`(안 올린 변경)도 읽는다.
+    //    끊긴 PR 수정이 남긴 변경이나 원격에서 다시 만든 작업트리의 다른 커밋을 「이 PR 의 리뷰」로 적지 않는다
+    let dir: string;
+    try {
+      dir = await this.#prWorktree(s);
+    } catch (e) {
+      if (!(e instanceof SessionLeftPrStage) && this.#stillReviewing(id) !== null) {
+        events.emit(id, ERROR, `작업트리 준비 실패: ${abbreviate(messageOf(e), 300)}`, errorText(e));
+        this.#reviewToWait(id, reasonWorktree(messageOf(e)));
+      }
+      return;
+    }
+    const treeHead = await git.headSha(dir);
+    const dirty = await git.changedFiles(dir);
+    if (this.#stillReviewing(id) === null) {
+      return;
+    }
+    if (treeHead !== head) {
+      events.emit(id, ERROR, `리뷰하지 않음 — 작업트리 HEAD(${shortSha(treeHead) || '없음'})가 PR head(${shortSha(head)})와 다름`);
+      this.#reviewToWait(id, reasonReviewTree(null));
+      return;
+    }
+    if (dirty.length > 0) {
+      events.emit(id, ERROR, '리뷰하지 않음 — 작업트리에 안 올린 변경이 남아 있음', dirty.join('\n'));
+      this.#reviewToWait(id, reasonReviewTree(dirty));
+      return;
+    }
+
+    // 2) 범위: 기준 브랜치를 받고 merge-base 를 SHA 로 고정한다 — 뒤의 파일 목록·크기·리뷰 세션이 같은 범위를 본다
+    await this.#fetchBase(dir, baseBranch);
+    const base = await git.mergeBase(dir, `origin/${baseBranch}`);
+    const files = await git.changedSinceNoRenames(dir, base);
+    if (this.#stillReviewing(id) === null) {
+      return;
+    }
+    if (files.length === 0) {
+      this.#reviewToWait(id, REASON_REVIEW_EMPTY);
+      return;
+    }
+    const config = files.filter(isReviewConfigPath);
+    if (config.length > 0) {
+      // 리뷰 세션이 읽는 지침·설정을 이 PR 이 바꿨다 — 리뷰어가 그 PR 이 쓴 지침을 따르게 되므로 띄우지 않는다
+      events.emit(id, INFO, '리뷰 설정 파일이 바뀐 PR — 자동 리뷰를 건너뜁니다', config.join('\n'));
+      this.#reviewToWait(id, reasonReviewConfig(config));
+      return;
+    }
+    const lines = await git.rangeStat(dir, base);
+    s = this.#stillReviewing(id);
+    if (s === null) {
+      return;
+    }
+    if (lines > REVIEW_MAX_LINES) {
+      events.emit(id, INFO, `변경이 커서(${lines}줄) 리뷰하지 않습니다 — 상한 ${REVIEW_MAX_LINES}줄`);
+      this.#reviewToWait(id, reasonReviewTooBig(lines, REVIEW_MAX_LINES));
+      return;
+    }
+    // 준비하는 사이 자동화·리뷰를 껐으면 띄우지 않는다
+    const settled = this.#passWithoutReview(s, s.ciState);
+    if (settled !== null) {
+      this.#reviewToWait(id, settled);
+      return;
+    }
+    let level: ReviewLevel = automation.reviewLevel() === 'medium' ? 'medium' : 'low';
+    let levelNote: string | null = null;
+    if (level === 'low' && files.every(isTestPath)) {
+      // low 는 시험 파일을 뺀 diff 만 읽는다 — 시험만 바꾼 PR 은 아무것도 보지 않게 된다
+      level = 'medium';
+      levelNote = '시험 파일만 바뀌어 medium 으로';
+      events.emit(id, INFO, '바뀐 파일이 모두 시험 파일 — 이번 회차는 medium 수준으로 리뷰합니다');
+    }
+
+    // 3) 리뷰 세션(온전하지 않으면 한 번 더)
+    const rules = this.#d.reviewRules?.() ?? null;
+    const round = reviews.countFor(id) + 1;
+    const passes = await this.#runReview(id, dir, base, level, rules, round);
+    if (passes === null) {
+      return;
+    }
+
+    // 4) 판정과 기록 — 여기부터 행을 쓰기까지 await 는 patch-id 하나다
+    const judged = judgeReview(passes, files, { rulesExpected: rules !== null });
+    const why = [levelNote, judged.why].filter((x): x is string => x !== null && x !== '').join(' · ') || null;
+    const patchId = await git.patchId(dir, base).catch(() => null);
+    s = this.#stillReviewing(id);
+    if (s === null || s.headSha !== head) {
+      return; // 중단·끝맺음·남의 커밋 — 끝난 PR 에 리뷰 기록·코멘트를 남기지 않는다
+    }
+    const row = reviews.insert({
+      sessionId: id,
+      round,
+      headSha: head,
+      baseSha: base,
+      patchId,
+      engine: judged.engine,
+      level,
+      ranOk: judged.ranOk,
+      why,
+      raw: judged.raw,
+      findings: judged.findings,
+      verdict: judged.verdict,
+    });
+    const outcome = judged.verdict === 'pass' ? '통과' : judged.verdict === 'fail' ? `지적 ${judged.important}건(important)` : `판정 없음 — ${why ?? '온전하지 않음'}`;
+    events.emit(id, judged.verdict === 'none' ? ERROR : INFO, `PR 리뷰 ${round}회차 판정: ${outcome}`, judged.raw);
+
+    // 5) PR 코멘트(회차마다 하나) — 실패해도 리뷰 결과는 그대로 쓴다
+    if (s.prNumber !== null) {
+      const body = reviewCommentBody({
+        round,
+        headSha: head,
+        engine: judged.engine,
+        level,
+        verdict: judged.verdict,
+        why,
+        findings: judged.findings,
+        agentName: this.#agentName(),
+        roots: this.#privateRoots(s, dir),
+      });
+      try {
+        await github.comment(s.projectPath, s.prNumber, body);
+        events.emit(id, REMOTE, `PR #${s.prNumber} 에 리뷰 ${round}회차 코멘트 남김`);
+      } catch (e) {
+        events.emit(id, ERROR, `PR 리뷰 코멘트 실패(리뷰 결과는 그대로 씁니다): ${abbreviate(messageOf(e), 200)}`);
+      }
+    }
+
+    // 6) 전이 — 다시 읽어 PR_REVIEWING·head 그대로일 때만
+    s = this.#stillReviewing(id);
+    if (s === null || s.headSha !== head) {
+      return;
+    }
+    if (judged.verdict === 'pass') {
+      // 리뷰 통과 알림을 따로 보내지 않는다 — 병합 대기 알림 하나로
+      this.#toMergeWait(s, local ? REASON_LOCAL_REVIEW_PASSED : REASON_REVIEW_PASSED);
+      return;
+    }
+    if (judged.verdict === 'none') {
+      this.#toMergeWait(s, reasonReviewBroken(why));
+      return;
+    }
+    if (!this.prAutomationOn()) {
+      this.#toMergeWait(s, REASON_AUTOMATION_OFF); // 리뷰하는 사이 자동화를 껐다 — 고치지 않고 사람에게
+      return;
+    }
+    const earlier = reviews.listFor(id).filter((r) => r.id !== row.id).flatMap(findingsOf);
+    if (repeatsRebutted(judged.findings, earlier)) {
+      events.emit(id, INFO, '앞 회차에서 수정 세션이 반박한 지적이 다시 나옴 — 다시 고치게 하지 않고 사람에게');
+      this.#toMergeWait(s, REASON_REVIEW_REPEAT);
+      return;
+    }
+    const max = automation.reviewFixMax();
+    if (s.reviewFixRounds >= max) {
+      this.#toMergeWait(s, reasonReviewFixMax(max));
+      return;
+    }
+    s.reviewFixRounds += 1;
+    s.waitReason = null;
+    this.#transition(s, PR_FIXING);
+    const reviewId = row.id;
+    // 같은 세션 줄에 잇는다(이 리뷰 작업이 끝난 뒤 돈다). 칸은 다시 받는다
+    this.#queue.submitFor(id, () => this.#prFix(id, { kind: 'review', reviewId }));
+  }
+
+  /**
+   * 리뷰 세션을 돌린다. 주 차례가 온전하지 않으면(`ran=false`·지적을 읽지 못함) 한 번 더 — 앞에서 온전했던 규칙 차례는 다시 돌리지 않는다.
+   * 돌려주는 값: 판정에 쓸 차례들(두 번 다 온전하지 않으면 마지막 것 — 판정이 「없음」이 된다).
+   * null = 물러났거나(중단·끝맺음이 세션을 끝냄) 여기서 이미 처리했다: 사용량 한도 → CI_WAIT(통과 상태 그대로 — 한도가 풀리면 다시 집힌다),
+   * 시간 초과·오류 → 병합 대기.
+   */
+  async #runReview(id: number, dir: string, base: string, level: ReviewLevel, rules: string | null, round: number): Promise<readonly ReviewPass[] | null> {
+    const { events, agent, notifier } = this.#d;
+    const models = this.#d.models();
+    const label = `PR 리뷰 ${round}회차`;
+    let keptRules: ReviewPass | null = null;
+    let last: readonly ReviewPass[] = [];
+    for (let attempt = 1; attempt <= REVIEW_ATTEMPTS; attempt++) {
+      if (this.#stillReviewing(id) === null) {
+        return null; // 끊긴 리뷰의 결과로 다시 돌리지 않는다(중단 뒤에 리뷰 세션이 하나 더 뜨지 않게)
+      }
+      const reviewSession = this.#newId();
+      this.#reviewSessions.set(id, reviewSession);
+      // 실행 이름은 「PR 리뷰」로 시작한다 — 화면 스테퍼가 리뷰 칸으로 묶는다(화면 계약)
+      events.emit(
+        id,
+        CLAUDE,
+        `▶ ${label} 시작 (${models.reviewModel}/${models.reviewEffort}, 새 세션, 수준 ${level}${attempt > 1 ? ', 다시' : ''})`,
+        `리뷰 범위: ${base}...HEAD${rules === null ? '' : `\n\n--- 맞춤 규칙 ---\n${rules}`}`,
+      );
+      let run: ReviewRun;
+      try {
+        run = await agent.review({
+          cwd: dir,
+          sessionId: reviewSession,
+          base,
+          level,
+          rules: keptRules === null ? rules : null,
+          listener: (kind, message, detail) => {
+            events.emit(id, kind, message, detail);
+            if (this.#stillReviewing(id) === null && agent.kill(reviewSession)) {
+              events.emit(id, INFO, '리뷰할 세션이 아니게 됨 — 뒤늦게 뜬 리뷰 세션 종료'); // 프로세스가 뜨기 전에 온 중단·끝맺음
+            }
+          },
+        });
+      } catch (e) {
+        if (this.#stillReviewing(id) === null) {
+          return null; // 중단·GitHub 쪽 끝맺음·남의 커밋이 리뷰 세션을 끝냈다
+        }
+        if (e instanceof UsageLimitError) {
+          notifier.notifyLimit(e);
+          events.emit(id, ERROR, `${e.message} — CI 확인으로 되돌립니다(한도가 풀리면 다시 리뷰)`, errorText(e));
+          const cur = this.#stillReviewing(id);
+          if (cur !== null) {
+            cur.waitReason = null;
+            this.#transition(cur, CI_WAIT); // CI 표시는 통과 그대로 둔다. 한도 동안에는 `#startNextIfIdle` 이 집지 않는다
+          }
+          return null;
+        }
+        events.emit(id, ERROR, `PR 리뷰 실패: ${abbreviate(messageOf(e), 300)}`, errorText(e));
+        this.#reviewToWait(id, reasonReviewBroken(messageOf(e)));
+        return null;
+      } finally {
+        this.#reviewSessions.delete(id);
+      }
+      events.emit(id, CLAUDE, doneLine(label, run.result, true), run.result.text);
+      const main = run.passes.find((p) => p.engine !== 'rules') ?? null;
+      const rulesPass: ReviewPass | null = run.passes.find((p) => p.engine === 'rules') ?? keptRules;
+      last = [...(main === null ? [] : [main]), ...(rulesPass === null ? [] : [rulesPass])];
+      if (main !== null && main.ran && main.findings !== null) {
+        return this.#stillReviewing(id) === null ? null : last;
+      }
+      if (rulesPass !== null && rulesPass.ran && rulesPass.findings !== null) {
+        keptRules = rulesPass;
+      }
+      if (attempt < REVIEW_ATTEMPTS) {
+        events.emit(id, ERROR, `리뷰가 온전하지 않음(${abbreviate(main?.why ?? '결과 없음', 200)}) — 한 번 더 돌립니다`);
+      }
+    }
+    return this.#stillReviewing(id) === null ? null : last;
+  }
+
+  /** PR 코멘트에 싣는 글에서 지울 이 PC 의 절대 경로: 작업트리·작업 디렉터리(각각 링크를 푼 표기도)·사용자 홈. */
+  #privateRoots(s: IssueSession, dir: string): string[] {
+    const workDir = dirname(this.#d.git.repoDir(s.projectPath));
+    return [...new Set([dir, realPathOr(dir), workDir, realPathOr(workDir), homedir()])];
+  }
+
+  /**
+   * 리뷰 지적 수정의 결과를 그 리뷰 행에 적는다: 수정으로 넘긴 지적(범위 안 important)의 처리와 수정 세션의 반박 글.
+   * **부른 바로 뒤(await 없이)에 세션의 전이나 `sessions.update` 가 따라와야 한다**(화면 계약) — 화면의 목록 조회는 세션의 상태·고친 시각이
+   * 바뀔 때만 상세(리뷰 기록)를 다시 읽는다. 행만 고치고 끝내면 화면에 처리·반박이 보이지 않는다.
+   */
+  #markReview(row: PrReviewRow, disposition: 'fix' | 'rebutted', rebuttal: string | null): void {
+    this.#d.reviews.setOutcome(row.id, markDisposition(findingsOf(row), disposition), rebuttal === null ? null : abbreviate(rebuttal, 4000));
+  }
+
+  // ---------------------------------------------------------------- PR 수정 (PR_FIXING — CI 실패·리뷰 지적·사람 피드백)
 
   /**
    * 칸 하나를 받아 CI 실패 수정을 시작한다. 그 사이 자동화를 껐거나 상한을 낮췄으면 사람에게 넘기고 false.
@@ -3517,7 +4000,8 @@ export class IssueAgentService {
   }
 
   /**
-   * PR 에 커밋을 더하는 수정: 작업트리 → 원격과 맞춤 → 같은 수정 세션 → 봇 검사 → 커밋·푸시 → 새 head 로 CI_WAIT.
+   * PR 에 커밋을 더하는 수정(CI 실패·리뷰 지적·사람 피드백): 작업트리 → 원격과 맞춤 → 같은 수정 세션 → 봇 검사 → 커밋·푸시 → 새 head 로 CI_WAIT.
+   * 리뷰 지적 수정은 CI 수정과 같은 흐름이고, 끝에 그 리뷰 행에 처리(고침·반박)를 적는다 — 새 head 는 다시 CI → 리뷰를 거친다.
    * 예외를 밖으로 내지 않는다 — 예상하지 못한 예외(git·검사 호출)도 사람에게 넘긴다. 끝나면 중단 표시를 지운다(N5):
    * 중단이면 줄 선 `#abort` 가 상태를 맡고, 남은 표시가 다음 수정·실행을 막지 않게.
    */
@@ -3535,25 +4019,36 @@ export class IssueAgentService {
   }
 
   async #prFixSteps(id: number, job: PrFixJob): Promise<void> {
-    const { events, notifier, git, refs, prompts, verifier, sessions } = this.#d;
+    const { events, notifier, git, refs, prompts, verifier, sessions, reviews, automation } = this.#d;
     let s = this.#stillFixing(id);
     if (s === null) {
       // 자리를 기다리는 사이 중단·GitHub 쪽 끝맺음이 상태를 가져갔다 — 줄 서 있던 수정은 버린다(N4)
       const cur = sessions.find(id);
       const why = this.#abortRequested.has(id) ? ' (중단 요청)' : '';
-      events.emit(id, INFO, `줄 서 있던 ${job.kind === 'human' ? '피드백' : 'CI'} 수정 버림 — 세션이 ${cur?.state ?? '없음'}${why}`);
+      const what = job.kind === 'human' ? '피드백' : job.kind === 'review' ? '리뷰 지적' : 'CI';
+      events.emit(id, INFO, `줄 서 있던 ${what} 수정 버림 — 세션이 ${cur?.state ?? '없음'}${why}`);
       return;
     }
     const human = job.kind === 'human';
-    const round = s.ciFixRounds;
-    const max = this.#d.automation.ciFixMax();
+    // 리뷰 지적 수정: 그 리뷰 행(지적·처리를 적을 자리). 회차·상한은 리뷰 쪽 것을 쓴다(회차는 리뷰가 수정으로 넘길 때 셌다)
+    const reviewRow = job.kind === 'review' ? reviews.find(job.reviewId) : null;
+    if (job.kind === 'review' && reviewRow === null) {
+      this.#prFixToWait(id, reasonFixFailed('리뷰 기록을 찾지 못했습니다'));
+      return;
+    }
+    const round = reviewRow !== null ? s.reviewFixRounds : s.ciFixRounds;
+    const max = reviewRow !== null ? automation.reviewFixMax() : automation.ciFixMax();
     const detail = parseCiDetail(s.ciDetail);
     const failed = detail?.failure?.names ?? (detail?.local != null && !detail.local.ok ? [`검사 명령 ${detail.local.command}`] : []);
-    // 첫 줄에 「실패」를 넣지 않는다 — 알림함 수준이 오류(err)로 읽힌다
+    const findings = reviewRow === null ? [] : findingsOf(reviewRow);
+    const counted = findings.filter((f) => f.inRange && f.severity === 'important').length;
+    // 첫 줄에 「실패」·「중단」·「한도」를 넣지 않는다 — 알림함 수준이 오류·경고로 읽힌다
     notifier.sendSelf(
       human
         ? `${PFX}PR 피드백 반영 시작 ${sessionRef(s)} — 같은 수정 세션이 고쳐 PR 에 커밋을 더합니다.`
-        : `${PFX}CI 수정 시작 ${sessionRef(s)} (${round}/${max}회차)\n체크: ${failed.join(', ') || '(이름 모름)'} — 같은 수정 세션이 고쳐 PR 에 커밋을 더합니다.`,
+        : reviewRow !== null
+          ? `${PFX}리뷰 지적 반영 시작 ${sessionRef(s)} (${round}/${max}회차)\n지적 ${counted}건 — 같은 수정 세션이 고쳐 PR 에 커밋을 더합니다.`
+          : `${PFX}CI 수정 시작 ${sessionRef(s)} (${round}/${max}회차)\n체크: ${failed.join(', ') || '(이름 모름)'} — 같은 수정 세션이 고쳐 PR 에 커밋을 더합니다.`,
     );
     if (s.branchName === null) {
       this.#prFixToWait(id, reasonWorktree('PR 브랜치 이름이 없습니다'));
@@ -3658,11 +4153,15 @@ export class IssueAgentService {
       return;
     }
     const tail = note + (leftover.length > 0 ? leftoverNote(leftover) : '');
-    const prompt = human
-      ? prompts.prFeedbackPrompt(s, job.feedback) + tail
-      : prompts.ciFixPrompt(s, detail === null ? '' : ciFailureText(detail), round, max) + tail;
-    // 실행 이름은 「CI 수정」·「PR 피드백」·「PR 검사」로 시작한다 — 화면 스테퍼가 CI 단계로 묶는다(화면 계약)
-    const r = await this.#prAgentStep(id, human ? 'PR 피드백 반영' : `CI 수정 ${round}회차`, prompt);
+    const prompt =
+      (job.kind === 'human'
+        ? prompts.prFeedbackPrompt(s, job.feedback)
+        : reviewRow !== null
+          ? prompts.reviewFixPrompt(s, findings, round, max)
+          : prompts.ciFixPrompt(s, detail === null ? '' : ciFailureText(detail), round, max)) + tail;
+    // 실행 이름은 「CI 수정」·「리뷰 지적 반영」·「PR 피드백」·「PR 검사」로 시작한다 — 화면 스테퍼가 CI 단계로 묶는다(화면 계약)
+    const label = human ? 'PR 피드백 반영' : reviewRow !== null ? `리뷰 지적 반영 ${round}회차` : `CI 수정 ${round}회차`;
+    const r = await this.#prAgentStep(id, label, prompt);
     if (r === null) {
       return;
     }
@@ -3672,6 +4171,12 @@ export class IssueAgentService {
       }
       const why = rebuttalOf(r.text);
       events.emit(id, INFO, why === null ? '수정 세션이 바꾼 것이 없음' : `수정 세션의 반박: ${abbreviate(why, 200)}`, r.text);
+      if (reviewRow !== null && why !== null) {
+        // 리뷰 지적에 반박: 그 지적들에 「반박」을 적어 둔다 — 다음 리뷰가 같은 지적을 또 내면 수정으로 넘기지 않고 사람에게 묻는다
+        this.#markReview(reviewRow, 'rebutted', why);
+        this.#prFixToWait(id, reasonReviewRebuttal(why));
+        return;
+      }
       this.#prFixToWait(id, why === null ? REASON_NOTHING : reasonRebuttal(why));
       return;
     }
@@ -3683,6 +4188,9 @@ export class IssueAgentService {
         return;
       }
       events.emit(id, INFO, `수정 세션의 반박(이번 회차에 바꾼 것 없음 — 앞 회차의 안 올린 변경은 올리지 않음): ${abbreviate(declined, 200)}`, r.text);
+      if (reviewRow !== null) {
+        this.#markReview(reviewRow, 'rebutted', declined);
+      }
       this.#prFixToWait(id, reasonRebuttalLeft(declined, leftover));
       return;
     }
@@ -3714,7 +4222,11 @@ export class IssueAgentService {
     if (s === null) {
       return;
     }
-    const message = human ? `fix: 피드백 반영 (#${s.issueNumber})` : `fix: CI 실패 수정 (#${s.issueNumber}, ${round}회차)`;
+    const message = human
+      ? `fix: 피드백 반영 (#${s.issueNumber})`
+      : reviewRow !== null
+        ? `fix: 리뷰 지적 반영 (#${s.issueNumber}, ${round}회차)`
+        : `fix: CI 실패 수정 (#${s.issueNumber}, ${round}회차)`;
     let sha: string;
     try {
       sha = await git.commitAndPushFollowUp(dir, branch, message);
@@ -3722,6 +4234,10 @@ export class IssueAgentService {
       events.emit(id, ERROR, `푸시 실패: ${abbreviate(messageOf(e), 300)}`, errorText(e));
       this.#prFixToWait(id, reasonPushFailed(messageOf(e)));
       return;
+    }
+    if (reviewRow !== null) {
+      // 고쳐 올렸다: 넘긴 지적에 「고침」을 적는다. 일부만 고치고 나머지는 반박했으면 그 글도 남긴다(다음 리뷰를 사람이 볼 때의 자료)
+      this.#markReview(reviewRow, 'fix', rebuttalOf(r.text));
     }
     const live = this.#stillFixing(id);
     if (live === null) {
@@ -3736,10 +4252,12 @@ export class IssueAgentService {
     }
     events.emit(id, REMOTE, `PR 에 커밋 더함 ${shortSha(sha)} → origin/${branch}`);
     this.#toCiWait(live, sha);
-    notifier.sendSelf(
-      (human ? `${PFX}피드백 반영 푸시 ${sessionRef(live)}` : `${PFX}CI 수정 푸시 ${sessionRef(live)} (${round}회차)`) +
-        ` — head ${shortSha(sha)}\nPR: ${live.prUrl ?? ''}\nCI 를 다시 지켜봅니다.`,
-    );
+    const pushed = human
+      ? `${PFX}피드백 반영 푸시 ${sessionRef(live)}`
+      : reviewRow !== null
+        ? `${PFX}리뷰 지적 반영 푸시 ${sessionRef(live)} (${round}회차)`
+        : `${PFX}CI 수정 푸시 ${sessionRef(live)} (${round}회차)`;
+    notifier.sendSelf(`${pushed} — head ${shortSha(sha)}\nPR: ${live.prUrl ?? ''}\nCI 를 다시 지켜봅니다.`);
     this.#startNextIfIdle();
   }
 

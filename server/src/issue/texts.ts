@@ -9,6 +9,7 @@ import {
   MERGING,
   NEW,
   PR_FIXING,
+  PR_REVIEWING,
   PREPARING,
   PUSHING,
   READY,
@@ -125,6 +126,8 @@ export function abortStateLabel(state: string | null | undefined): string {
       return '푸시 중';
     case CI_WAIT:
       return 'CI 확인 중';
+    case PR_REVIEWING:
+      return 'PR 리뷰 중';
     case PR_FIXING:
       return 'PR 수정 중';
     case MERGE_WAIT:
@@ -422,12 +425,20 @@ export function rebuttalOf(text: string | null | undefined): string | null {
 }
 
 // 병합 대기(MERGE_WAIT)의 까닭 — `issue_session.wait_reason` 에 저장하고 알림 첫 줄·화면·재촉이 다시 쓴다(정한 것 (a))
-export const REASON_NO_REVIEW = 'CI 통과 — 리뷰 미구현, 사람 확인';
+/** CI 는 통과했고 리뷰 수준이 꺼져 있다(설정 → 이슈 자동화). */
+export const REASON_REVIEW_OFF = 'CI 통과 — 리뷰 꺼짐, 사람 확인';
 export const REASON_NO_CHECKS = '기계로 확인할 수 없음(CI 도 검사 명령도 없음)';
 export const REASON_NO_RUN = 'CI 가 돌지 않음(10분 안에 체크가 생기지 않음)';
 export const REASON_DIRTY = '충돌 — 기준 브랜치와 겹칩니다. GitHub 에서 풀어 주세요(봇의 충돌 해결은 다음 판)';
 export const REASON_AUTOMATION_OFF = 'PR 뒤 자동화 꺼짐';
-export const REASON_LOCAL_PASS = '검사 명령 통과(CI 없음) — 리뷰 미구현, 사람 확인';
+export const REASON_LOCAL_REVIEW_OFF = '검사 명령 통과(CI 없음) — 리뷰 꺼짐, 사람 확인';
+/** CI 와 리뷰가 모두 통과했다 — 병합은 사람이 한다(자동 병합은 다음 판). */
+export const REASON_REVIEW_PASSED = 'CI·리뷰 통과 — 자동 병합 미구현, 사람 확인';
+export const REASON_LOCAL_REVIEW_PASSED = '검사 명령·리뷰 통과(CI 없음) — 자동 병합 미구현, 사람 확인';
+/** 병합 대기 중에 같은 head 의 CI 가 통과로 바뀌었다(실패·도는 중·시간 초과로 알린 뒤). 리뷰는 다시 돌리지 않는다. */
+export const REASON_CI_PASSED = 'CI 통과(늦게 끝남) — 사람 확인';
+export const REASON_REVIEW_EMPTY = '리뷰할 변경이 없음';
+export const REASON_REVIEW_REPEAT = '같은 리뷰 지적에 앞서 반박함 — 사람 판단';
 export const REASON_LIMIT = '사용량 한도로 멈춤';
 export const REASON_NOTHING = '고칠 것을 찾지 못함';
 export const REASON_CHECKS_FAILED = '봇 검사 실패(한 번 더 고쳐도) — 변경은 작업트리에 남김';
@@ -466,14 +477,25 @@ export function isCancelledReason(reason: string | null | undefined): boolean {
   return (reason ?? '').startsWith(CANCELLED_HEAD);
 }
 
+/** 「통과」로 알린 까닭들 — 그 뒤 같은 head 의 CI 가 실패·도는 중으로 뒤집히면 고쳐 쓴다(리뷰 통과로 알린 것도). */
+const PASSED_REASONS: readonly string[] = [
+  REASON_REVIEW_OFF,
+  REASON_LOCAL_REVIEW_OFF,
+  REASON_REVIEW_PASSED,
+  REASON_LOCAL_REVIEW_PASSED,
+  REASON_CI_PASSED,
+];
+
 /**
  * 병합 대기의 까닭이 CI 결과(또는 그것을 읽지 못함)에서 나온 것인가 — 병합 대기 중에 같은 head 의 CI 결과가 바뀌면 이런 까닭만 고쳐 쓴다.
- * 다른 커밋·반박·병합 실패·자동 수정 상한 같은 까닭은 CI 가 바뀌어도 그대로 둔다(사람이 불려 온 이유가 따로 있다).
+ * 다른 커밋·반박·병합 실패·자동 수정 상한·리뷰 지적 같은 까닭은 CI 가 바뀌어도 그대로 둔다(사람이 불려 온 이유가 따로 있다).
+ * 통과 계열(`PASSED_REASONS`)은 CI 까닭이다: 통과로 알린 뒤 늦게 끝난 작업이 실패하면 다시 알려야 한다 — 다만 판정이 여전히 통과면
+ * 부르는 쪽(`#mergeWaitCi`)이 까닭을 그대로 둔다(「CI·리뷰 통과」가 「CI 통과」로 덮이지 않게).
  */
 export function isCiReason(reason: string | null | undefined): boolean {
   const r = reason ?? '';
   return (
-    r === REASON_NO_REVIEW ||
+    PASSED_REASONS.includes(r) ||
     r === REASON_NO_RUN ||
     r === REASON_CI_RUNNING ||
     [TIMEOUT_HEAD, CANCELLED_HEAD, CI_CHANGED_HEAD, READ_FAILED_HEAD, CHECKS_UNREADABLE_HEAD].some((head) => r.startsWith(head))
@@ -654,4 +676,168 @@ export function mergeWaitText(i: MergeWaitInfo): string {
   // 세 답 모두 대상을 붙여 안내한다: 다른 대기가 함께 있으면 대상 없는 답은 받지 않는다(엉뚱한 세션이 중단·수정되지 않게)
   lines.push(`답변: 「병합 ${i.ref}」 / 「${i.ref} 피드백: …」 / 「${i.ref} 중단」  (화면 http://localhost:${i.port}/agent#s=${i.sessionId})`);
   return lines.join('\n');
+}
+
+// ---------------------------------------------------------------- PR 리뷰(3.6.0): 까닭 · 경로 판정 · PR 코멘트에 싣는 글
+
+/** 이 head 는 이미 리뷰했고 지적이 있었다 — 같은 커밋을 다시 리뷰하지 않는다(사람이 「병합」을 누른 뒤의 재확인 등). */
+export function reasonReviewed(count: number): string {
+  return `리뷰 지적 ${count}건 — 이미 리뷰한 커밋, 사람 확인`;
+}
+
+/** 이 head 의 리뷰는 온전히 돌지 않았다 — 같은 커밋을 다시 리뷰하지 않는다. */
+export function reasonReviewedBroken(why: string | null | undefined): string {
+  const w = (why ?? '').trim();
+  return `리뷰가 온전하지 않았던 커밋 — 다시 리뷰하지 않음, 사람 확인${w === '' ? '' : `: ${abbreviate(w, 200)}`}`;
+}
+
+/** 리뷰가 온전히 돌지 않았다(리뷰 세션 오류·시간 초과·결과를 읽지 못함·규칙 검토 실패 …) — 판정 없이 사람에게. */
+export function reasonReviewBroken(why: string | null | undefined): string {
+  const w = (why ?? '').trim();
+  return `리뷰가 온전히 돌지 않음${w === '' ? '' : `: ${abbreviate(w, 200)}`} — 사람 확인`;
+}
+
+/** 리뷰할 작업트리가 PR head 가 아니거나(`null`) 안 올린 변경이 남아 있다 — PR 에 없는 코드를 리뷰하지 않는다. */
+export function reasonReviewTree(local: readonly string[] | null): string {
+  return local === null
+    ? '리뷰하지 않음 — 작업트리가 PR head 와 다름(「피드백」으로 다시 맞추거나 GitHub 에서 확인하세요)'
+    : `리뷰하지 않음 — 작업트리에 안 올린 변경이 남음: ${listUpTo5(local)}`;
+}
+
+/** PR 이 리뷰 세션의 설정·지침 파일을 바꿨다 — 리뷰어를 약하게 만들 수 있으니 리뷰를 돌리지 않고 사람이 본다. */
+export function reasonReviewConfig(files: readonly string[]): string {
+  return `리뷰 설정 파일이 바뀜(${listUpTo5(files)}) — 자동 리뷰를 건너뜀, 사람 확인`;
+}
+
+export function reasonReviewTooBig(lines: number, max: number): string {
+  return `변경이 커서 리뷰하지 않음(${lines}줄, 상한 ${max}줄) — 사람 확인`;
+}
+
+export function reasonReviewFixMax(max: number): string {
+  return `리뷰 지적 — 자동 수정 ${max}회를 다 씀`;
+}
+
+export function reasonReviewRebuttal(text: string): string {
+  return `리뷰 지적에 반박 — 사람 판단: ${abbreviate(text, 300)}`;
+}
+
+const TEST_DIRS: ReadonlySet<string> = new Set(['test', 'tests', 'spec', '__tests__', 'fixtures', 'testdata']);
+
+function pathParts(path: string): string[] {
+  return path
+    .replaceAll('\\', '/')
+    .split('/')
+    .filter((p) => p !== '' && p !== '.');
+}
+
+/**
+ * low 수준의 리뷰가 읽지 않는 경로인가(시험 파일): `test/`·`tests/`·`spec/`·`__tests__/`·`fixtures/`·`testdata/` 아래,
+ * 또는 이름이 `*_test.*`·`*.test.*`·`*.spec.*`. 범위 파일이 모두 이런 경로면 low 는 아무것도 보지 않으니 medium 으로 올려 돌린다.
+ * 대소문자는 가리지 않는다(넓게 잡는 쪽이 안전하다 — 잘못 잡아도 더 넓게 보는 수준으로 돌 뿐이다).
+ */
+export function isTestPath(path: string): boolean {
+  const parts = pathParts(path).map((p) => p.toLowerCase());
+  const name = parts.pop();
+  if (name === undefined) {
+    return false;
+  }
+  return parts.some((p) => TEST_DIRS.has(p)) || /(_test|\.test|\.spec)\.[^.]/.test(name);
+}
+
+const REVIEW_CONFIG_NAMES: ReadonlySet<string> = new Set(['claude.md', 'claude.local.md', 'agents.md', 'review.md', '.gitattributes']);
+
+/**
+ * 리뷰 세션이 읽는 설정·지침 파일인가: `.claude` 조각이 든 경로(폴더·링크 자신 포함), `CLAUDE.md`·`CLAUDE.local.md`·`AGENTS.md`·`REVIEW.md`,
+ * `.gitattributes`(diff 를 숨길 수 있다 — `*.ts -diff`). 어느 깊이든, 대소문자를 가리지 않고(macOS·Windows 에서는 `claude.md` 도 같은 파일이다).
+ * PR 이 이런 파일을 바꾸면 리뷰어가 그 PR 이 쓴 지침을 따르게 되므로 리뷰를 돌리지 않는다.
+ */
+export function isReviewConfigPath(path: string): boolean {
+  const parts = pathParts(path).map((p) => p.toLowerCase());
+  const name = parts.at(-1);
+  return name !== undefined && (parts.includes('.claude') || REVIEW_CONFIG_NAMES.has(name));
+}
+
+/** PR 코멘트 표의 「지적」 칸에 싣는 요약의 길이 상한(첫 문장을 이 길이에서 자른다). */
+export const COMMENT_SUMMARY_MAX = 160;
+
+const HOME_PATHS: readonly RegExp[] = [/\/(?:Users|home)\/[^/\s]+/g, /[A-Za-z]:[\\/]Users[\\/][^\\/\s]+/g];
+const URL_IN_TEXT = /https?:\/\/[^\s<>"'`)\]]+/gi;
+/** 줄바꿈·탭을 포함한 제어 문자(자리표시로 쓰는 NUL 포함) */
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]+/g;
+const ZWSP = '​';
+
+/** 글에서 이 PC 의 절대 경로(준 뿌리들 + 사용자 홈 꼴)를 `…` 로 바꾼다. 긴 뿌리부터(겹치는 표기 — `/private/var` 와 `/var`). */
+function stripRoots(text: string, roots: readonly string[]): string {
+  let t = text;
+  const all = roots.flatMap((r) => [r, r.replaceAll('\\', '/')]).filter((r) => r.length > 1);
+  for (const root of [...new Set(all)].sort((a, b) => b.length - a.length)) {
+    t = t.replaceAll(root, '…');
+  }
+  for (const re of HOME_PATHS) {
+    t = t.replace(re, '…');
+  }
+  return t;
+}
+
+/** 첫 문장으로 치는 가장 짧은 길이 — 이보다 앞에서 끊기는 마침 부호(`e.g. `·`1. `)는 넘긴다. */
+const SENTENCE_MIN = 8;
+
+/** 첫 문장(마침 부호 뒤에 공백이나 끝이 오는 자리까지). 그런 자리가 없으면 글 전체. */
+function firstSentence(text: string): string {
+  for (const m of text.matchAll(/[.!?。](?=\s|$)/g)) {
+    const end = m.index + 1;
+    if (end >= SENTENCE_MIN) {
+      return text.slice(0, end);
+    }
+  }
+  return text;
+}
+
+/**
+ * 모델이 쓴 글(리뷰 지적의 요약)을 PR 코멘트 표의 한 칸에 실을 수 있게 무른다 — 그 글은 사람 확인 없이 공개 PR 에 게시된다.
+ * - 첫 문장만, `max` 자까지. 줄바꿈·제어 문자는 공백으로.
+ * - 이 PC 의 절대 경로(`roots` — 홈·작업 디렉터리, 그리고 `/Users/<이름>` 꼴)는 `…` 로.
+ * - `@이름`(알림이 간다)·`#숫자`·`GH-숫자`(다른 이슈에 역링크)는 폭 없는 공백을 끼워 끊는다.
+ * - 그림·링크 문법(`![`·`](`)은 괄호를 무르고, `http(s)://` 주소는 코드 스팬으로(그림은 GitHub 의 프록시가 그 주소를 부른다 — 글이 밖으로 나간다).
+ * - `<`·`>`·`&` 는 엔티티로(HTML 을 끼워 넣지 못하게), `|` 는 `\|`(표가 깨지지 않게), 백틱은 `'` 로(코드 스팬을 열어 위의 무름을 비켜 가지 못하게).
+ */
+export function commentSafe(text: string | null | undefined, roots: readonly string[] = [], max: number = COMMENT_SUMMARY_MAX): string {
+  let t = stripRoots(text ?? '', roots).replace(CONTROL_CHARS, ' ').replace(/\s+/g, ' ').trim();
+  t = firstSentence(t);
+  if (t.length > max) {
+    t = `${t.slice(0, max)}…`;
+  }
+  const urls: string[] = [];
+  t = t.replace(URL_IN_TEXT, (url) => {
+    urls.push(url);
+    return `\u0000${urls.length - 1}\u0000`;
+  });
+  t = t
+    .replaceAll('`', "'")
+    .replaceAll('\\', '\\\\')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('|', '\\|')
+    .replaceAll('@', `@${ZWSP}`)
+    .replace(/#(?=\d)/g, `#${ZWSP}`)
+    .replace(/\bGH-(?=\d)/gi, (m) => `${m}${ZWSP}`)
+    .replaceAll('![', '!\\[')
+    .replaceAll('](', ']\\(');
+  return t.replace(/\u0000(\d+)\u0000/g, (_, i: string) => codeSpan(urls[Number(i)] ?? ''));
+}
+
+/**
+ * 글을 코드 스팬으로(표 칸 안) — 백틱·제어 문자를 빼고 `|` 를 무른다. 코드 스팬 안에서는 멘션·링크·HTML 이 먹지 않는다.
+ * `\` 는 `/` 로 바꾼다: 코드 스팬 안의 `\` 는 무를 수 없고, `…\` 바로 뒤에 무른 `\|` 가 오면 표가 `\\` 를 한 짝으로 읽어 칸이 갈린다.
+ */
+export function codeSpan(text: string): string {
+  const t = text.replace(CONTROL_CHARS, ' ').replaceAll('`', '').replaceAll('\\', '/').replaceAll('|', '\\|').trim();
+  return t === '' ? '' : `\`${t}\``;
+}
+
+/** PR 코멘트에 싣는 파일 경로: 이 PC 의 절대 경로를 지우고 코드 스팬으로. 줄 번호가 있으면 `경로:줄`. */
+export function commentPath(file: string, line: number | null, roots: readonly string[] = []): string {
+  const path = stripRoots(file, roots).replaceAll('\\', '/');
+  return codeSpan(line === null ? path : `${path}:${line}`);
 }
