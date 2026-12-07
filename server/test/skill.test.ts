@@ -10,8 +10,8 @@ import { skillRoutes } from '../src/http/skill-routes.ts';
 import { InputError } from '../src/platform/input-error.ts';
 import { Settings } from '../src/setting/settings.ts';
 import { DEFAULT_SKILLS } from '../src/skill/default-skills.ts';
-import { appliesTo, INLINE_MAX, NOTE_MAX, validate } from '../src/skill/skill.ts';
-import { SEEDED_KEY, SkillService } from '../src/skill/skill-service.ts';
+import { appliesTo, DEFAULT_STAGES, INLINE_MAX, NOTE_MAX, STAGES, stageList, validate } from '../src/skill/skill.ts';
+import { REVIEW_RULES_MAX, SEEDED_KEY, SkillService } from '../src/skill/skill-service.ts';
 import { SkillStore } from '../src/skill/skill-store.ts';
 
 /** Java `SkillServiceTest` 를 옮긴 것 + 저장소·파일 정리·화면 API. */
@@ -94,6 +94,62 @@ describe('스킬', () => {
     const note = svc.promptNote('fix');
     expect(note.length).toBeLessThan(NOTE_MAX + 2000);
     expect(note).toContain('a5\n언제: d\n지침 전문은 길어서 파일에 있습니다.');
+  });
+
+  test('PR 리뷰 규칙(review)은 고른 스킬만이다: 단계를 비운 「전 단계」와 옛 행에는 들지 않는다', () => {
+    // 비우면 review 를 뺀 여섯
+    expect(stageList('')).toEqual([...DEFAULT_STAGES]);
+    expect(stageList(null)).toEqual(['analyze', 'fix', 'verify', 'research', 'maintain', 'workspace']);
+    expect(DEFAULT_STAGES).not.toContain('review');
+    expect(STAGES).toContain('review');
+    // 모르는 키만 적은 것도 비운 것과 같다
+    expect(stageList('nope')).not.toContain('review');
+    // 고르면 든다
+    expect(stageList('review')).toEqual(['review']);
+    expect(stageList('fix, REVIEW')).toEqual(['fix', 'review']);
+    expect(validate({ name: 'rule', description: 'd', body: 'b', stages: 'review,verify' }).stages).toBe('review,verify');
+
+    const on = { enabled: true };
+    expect(appliesTo({ ...on, stages: null }, 'review')).toBe(false);
+    expect(appliesTo({ ...on, stages: '' }, 'review')).toBe(false);
+    // 3.6.0 전에 「전 단계」로 저장된 행(여섯 단계가 명시돼 있다)
+    expect(appliesTo({ ...on, stages: 'analyze,fix,verify,research,maintain,workspace' }, 'review')).toBe(false);
+    expect(appliesTo({ ...on, stages: 'review' }, 'review')).toBe(true);
+    expect(appliesTo({ enabled: false, stages: 'review' }, 'review')).toBe(false);
+    // 리뷰 규칙으로만 고른 스킬은 다른 단계의 프롬프트에 실리지 않는다
+    expect(appliesTo({ ...on, stages: 'review' }, 'fix')).toBe(false);
+  });
+
+  test('reviewRules: review 를 고른 켜진 스킬의 본문을 이름 아래에 잇는다. 없으면 null', () => {
+    const svc = bare();
+    expect(svc.reviewRules()).toBeNull();
+    svc.save({ name: 'all-stages', description: '항상', body: '일반 지침' });
+    svc.save({ name: 'commit-rule', description: '커밋', body: '커밋 규칙', stages: 'fix' });
+    // 일반 스킬만 있으면 리뷰 규칙이 없다
+    expect(svc.reviewRules()).toBeNull();
+
+    svc.save({ name: 'no-nan', description: 'NaN 금지', body: '  내보내는 함수는 NaN 을 돌려주지 않는다.\n', stages: 'review' });
+    svc.save({ name: 'api-shape', description: '응답 모양', body: '응답에는 ok 가 있어야 한다.', stages: 'verify,review' });
+    svc.save({ name: 'off-rule', description: '꺼짐', body: '꺼 둔 규칙', stages: 'review', enabled: false });
+    expect(svc.reviewRules()).toBe('## api-shape\n응답에는 ok 가 있어야 한다.\n\n## no-nan\n내보내는 함수는 NaN 을 돌려주지 않는다.');
+
+    // 리뷰 규칙은 리뷰 세션의 스킬 안내가 아니다 — 다른 단계의 프롬프트에도 고른 단계에만 실린다
+    expect(svc.promptNote('fix')).not.toContain('no-nan');
+    expect(svc.promptNote('verify')).toContain('api-shape');
+
+    svc.delete('api-shape');
+    svc.delete('no-nan');
+    expect(svc.reviewRules()).toBeNull();
+  });
+
+  test('reviewRules: 상한(6,000자)에서 자른다', () => {
+    const svc = bare();
+    svc.save({ name: 'r1', description: 'd', body: '가'.repeat(4000), stages: 'review' });
+    svc.save({ name: 'r2', description: 'd', body: '나'.repeat(4000), stages: 'review' });
+    const rules = svc.reviewRules()!;
+    expect(rules).toHaveLength(REVIEW_RULES_MAX);
+    expect(rules).toStartWith('## r1\n가가');
+    expect(rules).toContain('## r2\n나나');
   });
 
   test('작업 공간에서 이름으로 고른 스킬도 꺼 두면 싣지 않는다(꺼짐은 단계 적용과 같은 규칙)', () => {
@@ -191,7 +247,8 @@ describe('스킬 화면 API', () => {
       result: "스킬 'my-skill' 저장 — 다음 실행부터 반영",
     });
     const list = (await call('GET', '/api/skills')).body;
-    expect(list.stages).toEqual(['analyze', 'fix', 'verify', 'research', 'maintain', 'workspace']);
+    // 고를 수 있는 단계에는 PR 리뷰 규칙(review)도 있다. 단계를 비운 저장은 review 를 뺀 여섯으로 풀린다
+    expect(list.stages).toEqual(['analyze', 'fix', 'verify', 'research', 'maintain', 'workspace', 'review']);
     expect(list.skills).toEqual([
       { name: 'my-skill', description: '설명', body: '본문', stages: ['fix', 'verify'], enabled: false, chars: 2, updatedAt: expect.any(String) },
     ]);

@@ -7,8 +7,20 @@ import { InputError } from '../platform/input-error.ts';
  * 필요할 때 파일(`<작업 디렉터리>/skills/<name>/SKILL.md`)을 읽게 한다(점진적 공개).
  */
 
-/** 적용 단계 키: analyze(이슈 분석·설계) / fix(코드 수정) / verify(독립 리뷰) / research(질의) / maintain(플랫폼 관리 세션) / workspace(작업 공간 대화). */
-export const STAGES: readonly string[] = ['analyze', 'fix', 'verify', 'research', 'maintain', 'workspace'];
+/**
+ * 적용 단계 키: analyze(이슈 분석·설계) / fix(코드 수정) / verify(독립 리뷰) / research(질의) / maintain(플랫폼 관리 세션) / workspace(작업 공간 대화)
+ * / review(PR 리뷰 규칙 — 3.6.0).
+ *
+ * `review` 는 다른 단계와 쓰임이 다르다: 세션의 시스템 프롬프트에 실리는 지침이 아니라, PR 리뷰의 「맞춤 규칙 차례」가 변경을 비춰 보는
+ * 규칙이 된다({@link SkillService.reviewRules}). 그래서 **고른 스킬만** 리뷰 규칙이다 — 단계를 비운 스킬(「전 단계」)에는 들지 않는다.
+ */
+export const STAGES: readonly string[] = ['analyze', 'fix', 'verify', 'research', 'maintain', 'workspace', 'review'];
+
+/** PR 리뷰 규칙 단계. */
+export const REVIEW_STAGE = 'review';
+
+/** 단계를 비웠을 때의 「전 단계」. 리뷰 규칙은 빼고 센다(커밋 규칙 같은 일반 지침이 리뷰의 판정 규칙이 되지 않게). */
+export const DEFAULT_STAGES: readonly string[] = STAGES.filter((s) => s !== REVIEW_STAGE);
 
 /** 이 길이 이하의 본문은 프롬프트에 그대로 싣는다. 넘으면 설명만 싣고 파일을 읽게 한다. */
 export const INLINE_MAX = 1500;
@@ -22,7 +34,7 @@ export interface AgentSkill {
   readonly name: string;
   readonly description: string;
   readonly body: string;
-  /** 쉼표 구분 단계 키. 비우면 전 단계. */
+  /** 쉼표 구분 단계 키. 비우면 전 단계(리뷰 규칙 제외). */
   readonly stages: string | null;
   readonly enabled: boolean;
   readonly updatedAt: Date;
@@ -46,7 +58,7 @@ export interface SkillInput {
   readonly enabled?: boolean;
 }
 
-/** 적용 단계 목록(아는 키만, 겹치지 않게). 비었으면 전 단계. */
+/** 적용 단계 목록(아는 키만, 겹치지 않게). 비었으면 전 단계({@link DEFAULT_STAGES} — 리뷰 규칙은 고를 때만). */
 export function stageList(stages: string | null | undefined): string[] {
   const out: string[] = [];
   for (const s of (stages ?? '').split(/[,\s]+/)) {
@@ -55,7 +67,7 @@ export function stageList(stages: string | null | undefined): string[] {
       out.push(k);
     }
   }
-  return out.length === 0 ? [...STAGES] : out;
+  return out.length === 0 ? [...DEFAULT_STAGES] : out;
 }
 
 export function appliesTo(s: Pick<AgentSkill, 'enabled' | 'stages'>, stageKey: string): boolean {

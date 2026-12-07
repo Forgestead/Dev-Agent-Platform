@@ -4,8 +4,11 @@ import { join } from 'node:path';
 import { log } from '../log.ts';
 import type { Settings } from '../setting/settings.ts';
 import { DEFAULT_SKILLS } from './default-skills.ts';
-import { type AgentSkill, appliesTo, INLINE_MAX, NOTE_MAX, type SkillInput, validate } from './skill.ts';
+import { type AgentSkill, appliesTo, INLINE_MAX, NOTE_MAX, REVIEW_STAGE, type SkillInput, validate } from './skill.ts';
 import type { SkillStore } from './skill-store.ts';
+
+/** PR 리뷰의 맞춤 규칙으로 넘기는 글의 상한(리뷰마다 프롬프트에 그대로 실린다). */
+export const REVIEW_RULES_MAX = 6_000;
 
 /** 기본 스킬을 이미 심었다는 표시(`bot_setting`). 있으면 다시 심지 않는다 — 사용자가 지운 스킬이 재시작 때 되살아나지 않게. */
 export const SEEDED_KEY = 'skills_seeded';
@@ -95,7 +98,7 @@ export class SkillService {
    * 단계에 적용되는 스킬 + 이름으로 따로 고른 스킬(작업 공간마다 고른 것 — 단계와 무관하게 싣는다)을 시스템 프롬프트용 블록으로.
    * 없으면 빈 글. 꺼 둔 스킬은 골라도 싣지 않는다.
    *
-   * @param stageKey analyze | fix | verify | research | maintain | workspace
+   * @param stageKey analyze | fix | verify | research | maintain | workspace (`review` 는 프롬프트에 싣지 않는다 — {@link reviewRules})
    */
   promptNote(stageKey: string, extraNames: readonly string[] = []): string {
     const skills = this.#cache.filter((s) => appliesTo(s, stageKey) || (s.enabled && extraNames.includes(s.name)));
@@ -113,6 +116,19 @@ export class SkillService {
       }
     }
     return out;
+  }
+
+  /**
+   * PR 리뷰의 맞춤 규칙: 단계에 `review` 를 **고른** 켜진 스킬의 본문을 `## <이름>` 아래에 이어 붙인 글. 없으면 null(규칙 차례를 돌리지 않는다).
+   * 상한({@link REVIEW_RULES_MAX})을 넘으면 거기서 자른다 — 넘친 규칙은 검토되지 않으니 규칙은 짧게 쓴다.
+   */
+  reviewRules(): string | null {
+    const skills = this.#cache.filter((s) => appliesTo(s, REVIEW_STAGE));
+    if (skills.length === 0) {
+      return null;
+    }
+    const text = skills.map((s) => `## ${s.name}\n${s.body.trim()}`).join('\n\n');
+    return text.length > REVIEW_RULES_MAX ? text.slice(0, REVIEW_RULES_MAX) : text;
   }
 
   file(name: string): string {
