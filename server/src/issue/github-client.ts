@@ -448,7 +448,8 @@ export class GitHubClient {
 
   /**
    * 필수 체크 이름: rulesets + 고전 보호(§2-1 의 1). **읽지 못하면 예외** — 부르는 쪽이 「모름」, 곧 CI 가 있다고 본다(N10:
-   * 실패를 「필수 체크 없음」으로 삼키면 CI 가 있는 저장소를 「CI 없음」으로 읽을 수 있다). 규칙 API 가 없는 GHES(404)만 「규칙 없음」이다.
+   * 실패를 「필수 체크 없음」으로 삼키면 CI 가 있는 저장소를 「CI 없음」으로 읽을 수 있다). 「규칙 없음」으로 읽는 것은 둘뿐이다:
+   * 규칙 API 가 없는 GHES(404), 규칙을 둘 수 없는 요금제의 403(`planLacksRules` — 무료 요금제의 비공개 저장소).
    * 규칙은 쪽을 넘겨 읽는다(쪽마다 100개).
    */
   async requiredChecks(repo: string, branch: string): Promise<string[]> {
@@ -457,8 +458,8 @@ export class GitHubClient {
     const names = new Set<string>();
     for (let page = 1; page <= MAX_LIST_PAGES; page++) {
       const raw = await this.#exchange('GET', `/repos/${seg(o)}/${seg(r)}/rules/branches/${path}?per_page=${MAX_PER_PAGE}&page=${page}`);
-      if (raw.status === 404) {
-        break; // 규칙 집합을 모르는 GHES — 고전 보호만 본다
+      if (raw.status === 404 || planLacksRules(raw)) {
+        break; // 규칙 집합을 모르는 GHES · 규칙을 둘 수 없는 요금제 — 고전 보호만 본다
       }
       if (!isSuccess(raw.status)) {
         throw this.#failure(raw);
@@ -917,6 +918,15 @@ function isRecord(v: unknown): v is Json {
 
 function records(v: unknown): Json[] {
   return Array.isArray(v) ? v.filter(isRecord) : [];
+}
+
+/**
+ * 규칙 API 의 403 이 「이 요금제에서는 브랜치 규칙을 쓸 수 없다」는 답인가 — 무료 요금제의 비공개 저장소가 낸다(실측 2026-12:
+ * `Upgrade to GitHub Pro or make this repository public to enable this feature.`). 규칙을 둘 수 없으니 필수 체크도 없다.
+ * 토큰 권한이 모자란 403(`Resource not accessible …`)은 여기에 들지 않는다 — 그것은 읽지 못한 것이다.
+ */
+function planLacksRules(raw: Raw): boolean {
+  return raw.status === 403 && /upgrade to github\b.*\bto enable this feature/i.test(text(raw.body, 'message', ''));
 }
 
 /** 필드 값을 글로. 없거나 null 이면 기본값(숫자·참거짓은 글로 바꾼다). */

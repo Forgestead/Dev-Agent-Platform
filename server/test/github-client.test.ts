@@ -473,6 +473,18 @@ describe('PR 뒤 자동화 호출', () => {
     expect(await client().requiredChecks('own/repo', 'main')).toEqual([]); // 규칙 API 404 + 보호 없음
   });
 
+  test('필수 체크: 규칙을 쓸 수 없는 요금제의 403(무료 요금제의 비공개 저장소)은 「규칙 없음」 — 고전 보호만 본다', async () => {
+    // 실제 GitHub 의 응답 그대로(2026-12 실측)
+    const upgrade = '{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","documentation_url":"https://docs.github.com/rest/repos/rules#get-rules-for-a-branch","status":"403"}';
+    server
+      .on('GET /repos/own/repo/rules/branches/develop', json(403, upgrade))
+      .on('GET /repos/own/repo/branches/develop', json(200, '{"name":"develop","protected":false,"protection":{"enabled":false,"required_status_checks":{"enforcement_level":"off","contexts":[],"checks":[]}}}'));
+    expect(await client().requiredChecks('own/repo', 'develop')).toEqual([]);
+    // 같은 403 이라도 브랜치 읽기에서 나오면 던진다(규칙 API 에서만 「규칙 없음」으로 읽는다)
+    server.on('GET /repos/own/repo/rules/branches/main', json(403, upgrade)).on('GET /repos/own/repo/branches/main', json(403, upgrade));
+    expect((await failure(() => client().requiredChecks('own/repo', 'main'))).status).toBe(403);
+  });
+
   test('필수 체크: 읽지 못하면 삼키지 않고 던진다 — 부르는 쪽이 「모름」(CI 있음)으로 본다', async () => {
     server.on('GET /repos/own/repo/rules/branches/main', json(403, `{"message":"Resource not accessible ${TOKEN}"}`));
     const e = await failure(() => client().requiredChecks('own/repo', 'main'));
