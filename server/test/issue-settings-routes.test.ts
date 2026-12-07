@@ -352,19 +352,27 @@ describe('자동 병합 설정 API(3.7.0)', () => {
     ]);
   });
 
-  test('리뷰 수준: medium → low 만 관문을 약하게 한다(정책 시각·알림), off 를 거치거나 올리는 것은 아니다', async () => {
+  test('리뷰 수준: medium → low 와 off → low·medium 이 관문을 약하게 한다(정책 시각·알림), off 로 내리거나 low → medium 은 아니다', async () => {
     const { call, automation, notices } = setup();
-    await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'medium' });
+    await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'medium' }); // low → medium: 강해짐
+    await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'off' }); // 관문이 돌지 않음
     await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'off' });
-    await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'low' });
-    await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'low' });
     expect([automation.policyAt(), notices.length]).toEqual([null, 0]);
-    await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'medium' });
+    // medium → off → low 로 나눠 바꿔도 오른다(PR #33 리뷰)
     const low = await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'low' });
     expect(low.body.result).toStartWith('PR 리뷰 수준 low');
     expect(low.body.result).toEndWith(TOUCHED);
     expect(automation.policyAt()).toBe(NOW.getTime());
-    expect(notices.map((n) => n.title)).toEqual(['자동 병합 설정이 바뀜: PR 리뷰 수준 medium → low']);
+    await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'low' }); // 그대로
+    await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'medium' });
+    await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'low' });
+    await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'off' });
+    await call('POST', '/api/issue-automation', { which: 'reviewLevel', value: 'medium' });
+    expect(notices.map((n) => n.title)).toEqual([
+      '자동 병합 설정이 바뀜: PR 리뷰 수준 off → low',
+      '자동 병합 설정이 바뀜: PR 리뷰 수준 medium → low',
+      '자동 병합 설정이 바뀜: PR 리뷰 수준 off → medium',
+    ]);
   });
 
   test('위험 경로: 받을 수 없는 줄은 줄 번호와 함께 거부, 줄을 빼면 정책 시각·알림, 빈 글 = 사용자 줄 없음', async () => {

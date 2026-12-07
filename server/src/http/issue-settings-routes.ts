@@ -208,9 +208,11 @@ export function issueSettingsRoutes(d: IssueSettingsDeps): (app: Hono) => void {
         const before = d.automation.reviewLevel();
         d.automation.setReviewLevel(level);
         let result = level === 'off' ? gateStops(REVIEW_LEVEL_SAVED.off) : REVIEW_LEVEL_SAVED[level];
-        if (before === 'medium' && level === 'low') {
-          // 리뷰가 덜 본다(CLAUDE.md 규칙·시험 파일) — 관문의 리뷰 항목을 약하게 하는 변경. off 는 관문이 돌지 않아 약해지지 않는다
-          d.policy.weakened('PR 리뷰 수준 medium → low');
+        // 관문을 약하게 하는 변경: medium → low(리뷰가 덜 본다 — CLAUDE.md 규칙·시험 파일)와 off → low·medium(리뷰를 다시 켜 관문이 돈다 —
+        // off 동안 CI 를 기다리던 세션도 관문을 받게 된다). medium → off → low 로 나눠 바꿔도 정책 시각이 오르게(PR #33 리뷰).
+        // off 로 내리는 것은 관문이 돌지 않아 약해지지 않고, low → medium 은 강해진다
+        if (level !== before && (before === 'off' || (before === 'medium' && level === 'low'))) {
+          d.policy.weakened(`PR 리뷰 수준 ${before} → ${level}`);
           result += POLICY_TOUCHED;
         }
         return c.json({ ok: true, result } satisfies ActionResult);

@@ -132,6 +132,7 @@ export function createServices(config: AppConfig, database: AppDatabase): Servic
   projects.setOnPolicyChange((changes, via) => mergePolicy.projectsChanged(changes, via));
   // PR 리뷰 규칙 스킬을 고치거나 지우면(화면·구성 묶음) 리뷰가 덜 짚을 수 있다 — 같은 기록으로
   skills.setOnReviewRulesChange((what) => mergePolicy.weakened(what, '/settings#s=skills'));
+  agentConfig.setOnReviewWeakened((what) => mergePolicy.weakened(what, '/settings#s=agent'));
   // PR 리뷰가 실제로 도는가: 이슈 에이전트를 켰고(ISSUE_ENABLED) PR 을 만들고(ISSUE_CREATE_PR) PR 뒤 자동화를 켰고 리뷰 수준이 off 가 아니다
   // — 설치 점검의 리뷰 항목이 읽는다
   const reviewWanted = (): boolean => prReviewWanted(config.issue, automation);
