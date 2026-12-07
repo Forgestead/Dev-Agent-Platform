@@ -152,10 +152,13 @@ interface FakeState {
   /** The session's head (the stored CI detail stays on SHA — another head means the checks are someone else's). */
   head: string;
   mergeReply: { ok: boolean; result: string };
+  /** The third review is still running (PR_REVIEWING): no merge-wait event yet, the first two review rows only. */
+  reviewing?: boolean;
 }
 
-// One issue session in MERGE_WAIT (every IssueSessionView field — the screen reads them).
+// One issue session in MERGE_WAIT — or in PR_REVIEWING — (every IssueSessionView field — the screen reads them).
 function session(state: FakeState): Record<string, unknown> {
+  const reviewing = state.reviewing === true;
   return {
     id: ID,
     projectPath: PROJECT,
@@ -163,7 +166,7 @@ function session(state: FakeState): Record<string, unknown> {
     issueTitle: '로그인 오류',
     issueUrl: `https://github.com/${PROJECT}/issues/12`,
     defaultBranch: 'main',
-    state: 'MERGE_WAIT',
+    state: reviewing ? 'PR_REVIEWING' : 'MERGE_WAIT',
     claudeSessionId: 's-901',
     branchName: 'fix/12',
     designText: '## 수정 설계\n1. 고친다',
@@ -178,7 +181,7 @@ function session(state: FakeState): Record<string, unknown> {
     baseBranch: 'develop',
     createdAt: new Date(STARTED).toISOString(),
     updatedAt: NOW,
-    waiting: true,
+    waiting: !reviewing,
     active: true,
     pending: false,
     prNumber: 34,
@@ -191,7 +194,7 @@ function session(state: FakeState): Record<string, unknown> {
     ciFixRounds: 1,
     reviewFixRounds: 1,
     mergeManual: true,
-    waitReason: state.head === SHA ? 'CI·리뷰 통과 — 자동 병합 미구현, 사람 확인' : `다른 커밋이 들어옴(${state.head.slice(0, 7)})`,
+    waitReason: reviewing ? null : state.head === SHA ? 'CI·리뷰 통과 — 자동 병합 미구현, 사람 확인' : `다른 커밋이 들어옴(${state.head.slice(0, 7)})`,
     mergedAt: null,
     mergeSha: null,
     mergeKind: null,
@@ -209,22 +212,25 @@ const json = (route: Route, body: unknown) => route.fulfill({ status: 200, conte
 async function fakeAgent(page: Page, state: FakeState) {
   const merges: Record<string, string>[] = [];
   const replies: Record<string, string>[] = [];
+  // The review run as the overview reports it while PR_REVIEWING (stage REVIEW — the avatar stands on the review step).
+  const running = () => (state.reviewing ? { model: 'sonnet', effort: 'medium', stage: 'REVIEW', startedAt: Date.now() - 20_000 } : null);
   await page.route(/\/api\/agent\/overview(\?|$)/, (route) => {
     const s = session(state);
+    const run = running();
     return json(route, {
       enabled: true,
-      busy: false,
-      busyIds: [],
+      busy: run !== null,
+      busyIds: run !== null ? [ID] : [],
       concurrency: 2,
-      slotIds: [],
+      slotIds: run !== null ? [ID] : [], // a review holds a slot
       prIds: [ID],
       prAutomation: true,
       activeIds: [ID],
       activeRefs: [`${PROJECT}#12`],
-      running: {},
+      running: run !== null ? { [ID]: run } : {},
       limit: { active: false, until: null, untilText: null, lastHitAt: null, message: null },
       activeId: ID,
-      activeState: 'MERGE_WAIT',
+      activeState: s.state,
       activeRef: `${PROJECT}#12`,
       nextRef: null,
       subscribers: 0,
@@ -233,7 +239,15 @@ async function fakeAgent(page: Page, state: FakeState) {
   });
   await page.route(new RegExp(`/api/agent/sessions/${ID}(\\?|$)`), (route) => {
     const after = Number(new URL(route.request().url()).searchParams.get('afterId') ?? '0');
-    return json(route, { session: session(state), events: EVENTS.filter((e) => e.id > after), busy: false, running: null, reviews: REVIEWS });
+    // While the third review runs its row does not exist yet and the session has not reached the last MERGE_WAIT.
+    const events = state.reviewing ? EVENTS.filter((e) => e.id !== STATE_EVENTS.length) : EVENTS;
+    return json(route, {
+      session: session(state),
+      events: events.filter((e) => e.id > after),
+      busy: state.reviewing === true,
+      running: running(),
+      reviews: state.reviewing ? REVIEWS.slice(1) : REVIEWS,
+    });
   });
   // The PR-stage diff is the range diff of the head: this PC has SHA's changes, not the ones of a commit someone else pushed.
   await page.route(new RegExp(`/api/agent/sessions/${ID}/diff(\\?|$)`), (route) =>
@@ -448,6 +462,54 @@ test('TC-048 병합 대기: 보호 규칙에 막히면 GitHub 링크, head 가 �
   expect(errors).toEqual([]);
 });
 
+test('TC-051 PR 리뷰 중: 리뷰 칸이 지금 칸(도는 회차·아바타), 「PR」 탭은 앞 회차 기록과 도는 중 안내', { tag: ['@core'] }, async ({ page }, testInfo) => {
+  const errors = collectConsoleErrors(page);
+  await fakeAgent(page, { mergeState: 'UNSTABLE', head: SHA, mergeReply: { ok: false, result: '' }, reviewing: true });
+  const ui = await openScreen(page, `/agent#s=${ID}`);
+
+  await expect(ui.locator('#dState')).toHaveText('PR 리뷰 중');
+  const steps = ui.locator('#steps .stp');
+  await expect(steps).toHaveCount(10);
+  await expect(steps.nth(7)).toHaveClass(/cur/);
+  await expect(steps.nth(7)).not.toHaveClass(/wait/);
+  await expect(steps.nth(6)).toHaveClass(/done/);
+  // Two rows exist; the third round is read from the run's name in the activity log.
+  await expect(steps.nth(7).locator('.rnd')).toHaveText('3회차');
+  // The avatar runs on the review step with the review model (stage REVIEW), not on 검증.
+  await expect(ui.locator('#rider')).toHaveClass(/run/);
+  await expect(ui.locator('#rider')).toHaveClass(/m-sonnet/);
+  await expect(ui.locator('#rider')).toHaveAttribute('title', /sonnet \/ medium — 리뷰 · PR 리뷰 실행 중/);
+  const [rider, node, verify] = await Promise.all([ui.locator('#rider').boundingBox(), steps.nth(7).boundingBox(), steps.nth(3).boundingBox()]);
+  const center = rider!.x + rider!.width / 2;
+  expect(center).toBeGreaterThan(node!.x);
+  expect(center).toBeLessThan(node!.x + node!.width * 1.5); // between the review node and the next one
+  expect(center).toBeGreaterThan(verify!.x + verify!.width);
+  // Working, not waiting: no merge button, no feedback box; 「중단」 stays.
+  await expect(ui.locator('#aQ')).toContainText('PR 리뷰 중');
+  await expect(ui.locator('#btnMerge')).toHaveCount(0);
+  await expect(ui.locator('#fbIn')).toHaveCount(0);
+  await expect(ui.locator('#btnAbort')).toBeEnabled();
+  await shot(page, testInfo, 'reviewing');
+
+  await ui.locator('.tab[data-p="pr"]').click();
+  await expect(ui.locator('#prReviewRunning')).toContainText('새 회차를 리뷰하는 중');
+  await expect(ui.locator('#prReviews .rvround')).toHaveCount(2);
+  await expect(ui.locator('#prReviews .rvround').first().locator('summary').first()).toContainText('리뷰 2회차');
+  await expect(ui.locator('#prReason')).toHaveCount(0); // the reason belongs to merge wait
+  await expect(ui.locator('#cntPr')).toHaveText('2회'); // automatic PR fixes: one CI fix + one review fix — the same number as the CI step
+  await shot(page, testInfo, 'reviewing-pr-tab');
+
+  // 「중단」 during a review says what stays (PR and branch) — the same wording as the other PR-stage states.
+  let asked = '';
+  page.once('dialog', (d) => {
+    asked = d.message();
+    void d.dismiss();
+  });
+  await ui.locator('#btnAbort').click();
+  await expect.poll(() => asked).toContain('PR 과 브랜치는 그대로 남고');
+  expect(errors).toEqual([]);
+});
+
 test('TC-049 이슈 자동화: PR 뒤 자동화·숫자 칸(범위 밖은 거부)·리뷰 수준과 수정 상한, 프로젝트 병합 방식', { tag: ['@core'] }, async ({ page }, testInfo) => {
   const errors = collectConsoleErrors(page);
   let ui = await openScreen(page, '/settings#s=automation');
@@ -586,6 +648,9 @@ test('TC-049 이슈 자동화: PR 뒤 자동화·숫자 칸(범위 밖은 거부
   await ui.locator('#projList .chip', { hasText: PROJECT }).locator('a.gear').click(); // like TC-046
   const panel = ui.locator('#projSettings');
   await expect(panel).toBeVisible();
+  // Wait for the loaded settings (「지금 main」): the select shows 'auto' before the answer too, and an answer that
+  // arrives after selectOption would put it back to 'auto'.
+  await expect(panel).toContainText('지금 main');
   await expect(panel.locator('#psMerge')).toHaveValue('auto');
   await panel.locator('#psMerge').selectOption('squash');
   await panel.locator('#psSave').click();
