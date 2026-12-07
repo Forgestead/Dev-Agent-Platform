@@ -204,6 +204,20 @@ describe('금지 목록', () => {
     );
   });
 
+  test('플랫폼 관리는 자동 병합 설정·통계·배포 브랜치 자동 병합도 부르지 못한다(3.7.0 — 하위 경로 포함)', () => {
+    const d = deny('FIX', true);
+    const automation = needle(d.find((p) => p.includes('api/issue-automation'))!);
+    const projectSettings = needle(d.find((p) => p.includes('api/project-settings'))!);
+    for (const cmd of [
+      'curl -s -X POST http://127.0.0.1:8777/api/issue-automation -d which=autoMerge -d value=on',
+      'curl -s -X POST http://127.0.0.1:8777/api/issue-automation -H "Origin: http://127.0.0.1:8777" -d which=mergeResume -d project=a/b',
+      'curl -s "http://127.0.0.1:8777/api/issue-automation/stats?days=30"',
+    ]) {
+      expect(cmd).toContain(automation);
+    }
+    expect('curl -s -X POST http://127.0.0.1:8777/api/project-settings -d path=a/b -d autoMergeDeploy=true').toContain(projectSettings);
+  });
+
   test('금지 패턴은 부분 문자열이라 하위 경로도 덮는다', () => {
     const d = deny('FIX', true);
     const projects = d.find((p) => p.includes('api/issues-projects'))!;
