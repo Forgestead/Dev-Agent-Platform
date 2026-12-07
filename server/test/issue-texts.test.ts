@@ -1,8 +1,30 @@
 import { describe, expect, test } from 'bun:test';
 
 import { DESIGN_WAIT, FIXING, NEW, REVIEW_WAIT, isActive, isPending, isWaiting, sessionRef } from '../src/issue/session.ts';
+import { issueLevel } from '../src/notify/notifications.ts';
 import {
   abbreviate,
+  codeSpan,
+  COMMENT_SUMMARY_MAX,
+  commentPath,
+  commentSafe,
+  isReviewConfigPath,
+  isTestPath,
+  REASON_CI_PASSED,
+  REASON_LOCAL_REVIEW_OFF,
+  REASON_LOCAL_REVIEW_PASSED,
+  REASON_REVIEW_EMPTY,
+  REASON_REVIEW_OFF,
+  REASON_REVIEW_PASSED,
+  REASON_REVIEW_REPEAT,
+  reasonReviewBroken,
+  reasonReviewConfig,
+  reasonReviewed,
+  reasonReviewedBroken,
+  reasonReviewFixMax,
+  reasonReviewRebuttal,
+  reasonReviewTooBig,
+  reasonReviewTree,
   ciLine,
   abortChooseText,
   abortStateLabel,
@@ -441,5 +463,135 @@ describe('PR 뒤 답변·까닭', () => {
     expect(ciLine(null, head)).toBe('CI: 이 커밋(ccccccc)의 결과 아직 없음');
     expect(ciLine({ headSha: head, checks: [], local: null }, head)).toBe('CI: 체크 없음');
     expect(ciLine({ headSha: head, checks: [], local: { command: 'npm test', ok: false, output: '', elapsedMs: 1 } }, head)).toBe('CI 없음 — 검사 명령 실패: npm test');
+  });
+});
+
+describe('PR 리뷰의 글(3.6.0)', () => {
+  test('시험 경로(isTestPath): 폴더 조각과 파일 이름 꼴 — low 수준이 읽지 않는 경로', () => {
+    for (const p of [
+      'test/stats.test.js',
+      'tests/unit/a.py',
+      'src/__tests__/a.tsx',
+      'pkg/spec/a_spec.rb',
+      'internal/testdata/big.json',
+      'web/fixtures/user.json',
+      'pkg/stats_test.go',
+      'src/a.test.ts',
+      'src/a.spec.tsx',
+      'src\\Test\\A.java',
+      './test/a.js',
+    ]) {
+      expect([p, isTestPath(p)]).toEqual([p, true]);
+    }
+    for (const p of ['src/stats.js', 'src/testing.js', 'latest/a.js', 'contest/a.js', 'src/test.js', 'src/spec.ts', 'docs/test', 'src/attest.go', 'fixtures', '']) {
+      expect([p, isTestPath(p)]).toEqual([p, false]);
+    }
+  });
+
+  test('리뷰 설정 파일(isReviewConfigPath): 어느 깊이든, 대소문자 무시', () => {
+    for (const p of [
+      'CLAUDE.md',
+      'claude.md',
+      'docs/Claude.MD',
+      'CLAUDE.local.md',
+      'pkg/AGENTS.md',
+      'REVIEW.md',
+      '.gitattributes',
+      'sub/.gitattributes',
+      '.claude/settings.json',
+      '.claude/skills/code-review/SKILL.md',
+      'pkg/.Claude/commands/x.md',
+      '.claude',
+      '.\\.claude\\settings.local.json',
+    ]) {
+      expect([p, isReviewConfigPath(p)]).toEqual([p, true]);
+    }
+    for (const p of ['docs/old.md', 'src/claude.ts', 'README.md', '.gitignore', 'claude/settings.json', 'src/CLAUDE.md.bak', 'my.claude/x', '.github/workflows/ci.yml', '']) {
+      expect([p, isReviewConfigPath(p)]).toEqual([p, false]);
+    }
+  });
+
+  test('PR 코멘트에 싣는 글(commentSafe): 첫 문장·길이·멘션·참조·그림·링크·표·HTML·경로', () => {
+    expect(commentSafe('널 확인이 빠졌다. 고치는 법은 이렇다.')).toBe('널 확인이 빠졌다.');
+    expect(commentSafe('stats.js 의 mean 이 틀렸다! 둘째 문장')).toBe('stats.js 의 mean 이 틀렸다!');
+    // 너무 앞에서 끊기는 마침 부호(약어·번호)는 넘기고 다음 자리에서 끊는다. 마침 부호가 없으면 글 전체
+    expect(commentSafe('e.g. 짧다. 그리고 계속')).toBe('e.g. 짧다.');
+    expect(commentSafe('1. 널 확인이 없다. 둘째')).toBe('1. 널 확인이 없다.');
+    expect(commentSafe('마침 부호 없이 끝나는 글')).toBe('마침 부호 없이 끝나는 글');
+    expect(commentSafe('가'.repeat(200))).toBe(`${'가'.repeat(COMMENT_SUMMARY_MAX)}…`);
+    expect(commentSafe('첫 줄\n둘째\t줄\r\n셋째')).toBe('첫 줄 둘째 줄 셋째');
+    expect(commentSafe('@octocat 과 @team/dev 에게')).toBe('@\u200boctocat 과 @\u200bteam/dev 에게');
+    expect(commentSafe('이슈 #12 와 acme/shop#7, GH-3 참고')).toBe('이슈 #\u200b12 와 acme/shop#\u200b7, GH-\u200b3 참고');
+    expect(commentSafe('색 #fff 는 그대로')).toBe('색 #fff 는 그대로');
+    expect(commentSafe('![a](https://evil.example/x?q=1) 와 [b](http://x.example)')).toBe('!\\[a]\\(`https://evil.example/x?q=1`) 와 [b]\\(`http://x.example`)');
+    expect(commentSafe('a | b || c')).toBe('a \\| b \\|\\| c');
+    expect(commentSafe('이미 무른 \\| 와 끝의 \\')).toBe('이미 무른 \\\\\\| 와 끝의 \\\\');
+    expect(commentSafe('<script>alert(1)</script> & <b>')).toBe('&lt;script&gt;alert(1)&lt;/script&gt; &amp; &lt;b&gt;');
+    expect(commentSafe('`code` 와 ``두 겹``')).toBe("'code' 와 ''두 겹''");
+    expect(commentSafe(null)).toBe('');
+    expect(commentSafe('   ')).toBe('');
+  });
+
+  test('PR 코멘트에 싣는 글: 이 PC 의 절대 경로를 지운다(준 뿌리·사용자 홈 꼴)', () => {
+    const roots = ['/var/folders/x/T/work/acme__shop__wt/issue-1', '/private/var/folders/x/T/work/acme__shop__wt/issue-1', '/Users/me'];
+    expect(commentSafe('/private/var/folders/x/T/work/acme__shop__wt/issue-1/src/a.js 의 버그', roots)).toBe('…/src/a.js 의 버그');
+    expect(commentSafe('/var/folders/x/T/work/acme__shop__wt/issue-1/src/a.js 의 버그', roots)).toBe('…/src/a.js 의 버그');
+    expect(commentSafe('~/.claude 가 아니라 /Users/me/.claude/CLAUDE.md 의 규칙', roots)).toBe('~/.claude 가 아니라 …/.claude/CLAUDE.md 의 규칙');
+    // 뿌리를 주지 않아도 사용자 홈 꼴은 지운다
+    expect(commentSafe('/Users/alice/secret 과 /home/bob/x 와 C:\\Users\\carol\\y')).toBe('…/secret 과 …/x 와 …\\\\y');
+    expect(commentPath('/Users/me/work/src/a.js', 3, roots)).toBe('`…/work/src/a.js:3`');
+    expect(commentPath('src\\a`b|c.js', null)).toBe('`src/ab\\|c.js`');
+    expect(codeSpan('  ')).toBe('');
+  });
+
+  test('리뷰에서 나온 병합 대기 까닭', () => {
+    expect(REASON_REVIEW_OFF).toBe('CI 통과 — 리뷰 꺼짐, 사람 확인');
+    expect(REASON_LOCAL_REVIEW_OFF).toBe('검사 명령 통과(CI 없음) — 리뷰 꺼짐, 사람 확인');
+    expect(REASON_REVIEW_PASSED).toBe('CI·리뷰 통과 — 자동 병합 미구현, 사람 확인');
+    expect(REASON_LOCAL_REVIEW_PASSED).toBe('검사 명령·리뷰 통과(CI 없음) — 자동 병합 미구현, 사람 확인');
+    expect(REASON_CI_PASSED).toBe('CI 통과(늦게 끝남) — 사람 확인');
+    expect(REASON_REVIEW_EMPTY).toBe('리뷰할 변경이 없음');
+    expect(REASON_REVIEW_REPEAT).toBe('같은 리뷰 지적에 앞서 반박함 — 사람 판단');
+    expect(reasonReviewed(2)).toBe('리뷰 지적 2건 — 이미 리뷰한 커밋, 사람 확인');
+    expect(reasonReviewedBroken('Skill 도구가 없습니다')).toBe('리뷰가 온전하지 않았던 커밋 — 다시 리뷰하지 않음, 사람 확인: Skill 도구가 없습니다');
+    expect(reasonReviewedBroken(null)).toBe('리뷰가 온전하지 않았던 커밋 — 다시 리뷰하지 않음, 사람 확인');
+    expect(reasonReviewBroken('리뷰가 이 PR 범위의 diff 를 읽지 않았습니다')).toBe('리뷰가 온전히 돌지 않음: 리뷰가 이 PR 범위의 diff 를 읽지 않았습니다 — 사람 확인');
+    expect(reasonReviewBroken('  ')).toBe('리뷰가 온전히 돌지 않음 — 사람 확인');
+    expect(reasonReviewTree(null)).toStartWith('리뷰하지 않음 — 작업트리가 PR head 와 다름');
+    expect(reasonReviewTree(['a.js', 'b.js'])).toBe('리뷰하지 않음 — 작업트리에 안 올린 변경이 남음: a.js, b.js');
+    expect(reasonReviewConfig(['CLAUDE.md', '.claude/settings.json'])).toBe('리뷰 설정 파일이 바뀜(CLAUDE.md, .claude/settings.json) — 자동 리뷰를 건너뜀, 사람 확인');
+    expect(reasonReviewTooBig(13141, 8000)).toBe('변경이 커서 리뷰하지 않음(13141줄, 상한 8000줄) — 사람 확인');
+    expect(reasonReviewFixMax(2)).toBe('리뷰 지적 — 자동 수정 2회를 다 씀');
+    expect(reasonReviewRebuttal('의도된 동작')).toBe('리뷰 지적에 반박 — 사람 판단: 의도된 동작');
+    expect(abortStateLabel('PR_REVIEWING')).toBe('PR 리뷰 중');
+  });
+
+  test('통과로 알린 까닭은 CI 까닭이다(늦은 실패에 다시 알린다) — 리뷰 지적에서 나온 까닭은 아니다(P5)', () => {
+    for (const r of [REASON_REVIEW_OFF, REASON_LOCAL_REVIEW_OFF, REASON_REVIEW_PASSED, REASON_LOCAL_REVIEW_PASSED, REASON_CI_PASSED]) {
+      expect([r, isCiReason(r)]).toEqual([r, true]);
+    }
+    for (const r of [
+      reasonReviewed(1),
+      reasonReviewedBroken('x'),
+      reasonReviewBroken('x'),
+      reasonReviewTree(null),
+      reasonReviewConfig(['CLAUDE.md']),
+      reasonReviewTooBig(9000, 8000),
+      reasonReviewFixMax(2),
+      reasonReviewRebuttal('x'),
+      REASON_REVIEW_EMPTY,
+      REASON_REVIEW_REPEAT,
+    ]) {
+      expect([r, isCiReason(r)]).toEqual([r, false]);
+    }
+  });
+
+  test('리뷰의 알림 첫 줄이 알림함 수준을 흐리지 않는다', () => {
+    // 병합 대기 알림은 까닭에 「실패」·「중단」이 들어도 wait
+    expect(issueLevel(`병합 대기 acme/shop#1: ${reasonReviewBroken('claude(agent) 실패 (exit=1)')}`)).toBe('wait');
+    expect(issueLevel(`병합 대기 acme/shop#1: ${REASON_REVIEW_PASSED}`)).toBe('wait');
+    // 리뷰 지적 수정의 시작·푸시 알림은 info
+    expect(issueLevel('리뷰 지적 반영 시작 acme/shop#1 (1/2회차)')).toBe('info');
+    expect(issueLevel('리뷰 지적 반영 푸시 acme/shop#1 (1회차) — head abc1234')).toBe('info');
   });
 });
