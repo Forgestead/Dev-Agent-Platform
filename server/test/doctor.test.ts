@@ -264,21 +264,31 @@ describe('설치 점검 — 항목', () => {
     expect((await reviewCheck({}, true)).detail).toBe('/code-review 를 쓸 수 있는지 확인하지 못함');
   });
 
-  test('PR 리뷰: 설치된 Claude Code 가 감지기의 기준 버전과 다르면 설명에 알린다', async () => {
+  test('PR 리뷰: 설치된 Claude Code 의 major·minor 가 감지기의 기준 버전과 다르면 설명에 알린다(patch 차이는 조용히)', async () => {
     const agent = (cliVersion: string | undefined, expectedCliVersion: string | undefined) => ({
       reviewSupport: async () => true,
       health: () => health('claude-agent-sdk', 'ok', '대기', { ...(cliVersion ? { cliVersion } : {}), ...(expectedCliVersion ? { expectedCliVersion } : {}) }),
     });
-    const differs = await reviewCheck(agent('2.1.400', '2.1.336'), true);
+    const differs = await reviewCheck(agent('2.2.3', '2.1.336'), true);
     expect(differs.status).toBe('ok');
-    expect(differs.detail).toBe('/code-review 사용 가능 · Claude Code 2.1.400 — 감지기는 2.1.336 기준입니다. 리뷰가 「온전하지 않음」으로 끝나면 버전을 맞추세요');
+    expect(differs.detail).toBe('/code-review 사용 가능 · Claude Code 2.2.3 — 감지기는 2.1.336 기준입니다. 리뷰가 「온전하지 않음」으로 끝나면 버전을 맞추세요');
     expect('hint' in differs).toBe(false);
+    expect((await reviewCheck(agent('3.0.0', '2.1.336'), true)).detail).toContain('Claude Code 3.0.0 — 감지기는 2.1.336 기준');
+    expect((await reviewCheck(agent('2.0.99', '2.1.336'), true)).detail).toContain('Claude Code 2.0.99 — 감지기는 2.1.336 기준');
+    // Claude Code 는 스스로 자주 올라간다 — 같은 2.1.x 안의 차이(앞서든 뒤지든)는 알리지 않는다
+    expect((await reviewCheck(agent('2.1.337', '2.1.336'), true)).detail).toBe('/code-review 사용 가능');
+    expect((await reviewCheck(agent('2.1.400', '2.1.336'), true)).detail).toBe('/code-review 사용 가능');
+    expect((await reviewCheck(agent('2.1.12', '2.1.336'), true)).detail).toBe('/code-review 사용 가능');
+    // `2.10` 은 `2.1` 이 아니다
+    expect((await reviewCheck(agent('2.10.1', '2.1.336'), true)).detail).toContain('Claude Code 2.10.1');
+    // 번호로 읽히지 않는 값은 글자가 다르면 알린다
+    expect((await reviewCheck(agent('nightly', '2.1.336'), true)).detail).toContain('Claude Code nightly');
     // 같거나, 어느 쪽이든 모르면 붙이지 않는다
     expect((await reviewCheck(agent('2.1.336', '2.1.336'), true)).detail).toBe('/code-review 사용 가능');
     expect((await reviewCheck(agent(undefined, '2.1.336'), true)).detail).toBe('/code-review 사용 가능');
-    expect((await reviewCheck(agent('2.1.400', undefined), true)).detail).toBe('/code-review 사용 가능');
+    expect((await reviewCheck(agent('2.2.3', undefined), true)).detail).toBe('/code-review 사용 가능');
     // 명령이 없으면 내장 리뷰어가 돈다 — 감지기 기준 버전은 상관없다
-    const none = await reviewCheck({ ...agent('2.1.400', '2.1.336'), reviewSupport: async () => false }, true);
+    const none = await reviewCheck({ ...agent('2.2.3', '2.1.336'), reviewSupport: async () => false }, true);
     expect(none.detail).toBe('/code-review 없음 — 내장 리뷰어로 대신합니다');
   });
 
@@ -290,9 +300,9 @@ describe('설치 점검 — 항목', () => {
     };
     const probed = async () => {
       await new Promise((resolve) => setTimeout(resolve, 5));
-      cliVersion = '2.1.400';
+      cliVersion = '2.2.3';
     };
-    expect((await reviewCheck(agent, true, probed)).detail).toContain('Claude Code 2.1.400 — 감지기는 2.1.336 기준');
+    expect((await reviewCheck(agent, true, probed)).detail).toContain('Claude Code 2.2.3 — 감지기는 2.1.336 기준');
   });
 
   test('요약: 가장 나쁜 상태와 개수', () => {

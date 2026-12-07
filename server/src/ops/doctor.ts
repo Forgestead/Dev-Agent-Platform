@@ -235,7 +235,8 @@ export async function agentCheck(agent: Pick<CodingAgent, 'provider' | 'selfTest
 /**
  * PR 리뷰(3.6.0): 구현체의 전용 리뷰 명령(Claude Code 의 `/code-review`)을 쓸 수 있는가. 리뷰가 꺼져 있으면 묻지 않는다.
  * 없어도 리뷰는 돈다(내장 리뷰어) — 그래서 fail 이 아니라 warn 이다. 포트만 본다(구현체를 가져오지 않는다):
- * 버전 안내는 포트 상태의 `details.cliVersion`·`details.expectedCliVersion` 이 둘 다 있을 때만 붙인다.
+ * 버전 안내는 포트 상태의 `details.cliVersion`·`details.expectedCliVersion` 이 둘 다 있고 **major·minor 가 다를 때만** 붙인다 —
+ * Claude Code 는 스스로 자주 올라가 patch 는 거의 늘 다르다(같은 `2.1.x` 안의 차이까지 알리면 모든 설치에 늘 붙는 안내가 된다).
  *
  * @param probed 코딩 에이전트의 `selfTest()` 가 끝나기를 기다린다(구현체가 그때 실행 파일의 버전을 알게 된다). 결과는 쓰지 않는다.
  */
@@ -261,7 +262,7 @@ export async function reviewCheck(
   const actual = typeof details.cliVersion === 'string' ? details.cliVersion : null;
   const expected = typeof details.expectedCliVersion === 'string' ? details.expectedCliVersion : null;
   const version =
-    actual !== null && expected !== null && actual !== expected
+    actual !== null && expected !== null && !sameMinor(actual, expected)
       ? ` · Claude Code ${actual} — 감지기는 ${expected} 기준입니다. 리뷰가 「온전하지 않음」으로 끝나면 버전을 맞추세요`
       : '';
   if (support === true) {
@@ -274,6 +275,13 @@ export async function reviewCheck(
     `/code-review 를 쓸 수 있는지 확인하지 못함${version}`,
     'Claude Code 가 실행되는지(코딩 에이전트 항목) 확인한 뒤 다시 점검하세요. 확인하지 못해도 리뷰는 돌려 보고, 명령이 없으면 내장 리뷰어로 대신합니다.',
   );
+}
+
+/** 두 버전의 major·minor 가 같은가(`2.1.337` 과 `2.1.336`). 어느 쪽이든 그 꼴로 읽히지 않으면 글자가 같을 때만 같다. */
+function sameMinor(a: string, b: string): boolean {
+  const head = (v: string): string | null => /^\s*v?(\d+\.\d+)(?:\.|$)/.exec(v)?.[1] ?? null;
+  const [x, y] = [head(a), head(b)];
+  return x !== null && y !== null ? x === y : a === b;
 }
 
 /**
