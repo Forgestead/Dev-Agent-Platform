@@ -20,7 +20,8 @@ paths:
 규약:
 
 - 자기 대화 하나만 받고 보낸다.
-- 커서는 어댑터가 정한다. 코어는 `bot_setting.messenger_cursor.<provider>` 에 저장만 한다.
+- 커서는 어댑터가 정한다.
+  코어는 `bot_setting.messenger_cursor.<provider>` 에 저장만 한다.
 - 버튼/답장 입력을 받는다.
 - 네트워크 호출은 비동기다.
 - `receiveSelf` 는 `signal` 로 끊는다.
@@ -31,15 +32,16 @@ paths:
 - `NO_MESSENGER_PORT`: 기본값이다.
 - `messenger/telegram/`: `TelegramMessenger` 다.
 
-**조립(`boot/services.ts`)만 `PLATFORM_MESSENGER` 로 구현체를 고른다.**
+**조립만 `PLATFORM_MESSENGER` 로 구현체를 고른다.**
 
+- 조립은 `boot/services.ts` 다.
 - `PLATFORM_MESSENGER` 는 `config/platform.ts` 에 있다.
 - 모르는 값이면 경고하고 none 으로 기동한다.
 
 기능 코드는 `MessengerService` 와 채널만 안다.
 `MessengerService` 가 맡는 것:
 
-- 알림 유형 끄기(`notifyOn`)
+- 알림 유형 끄기: `notifyOn`
 - `notifySelf`
 - 전송
 - 연결 시험
@@ -52,7 +54,8 @@ paths:
 - 알림함: 「Dev Agent 시작됨」
 - 메신저: 「[봇] 시작됨 — 시각」. 시스템 알림을 켰을 때만 보낸다.
 
-**`--check` 는 메신저를 받지도 보내지도 않는다**(`services.start({ messenger: false })`).
+**`--check` 는 메신저를 받지도 보내지도 않는다.**
+코드는 `services.start({ messenger: false })` 다.
 운영 중인 봇과 같은 토큰이 OS 환경에 있을 수 있기 때문이다.
 그러면 getUpdates 를 다투거나 글을 읽음 처리한다.
 
@@ -77,7 +80,8 @@ paths:
 라우터는 첫 단어로 나눈다.
 
 - `이슈 …`
-- `질문 …`(`질의 …`)/`작업 …`
+- `질문 …`. `질의 …` 도 같다.
+- `작업 …`
 - `새작업 …`
 - 그 밖은 확인 대기 답변이다.
 
@@ -95,14 +99,14 @@ Telegram 어댑터는 `messenger/telegram/` 에 있다.
 
 ### 토큰
 
-- **토큰은 주소(`/bot<TOKEN>/…`)에 들어간다.**
+- **토큰은 주소에 들어간다.** 주소 모양은 `/bot<TOKEN>/…` 다.
 - 그래서 오류 글, 로그, `health()` 에 토큰이 든 주소를 싣지 않는다.
 - 시험마다 이것을 확인한다.
 
 ### 받기와 메뉴
 
-- 처음 시작(커서 없음)은 쌓인 글을 건너뛴다.
-- `/` 메뉴는 허용 대화(`TELEGRAM_CHAT_ID`) 하나에만 등록한다.
+- 커서가 없는 처음 시작에는 쌓인 글을 건너뛴다.
+- `/` 메뉴는 허용 대화 하나에만 등록한다. 허용 대화는 `TELEGRAM_CHAT_ID` 다.
 - 같은 때 들어온 `connect()` 는 하나로 합친다.
   getMe/메뉴 등록을 두 번 부르지 않게 하려는 것이다.
 - 공백뿐인 전송 조각은 만들지 않는다.
@@ -123,8 +127,9 @@ Telegram 어댑터는 `messenger/telegram/` 에 있다.
 
 ## 연동 상태
 
-연동 상태(`CallStats`)의 실패 판정은 시각이 아니라 마지막 호출의 결과로 한다.
+연동 상태의 실패 판정은 시각이 아니라 마지막 호출의 결과로 한다.
 같은 밀리초에 실패 뒤 성공이 와도 「down」으로 남지 않게 하려는 것이다.
+연동 상태의 코드는 `CallStats` 다.
 
 ## 시험
 
