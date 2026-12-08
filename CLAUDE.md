@@ -72,16 +72,42 @@ SDK) 에만 있고, **조립(`boot/services.ts`) 한 곳**이 `PLATFORM_MESSENGE
 
 ## 이 환경에서 확인된 함정 (다시 겪지 말 것)
 
-- 봇이 보낸 글을 거르는 것은 어댑터 책임이다(`MessengerPort.receiveSelf` 규약 — 코어는 접두어로 거르지 않는다). 사용자 계정의 자기방을 쓰던 예전 메신저는 봇 메시지 접두어(`[이슈]`, `[질의]`, `[봇]` …)로 걸렀다. Telegram 은 봇이 보낸 글을 돌려주지 않고 보낸 이(`is_bot`·봇 id)로 거르므로 접두어를 보지 않는다 — 접두어로 거르면 사용자가 붙여 넣은 글까지 버린다.
-- **도구 금지는 `server/src/agent/claude/tools.ts` 의 `disallowedTools` 한 곳**(T-023): 금지가 허용보다 우선이라 플랫폼 관리가 아닌 세션은 `*-tools` 설정에 curl 을 넣어도 막힌다(로컬 API 는 플랫폼 관리 세션만). 검증 리뷰어는 Edit/Write 류 금지, 모든 세션은 `.env` 읽기 금지.
-- Claude Code 허용 도구의 Bash 패턴에 **URL(`http://…:8777`)을 넣으면 ':' 때문에 매칭이 깨져 거부**된다 → `Bash(curl -s -G:*)` 처럼 접두만.
-- Windows 에서 Claude 의 Bash→curl **인자에 한글을 넣으면 서버가 깨진 바이트를 받는다** → 검색어는 heredoc 으로 stdin(`--data-urlencode "q@-"`). 응답의 한글은 정상.
-- Claude Code WebFetch 는 localhost 를 거부하고 세션에 따라 도구 자체가 없을 수 있다 → 로컬 API 는 curl.
-- MCP 설정의 `${ENV}` 는 Claude Code 가 치환한다(토큰은 설정에 쓰지 말고 환경으로 — 위 MCP 항목). Windows 에서 npx 기반 MCP 는 `cmd /c npx …` 로 감싼다.
-- 로컬 API 시간을 잴 때 `localhost` 로 재면 IPv6 시도 때문에 2초가 더 붙는다(서버는 127.0.0.1 에만 붙는다) — `127.0.0.1` 로 잴 것(파일 조회 0.09초를 3.9초로 오판함).
-- 디버그 출력에서 `python -I` 로 한글을 print 하면 깨져 보인다 → 바이트로 확인하거나 파일로 저장해 UTF-8 로 읽는다.
-- Git Bash `curl` 로 한글 폼을 보내면 깨진다(테스트 클라이언트 문제). API 검증은 Python urllib 로.
-- Claude Code 의 Bash 도구에서 heredoc 으로 Python/sed 를 돌려 **소스의 문자열 리터럴에 `\n`·`\\` 를 써 넣으면 이스케이프가 한 단계 벗겨져** 실제 개행/단일 백슬래시가 소스에 들어간다(따옴표 친 heredoc·이중 백슬래시여도 같다, 여러 번 실측). 또 **작은따옴표가 든 따옴표 친 heredoc(`<<'EOF'`)은 "unexpected EOF" 로 깨진다**(두 번 실측). 문자열 리터럴이 든 줄은 Edit/Write 도구로 넣고, 여러 파일을 스크립트로 고칠 때는 스크립트를 Write 도구로 파일에 쓴 뒤 실행한다.
-- **에이전트 작업 디렉터리는 이 저장소 밖에 둔다**(`.env` 의 `ISSUE_WORK_DIR` — 기본 `work` 는 홈 기준이라 `bun run dev` 면 `server/work`, 저장소 안이다). 저장소 안에 두면 Claude Code 가 상위 디렉터리의 이 CLAUDE.md 를 대상 저장소 세션에도 읽어 들여 토큰이 들고 무관한 규칙이 섞인다(실측 후 이동, 설치 점검의 workdir 항목이 알린다). 옮길 때는 플랫폼을 내리고 → 디렉터리 이동 → 기준 clone 마다 `git worktree repair <worktree 경로…>` → `~/.claude/projects/` 의 세션 폴더 이름(경로를 `-` 로 바꾼 것)도 새 경로에 맞춰 바꾸면 기존 세션 이어 쓰기가 유지된다. 이 문서의 `work/…` 표기는 이 작업 디렉터리 기준 상대 경로다.
-- **Claude Code `/code-review` 를 SDK 로 부를 때**(2.1.337 실측 — 위 엔진 절의 PR 리뷰 항목): 인자는 `<수준> <merge-base 전체 SHA>...HEAD` 다(SHA 하나만 주면 그 커밋 자체를 리뷰한다). medium 은 `git diff origin/HEAD...HEAD` 도 돌려서, 기준이 개발 브랜치면 **범위 밖 파일의 지적이 섞인다**(low 는 준 범위만 읽는다). 격리는 `settingSources: []` 여야 한다 — `['user']` 만 줘도 사용자 설정의 allow 규칙이 `dontAsk` 에서 통해 허용 목록에 없는 `git add -A` 가 돌았다. 허용 목록은 Read·Grep·Glob + 읽기 전용 git 으로 두고 넓히지 않는다(`cat`·`ls`·`wc`·`… | sort | uniq -c` 는 허용 없이도 읽기 전용으로 통과한다. `Bash(sort:*)`·`Bash(git branch:*)` 를 더하면 `sort -o 파일`·`git branch -m` 이 열린다). `high` 는 쓰지 않는다(diff 명령이 거부되자 범위 diff 를 읽지 않고 파일 내용으로 리뷰했다). `Read` 는 이름으로 허용하면 작업트리 밖(홈)도 읽는다 — 리뷰 세션은 홈의 비밀 자리를 `Read(~/…)` 로 따로 금지한다(권한 규칙의 `~/` 는 홈 기준, `//` 는 파일 시스템 루트 기준).
-- Claude Code 서브 에이전트를 작업트리 격리로 띄우면 `.claude/worktrees/agent-*` 에 작업트리가 생기고 **`main` 에서 시작한다**(작업 브랜치가 아니다 — 지시에 기준 커밋을 적어 그 커밋으로 맞추게 한다). 이 폴더는 `.gitignore` 에 넣었다: 없을 때 `git add -A` 가 그 작업트리들을 저장소 안의 저장소로 커밋에 넣었다(실측). 커밋할 때는 경로를 지정해 올린다.
+- 봇이 보낸 글을 거르는 것은 어댑터 책임이다(`MessengerPort.receiveSelf` 규약 - 코어는 접두어로 거르지 않는다).
+  사용자 계정의 자기방을 쓰던 예전 메신저는 봇 메시지 접두어(`[이슈]`, `[질의]`, `[봇]` …)로 걸렀다.
+  Telegram 은 봇이 보낸 글을 돌려주지 않고 보낸 이(`is_bot`/봇 id)로 거르므로 접두어를 보지 않는다 - 접두어로 거르면 사용자가 붙여 넣은 글까지 버린다.
+- **도구 금지는 `server/src/agent/claude/tools.ts` 의 `disallowedTools` 한 곳**(T-023): 금지가 허용보다 우선이라 플랫폼
+  관리가 아닌 세션은 `*-tools` 설정에 curl 을 넣어도 막힌다(로컬 API 는 플랫폼 관리 세션만).
+  검증 리뷰어는 Edit/Write 류 금지, 모든 세션은 `.env` 읽기 금지.
+- Claude Code 허용 도구의 Bash 패턴에 **URL(`http://…:8777`)을 넣으면 ':' 때문에 매칭이 깨져 거부**된다 -> `Bash(curl -s -G:*)` 처럼 접두만.
+- Windows 에서 Claude 의 Bash->curl **인자에 한글을 넣으면 서버가 깨진 바이트를 받는다** -> 검색어는 heredoc 으로 stdin(`--data-urlencode "q@-"`).
+  응답의 한글은 정상.
+- Claude Code WebFetch 는 localhost 를 거부하고 세션에 따라 도구 자체가 없을 수 있다 -> 로컬 API 는 curl.
+- MCP 설정의 `${ENV}` 는 Claude Code 가 치환한다(토큰은 설정에 쓰지 말고 환경으로 - 위 MCP 항목).
+  Windows 에서 npx 기반 MCP 는 `cmd /c npx …` 로 감싼다.
+- 로컬 API 시간을 잴 때 `localhost` 로 재면 IPv6 시도 때문에 2초가 더 붙는다(서버는 127.0.0.1 에만 붙는다) - `127.0.0.1` 로 잴 것(파일
+  조회 0.09초를 3.9초로 오판함).
+- 디버그 출력에서 `python -I` 로 한글을 print 하면 깨져 보인다 -> 바이트로 확인하거나 파일로 저장해 UTF-8 로 읽는다.
+- Git Bash `curl` 로 한글 폼을 보내면 깨진다(테스트 클라이언트 문제).
+  API 검증은 Python urllib 로.
+- Claude Code 의 Bash 도구에서 heredoc 으로 Python/sed 를 돌려 **소스의 문자열 리터럴에 `\n`,
+  `\\` 를 써 넣으면 이스케이프가 한 단계 벗겨져** 실제 개행/단일 백슬래시가 소스에 들어간다(따옴표 친 heredoc/이중 백슬래시여도 같다, 여러 번 실측).
+  또 **작은따옴표가 든 따옴표 친 heredoc(`<<'EOF'`)은 "unexpected EOF" 로 깨진다**(두 번 실측).
+  문자열 리터럴이 든 줄은 Edit/Write 도구로 넣고, 여러 파일을 스크립트로 고칠 때는 스크립트를 Write 도구로 파일에 쓴 뒤 실행한다.
+- **에이전트 작업 디렉터리는 이 저장소 밖에 둔다**(`.env` 의 `ISSUE_WORK_DIR` - 기본 `work` 는 홈 기준이라 `bun run dev` 면 `server/work`, 저장소 안이다).
+  저장소 안에 두면 Claude Code 가 상위 디렉터리의 이 CLAUDE.md 를 대상 저장소 세션에도 읽어 들여 토큰이 들고 무관한 규칙이 섞인다(실측 후 이동, 설치 점검의 workdir 항목이 알린다).
+  옮길 때는 플랫폼을 내리고 -> 디렉터리 이동 -> 기준 clone 마다 `git worktree repair <worktree 경로…>` ->
+  `~/.claude/projects/` 의 세션 폴더 이름(경로를 `-` 로 바꾼 것)도 새 경로에 맞춰 바꾸면 기존 세션 이어 쓰기가 유지된다.
+  이 문서의 `work/…` 표기는 이 작업 디렉터리 기준 상대 경로다.
+- **Claude Code `/code-review` 를 SDK 로 부를 때**(2.1.337 실측 - 위 엔진 절의 PR 리뷰 항목): 인자는
+  `<수준> <merge-base 전체 SHA>...HEAD` 다(SHA 하나만 주면 그 커밋 자체를 리뷰한다).
+  medium 은 `git diff origin/HEAD...HEAD` 도 돌려서, 기준이 개발 브랜치면 **범위 밖 파일의 지적이 섞인다**(low 는 준 범위만 읽는다).
+  격리는 `settingSources: []` 여야 한다 - `['user']` 만 줘도 사용자 설정의 allow 규칙이 `dontAsk` 에서 통해 허용 목록에 없는 `git add -A` 가 돌았다.
+  허용 목록은 Read/Grep/Glob + 읽기 전용 git 으로 두고 넓히지 않는다(`cat`, `ls`, `wc`, `… | sort | uniq -c` 는 허용 없이도 읽기 전용으로 통과한다.
+  `Bash(sort:*)`, `Bash(git branch:*)` 를 더하면 `sort -o 파일`, `git branch -m` 이 열린다).
+  `high` 는 쓰지 않는다(diff 명령이 거부되자 범위 diff 를 읽지 않고 파일 내용으로 리뷰했다).
+  `Read` 는 이름으로 허용하면 작업트리 밖(홈)도 읽는다 - 리뷰 세션은 홈의 비밀 자리를 `Read(~/…)` 로 따로 금지한다(권한 규칙의 `~/` 는 홈 기준,
+  `//` 는 파일 시스템 루트 기준).
+- Claude Code 서브 에이전트를 작업트리 격리로 띄우면 `.claude/worktrees/agent-*` 에 작업트리가 생기고 **`main` 에서 시작한다**(작업
+  브랜치가 아니다 - 지시에 기준 커밋을 적어 그 커밋으로 맞추게 한다).
+  이 폴더는 `.gitignore` 에 넣었다: 없을 때 `git add -A` 가 그 작업트리들을 저장소 안의 저장소로 커밋에 넣었다(실측).
+  커밋할 때는 경로를 지정해 올린다.
