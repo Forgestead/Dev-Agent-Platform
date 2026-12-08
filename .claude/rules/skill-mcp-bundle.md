@@ -20,6 +20,8 @@ paths:
 
 ## 화면 API와 설정
 
+라우트 파일마다 맡는 API 는 아래와 같다.
+
 | 라우트 파일                | API                                                             |
 |----------------------------|-----------------------------------------------------------------|
 | `http/skill-routes.ts`     | `/api/skills`, `/api/skills/delete`, `/api/skills/defaults`     |
@@ -39,22 +41,23 @@ paths:
 
 ### 프롬프트에 싣기
 
-- 본문 1,500자 이하(`INLINE_MAX`)는 프롬프트에 그대로 싣는다.
+- 본문이 1,500자 이하면 프롬프트에 그대로 싣는다. 이 상한은 `INLINE_MAX` 다.
 - 넘으면 설명만 싣는다.
   그리고 작업 디렉터리 아래 `skills/<name>/SKILL.md` 를 읽게 한다.
-- 그대로 싣는 합계 상한은 6,000자(`NOTE_MAX`)다.
+- 그대로 싣는 합계 상한은 6,000자다. 이 상한은 `NOTE_MAX` 다.
 - 리뷰 세션에는 `skillNote` 를 싣지 않는다.
 
-### PR 리뷰 규칙(`review` 단계)
+### PR 리뷰 규칙: `review` 단계
 
-**`review`(PR 리뷰 규칙, 3.6.0)는 프롬프트에 실리는 지침이 아니다.**
+**`review` 는 프롬프트에 실리는 지침이 아니다.**
+`review` 는 PR 리뷰 규칙이다. 버전 표기는 3.6.0 이다.
 
 1. `SkillService.reviewRules()` 가 단계에 `review` 를 **고른** 켜진 스킬을 모은다.
 2. 각 본문을 `## <이름>` 아래에 잇는다.
 3. 그 결과를 PR 리뷰의 맞춤 규칙 차례에 넘긴다.
    없으면 null 이고, 규칙 차례가 없다.
 
-상한은 6,000자(`REVIEW_RULES_MAX`)이고 스킬 경계에서 지킨다.
+상한은 6,000자이고 스킬 경계에서 지킨다. 이 상한은 `REVIEW_RULES_MAX` 다.
 
 - 이름순으로 통째로 들어가는 스킬까지만 싣는다.
 - 넘치는 스킬부터는 싣지 않는다.
@@ -81,7 +84,7 @@ Claude Code 의 네이티브 스킬은 쓰지 않는다. 구현체에 종속되�
 
 **기본 스킬**은 `skill/default-skills.ts` 에 있다. regression-test, new-dependency 다.
 
-- `seedDefaults()` 가 설치당 한 번 심는다(`bot_setting.skills_seeded`).
+- `seedDefaults()` 가 설치당 한 번 심는다. 기록은 `bot_setting.skills_seeded` 다.
 - 심을 때는 `insertIfAbsent` 를 쓴다. upsert 로 심으면 사용자가 고친 것을 덮어쓴다.
 - 심은 뒤로는 사용자 것이다.
   - 지운 스킬을 되살리지 않는다.
@@ -143,8 +146,10 @@ SDK 가 `mcpServers` 를 객체로 받기 때문이다.
 
 ### 앱 비밀 키
 
-앱 비밀 키(`SECRET_KEYS`)는 자리표시자로 쓸 수 없다(`isAllowedPlaceholder`).
+앱 비밀 키는 자리표시자로 쓸 수 없다.
 
+- 앱 비밀 키 목록: `SECRET_KEYS`
+- 검사 코드: `isAllowedPlaceholder`
 - 새로 저장하면 거부한다.
 - 이미 저장된 서버는 값을 넘기지 않고 「env 없음」에 넣는다.
 
@@ -201,22 +206,30 @@ SDK 가 `mcpServers` 를 객체로 받기 때문이다.
 
 ### MCP 받기
 
-- MCP 는 묶음이 쓰는 만큼(`list`, `save`)만 받는다.
+- MCP 는 묶음이 쓰는 만큼만 받는다. `list`, `save` 다.
 - 저장 검증을 그대로 탄다.
   그래서 비밀 헤더가 든 묶음은 거부된다.
 
 ### 대상 프로젝트와 프로젝트 설정
 
-- 대상 프로젝트는 `IssueProjects.mergeProjects` 로 합친다(TC-026 R1).
-- 프로젝트 설정은 개발/배포 브랜치와 병합 방식만 싣는다.
-  - 싣는 곳은 `settings.projectSettings` 다(`IssueProjects.branchSettings`).
-- 가져올 때는 대상 프로젝트를 합친 **뒤에** 프로젝트 설정을 받는다(`mergeBranchSettings`).
-  - 대상 프로젝트이고 원격에 있는 브랜치만 받는다.
-  - 병합 방식은 merge/squash/rebase 만 받는다.
-  - 틀린 값이 하나라도 있으면 그 항목을 통째로 「거부」로 센다.
-- 받은 브랜치가 바뀌면 항목마다 자동 병합의 정책 시각을 옮긴다.
-  - 「구성 묶음 가져오기 — …」로 알린다.
-  - 자동 병합은 `.claude/rules/issue-auto-merge.md` 에 있다.
+대상 프로젝트는 `IssueProjects.mergeProjects` 로 합친다(TC-026 R1).
+
+프로젝트 설정은 개발/배포 브랜치와 병합 방식만 싣는다.
+
+- 싣는 곳은 `settings.projectSettings` 다.
+- 코드: `IssueProjects.branchSettings`
+
+가져올 때는 대상 프로젝트를 합친 **뒤에** 프로젝트 설정을 받는다.
+코드는 `mergeBranchSettings` 다.
+
+- 대상 프로젝트이고 원격에 있는 브랜치만 받는다.
+- 병합 방식은 merge/squash/rebase 만 받는다.
+- 틀린 값이 하나라도 있으면 그 항목을 통째로 「거부」로 센다.
+
+받은 브랜치가 바뀌면 항목마다 자동 병합의 정책 시각을 옮긴다.
+
+- 「구성 묶음 가져오기 — …」로 알린다.
+- 자동 병합은 `.claude/rules/issue-auto-merge.md` 에 있다.
 
 ### 에이전트 설정
 
@@ -231,4 +244,9 @@ SDK 가 `mcpServers` 를 객체로 받기 때문이다.
 
 ## 시험
 
-**시험**은 `skill`, `mcp-*`, `bundle`, `agent-settings-routes` 다.
+**시험**은 아래 넷이다.
+
+- `skill`
+- `mcp-*`
+- `bundle`
+- `agent-settings-routes`
