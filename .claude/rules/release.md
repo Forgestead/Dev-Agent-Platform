@@ -12,7 +12,12 @@ paths:
 # 릴리스
 
 릴리스는 실행 파일을 빌드해 GitHub 릴리스로 올리는 일이다.
-코드는 `scripts/build.ts`, `scripts/notices.ts`, `release/`, `.github/workflows/release.yml` 에 있다.
+코드는 아래에 있다.
+
+- `scripts/build.ts`
+- `scripts/notices.ts`
+- `release/`
+- `.github/workflows/release.yml`
 
 ## 빌드
 
@@ -25,7 +30,7 @@ paths:
 ### 화면 파일 넣기
 
 **화면 파일을 실행 파일에 넣는다.**
-화면 폴더는 `server/static` 이다(`scripts/build.ts` 의 `STATIC_SOURCE`).
+화면 폴더는 `server/static` 이다. 코드에서는 `scripts/build.ts` 의 `STATIC_SOURCE` 다.
 
 1. 화면 폴더의 파일마다 `import … with { type: 'file' }` 를 쓴 모듈을 만든다.
    모듈은 `.build/static-assets.ts` 이고 git 에서 뺀다.
@@ -33,16 +38,20 @@ paths:
    진입점은 그 모듈을 `registerEmbeddedStatic` 으로 등록한 뒤 `main.ts` 를 동적으로 불러온다.
 3. 진입점을 컴파일한다.
 
-파일을 진입점으로 그냥 넘기면 Bun 이 HTML/JS 를 묶어 내용이 바뀐다(실측).
+파일을 진입점으로 그냥 넘기면 Bun 이 HTML/JS 를 묶어 내용이 바뀐다. 실측한 일이다.
 
-화면을 내주는 순서(`http/app.ts`):
+화면을 내주는 순서는 아래와 같다. 코드는 `http/app.ts` 다.
 
 1. 화면 폴더. 소스 실행이거나 `DEV_AGENT_STATIC_DIR` 일 때다.
-2. 넣은 화면(`http/embedded-static.ts`).
+2. 넣은 화면. 코드는 `http/embedded-static.ts` 다.
    - 목록에 있는 이름만 내준다.
    - ETag 는 내용 해시다.
 
-- **화면 앱 빌드(`app/index.html`)가 없으면 실행 파일을 만들지 않는다**(`embeddedFiles`).
+넣을 때 지키는 것:
+
+- **화면 앱 빌드가 없으면 실행 파일을 만들지 않는다.**
+  - 화면 앱 빌드: `app/index.html`
+  - 코드: `embeddedFiles`
 - 빌드 부산물 `app/.vite/` 는 넣지 않는다.
 
 ### 제3자 고지
@@ -53,8 +62,9 @@ paths:
 - **빌드 메타 정보의 입력에서 실제로 묶은 패키지만**
   - 지금은 hono/drizzle-orm/claude-agent-sdk 다.
   - 설치만 된 선택 의존성은 넣지 않는다.
-- 화면 앱이 묶은 패키지(React 등)
-  - 화면 빌드가 남긴 `app/.vite/license.json` 에서 읽는다(`webNotices`).
+- 화면 앱이 묶은 패키지. React 등이다.
+  - 화면 빌드가 남긴 `app/.vite/license.json` 에서 읽는다.
+  - 코드: `webNotices`
 - 화면에 넣은 외부 파일: `vendor/*` 의 LICENSE/VERSION.md
 - Bun 런타임: 구성 요소 라이선스와 LGPL 소스 주소
 
@@ -62,17 +72,20 @@ paths:
 
 ## 대상
 
-| OS      | 아키텍처 | 비고                                                |
-|---------|----------|-----------------------------------------------------|
-| Linux   | x64      | `bun-linux-x64-baseline`. AVX2 없는 CPU 에서도 돈다 |
-| Linux   | arm64    |                                                     |
-| macOS   | arm64    |                                                     |
-| macOS   | x64      |                                                     |
-| Windows | x64      | baseline                                            |
+빌드 대상은 다섯이다.
 
-- 다섯 다 이 PC 에서 교차 빌드된다(실측).
-- macOS 것은 ad-hoc 서명이 붙는다(실측).
-- 릴리스 파일 이름에는 버전을 붙이지 않는다(`dev-agent-linux-x64` 등).
+| OS      | 아키텍처 | 비고                     |
+|---------|----------|--------------------------|
+| Linux   | x64      | `bun-linux-x64-baseline` |
+| Linux   | arm64    |                          |
+| macOS   | arm64    |                          |
+| macOS   | x64      |                          |
+| Windows | x64      | baseline                 |
+
+- Linux x64 는 AVX2 없는 CPU 에서도 돈다.
+- 다섯 다 이 PC 에서 교차 빌드된다. 실측했다.
+- macOS 것은 ad-hoc 서명이 붙는다. 실측했다.
+- 릴리스 파일 이름에는 버전을 붙이지 않는다. 예: `dev-agent-linux-x64`
   `releases/latest/download/…` 주소가 바뀌지 않게 하려는 것이다.
 
 ## 릴리스 워크플로
@@ -99,17 +112,28 @@ paths:
 - `THIRD_PARTY_NOTICES.md`
 - `LICENSE.txt`, `NOTICE.txt`: 이 제품은 Apache-2.0 이라 배포할 때 함께 준다.
 
-릴리스 파일을 바꾸는 PR 과 손으로 돌릴 때(`workflow_dispatch`)는 빌드/확인까지만 한다.
+릴리스 파일을 바꾸는 PR 에서는 빌드/확인까지만 한다.
+손으로 돌릴 때도 같다. 손으로 돌리는 것은 `workflow_dispatch` 다.
 
 ## 설치 안내
 
 설치 안내는 `release/INSTALL.md` 다. 사용자용이다.
-다루는 것: 받기, SHA256, Claude Code 로그인, 실행, macOS 격리 표시, Windows PC 보호, 설정,
-옛 판에서 옮기기, systemd, 새 버전으로 바꾸기.
+다루는 것은 아래와 같다.
+
+- 받기
+- SHA256
+- Claude Code 로그인
+- 실행
+- macOS 격리 표시
+- Windows PC 보호
+- 설정
+- 옛 판에서 옮기기
+- systemd
+- 새 버전으로 바꾸기
 
 ## 서명과 공증
 
-**서명/공증은 하지 않기로 했다**(12-05).
+12-05 에 **서명/공증은 하지 않기로 했다**.
 
 - 인증서 비용이 연 $400 안팎이다.
 - 사용자가 Claude Code 를 쓰는 개발자라 첫 실행 한 단계는 안내로 넘긴다.
@@ -117,12 +141,12 @@ paths:
 첫 실행 안내:
 
 - macOS: `xattr -d com.apple.quarantine` 을 안내한다.
-  또는 터미널(`curl`)로 받게 한다. 그러면 격리 표시가 붙지 않는다.
+  또는 터미널에서 `curl` 로 받게 한다. 그러면 격리 표시가 붙지 않는다.
 - Windows: 「추가 정보 → 실행」을 안내한다.
 
 나중에 서명한다면 알아 둘 것:
 
-- 하드닝 런타임(`--options runtime`)은 공증 조건이다.
+- 하드닝 런타임은 공증 조건이다. 옵션은 `--options runtime` 이다.
 - 여기서 엔타이틀먼트 `com.apple.security.cs.allow-jit` 이 빠지면 앱은 뜬다.
   하지만 JIT 이 조용히 꺼져 약 17배 느려진다.
 - 이 문제는 `--check` 로는 안 잡힌다.
@@ -135,6 +159,7 @@ macOS/Windows 의 서비스 등록 파일은 아직 없다.
 
 **실행 파일 크기** 때문에 Claude Code 를 내장하지 않는다.
 
-- Claude Code 실행 파일을 내장하면 456MB 가 된다. 그 파일 하나가 410MB 다(실측).
-- 대신 사용자가 설치한 Claude Code 를 가리킨다(`pathToClaudeCodeExecutable`).
+- Claude Code 실행 파일을 내장하면 456MB 가 된다.
+- 그 파일 하나가 410MB 다. 실측했다.
+- 대신 사용자가 설치한 Claude Code 를 가리킨다. 코드: `pathToClaudeCodeExecutable`
 - 이렇게 하면 62~95MB 다.
