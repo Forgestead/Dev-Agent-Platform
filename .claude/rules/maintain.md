@@ -13,14 +13,15 @@ paths:
 
 플랫폼 자체를 고치려고 터미널에서 Claude Code 를 켜던 일을 화면 안으로 옮긴 것이다.
 
-- `MaintainService` 가 **이 소스 저장소를 작업 디렉터리로** 세션을 돌린다.
-- 세션은 수정 단계, 출처 `maintain` 이다.
-- 그래서 이 저장소의 CLAUDE.md 가 그 세션에도 읽힌다.
+`MaintainService` 가 **이 소스 저장소를 작업 디렉터리로** 세션을 돌린다.
+세션은 수정 단계, 출처 `maintain` 이다.
+그래서 이 저장소의 CLAUDE.md 가 그 세션에도 읽힌다.
+
 - worktree 가 없다. 그래서 한 번에 한 요청만 돈다.
-- 대화(`maintain_turn.thread_id`)마다 세션 하나를 이어 쓴다.
+- 대화마다 세션 하나를 이어 쓴다. 대화는 `maintain_turn.thread_id` 다.
 - 이벤트 버스를 함께 쓴다. 세션 id 는 20억 + 차례 id 다.
 - 화면 API 는 `http/maintain-routes.ts` 다.
-- 설정은 `config/maintain.ts`(`MAINTAIN_*`)다.
+- 설정은 `config/maintain.ts` 에 있고, 이름은 `MAINTAIN_*` 다.
 
 ## push 와 재시작
 
@@ -32,23 +33,28 @@ paths:
   - 이어 하려면 「이어서 진행해 줘」로 같은 세션을 재개한다.
 - push: 사람이 본 뒤 올린다.
 
-엔진은 출처가 `maintain` 이면 아래처럼 한다(`agent/claude/tools.ts`).
+엔진은 출처가 `maintain` 이면 아래처럼 한다.
 
+- 코드: `agent/claude/tools.ts`.
 - `git push` 를 막는다.
-- 로컬 API 일부(`MAINTAIN_DENIED_APIS`) 호출을 막는다.
+- 로컬 API 일부의 호출을 막는다. 목록은 `MAINTAIN_DENIED_APIS` 다.
 - 사용자 MCP 를 싣지 않는다.
 
 창의 버튼은 아래를 부른다.
 
-| 버튼            | 하는 일                                                                 |
-|-----------------|-------------------------------------------------------------------------|
-| 「푸시」        | `MaintainService.push()`. `git push -u origin <현재 브랜치>`, 강제 없음 |
-| 「재시작 적용」 | `/api/system/restart`. `busy` 에 플랫폼 관리 요청이 포함된다            |
+| 버튼            | 부르는 것                |
+|-----------------|--------------------------|
+| 「푸시」        | `MaintainService.push()` |
+| 「재시작 적용」 | `/api/system/restart`    |
+
+- 「푸시」는 `git push -u origin <현재 브랜치>` 를 돌린다. 강제는 없다.
+- 「재시작 적용」의 `busy` 에는 플랫폼 관리 요청이 포함된다.
 
 ## 켜지는 조건
 
-소스 저장소로 판별되면 켜진다(`maintain/maintain.ts` 의 `isSourceRepo`).
+소스 저장소로 판별되면 켜진다.
 
+- 코드: `maintain/maintain.ts` 의 `isSourceRepo`.
 - 판별 기준은 `.git` 과 `server/src/main.ts` 가 있는 것이다.
 - `MAINTAIN_REPO_DIR` 가 비면 **홈과 그 위 폴더**에서 찾는다.
   `bun run dev` 는 `server/` 에서 돌기 때문이다.
@@ -73,19 +79,29 @@ bun run --no-env-file --cwd web build
 - 세션은 저장소 루트에서 돈다.
   명령 앞에 `cd` 를 붙이면 허용 규칙의 접두가 달라져 거부된다.
 
+### `--no-env-file`
+
 **`--no-env-file` 없이 bun 을 허용하지 말 것.**
 
-- Bun 은 실행한 폴더의 `.env` 를 읽는다.
-- 그래서 `bun --cwd server -e 'console.log(process.env.GITHUB_TOKEN)'` 로 토큰이 세션에 들어온다(실측, PR #10 리뷰).
-- `bun run` 에 붙여도 스크립트 안에서 다시 띄운 bun 은 `.env` 를 읽는다.
-- `bun --no-env-file --cwd server test` 는 시험 실행기가 아니라 package.json 의 `test` 스크립트를 돌린다(실측, PR #23 검수).
-  - 그래서 시험은 실행기를 바로 부른다.
-  - 두 `test` 스크립트에도 `--no-env-file` 을 붙였다.
-  - `test/child-env.test.ts` 가 이를 확인한다.
+Bun 은 실행한 폴더의 `.env` 를 읽는다.
+그래서 아래 명령으로 토큰이 세션에 들어온다. PR #10 리뷰에서 실측했다.
+
+```bash
+bun --cwd server -e 'console.log(process.env.GITHUB_TOKEN)'
+```
+
+`bun run` 에 붙여도 스크립트 안에서 다시 띄운 bun 은 `.env` 를 읽는다.
+
+`bun --no-env-file --cwd server test` 는 시험 실행기를 돌리지 않는다.
+package.json 의 `test` 스크립트를 돌린다. PR #23 검수에서 실측했다.
+
+- 그래서 시험은 실행기를 바로 부른다.
+- 두 `test` 스크립트에도 `--no-env-file` 을 붙였다.
+- `test/child-env.test.ts` 가 이를 확인한다.
 
 ## 금지 목록의 한계
 
-**금지 목록(`MAINTAIN_DENIED_APIS`)은 명령 글자를 맞추는 것이라 완전하지 않다.**
+**금지 목록 `MAINTAIN_DENIED_APIS` 는 명령 글자를 맞추는 것이라 완전하지 않다.**
 아래 방법으로 빠져나갈 수 있다.
 
 - 퍼센트 인코딩. `/api/mcp%2Dservers` 를 Hono 가 풀어 라우팅한다.
@@ -97,7 +113,7 @@ bun run --no-env-file --cwd web build
 
 ## 프롬프트
 
-프롬프트(`maintain/prompts.ts`)는 아래처럼 안내한다.
+프롬프트는 `maintain/prompts.ts` 에 있고, 아래처럼 안내한다.
 
 - 떠 있는 플랫폼은 `server/` 를 Bun 으로 실행한 것이다.
 - `server/` 확인 명령:
@@ -111,29 +127,38 @@ bun run --no-env-file --cwd web build
 
 ## 「재시작 적용」 판정
 
-「재시작 적용」을 띄울지는 `/api/maintain/status` 의 `builtAt`, `restartNeeded` 로 정한다(`platform/running-build.ts`).
+「재시작 적용」을 띄울지는 `/api/maintain/status` 의 두 값으로 정한다.
+
+- 값: `builtAt`, `restartNeeded`.
+- 코드: `platform/running-build.ts`.
+
 아래 둘을 모두 만족하면 띄운다.
 
-1. 감시자가 있다(`DEV_AGENT_RUN_MODE=systemd`).
+1. 감시자가 있다. 기준은 `DEV_AGENT_RUN_MODE=systemd` 다.
    없으면 「재시작」이 거부되니 띄우지 않는다.
 2. 띄운 뒤 프로그램이 바뀌었다.
 
 프로그램이 바뀌었는지는 실행 방식에 따라 다르게 본다.
 
-| 실행 방식      | 바뀌었다고 보는 경우                                                       |
-|----------------|----------------------------------------------------------------------------|
-| 실행 파일로 돎 | 그 파일의 번호, 크기, 고친 시각이 띄울 때와 다르다                         |
-| 소스로 돎      | `server/src` 의 코드와 글로 불러오는 파일 중 가장 늦게 고친 것이 띄운 뒤다 |
+| 실행 방식      | 바뀌었다고 보는 경우                                       |
+|----------------|------------------------------------------------------------|
+| 실행 파일로 돎 | 그 파일의 번호, 크기, 고친 시각이 띄울 때와 다르다         |
+| 소스로 돎      | `server/src` 에서 가장 늦게 고친 파일이 띄운 뒤에 고쳐졌다 |
 
 - 실행 파일은 시각만 보면 안 된다.
   `mv`, `cp -p` 로 넣은 옛 시각의 새 파일을 놓친다.
-- 글로 불러오는 파일은 `.ts`, `.sql`, `.template`, `.json` 이다.
+- 소스로 돌 때 보는 파일은 `server/src` 의 코드와 글로 불러오는 파일이다.
+- 글로 불러오는 파일의 확장자:
+  - `.ts`
+  - `.sql`
+  - `.template`
+  - `.json`
 
 ## git 과 Origin 확인
 
 - 상태 조회 git 은 `GIT_OPTIONAL_LOCKS=0` 으로 돌린다.
   세션의 git 작업과 인덱스 잠금을 다투지 않게 하려는 것이다.
-- 이슈 에이전트의 실행 차단 설정(`HARDENING`)은 쓰지 않는다.
+- 이슈 에이전트의 실행 차단 설정 `HARDENING` 은 쓰지 않는다.
   사용자의 저장소이고, 푸시가 사용자의 훅과 ssh 를 써야 하기 때문이다.
 - 상태를 바꾸는 API 는 공통 Origin 확인을 받는다.
   - 대상: `POST /api/maintain`, `…/:id/abort`, `/push`.
@@ -159,6 +184,8 @@ bun run --no-env-file --cwd web build
 
 **시험**은 `maintain` 이다. 실제 git 저장소와 bare 원격을 쓴다.
 
+## `bun run maintain:smoke`
+
 **`bun run maintain:smoke`** 는 임시 소스 저장소에서 실제로 돌린다.
 임시 소스 저장소는 작은 git 저장소와 bare 원격이다.
 엔진의 출처 규칙이나 스킬 주입을 고쳤으면 돌린다.
@@ -171,4 +198,4 @@ bun run --no-env-file --cwd web build
 - 창의 「푸시」 버튼.
 - 중단.
 
-토큰을 쓰므로 CI 에는 없다(1~3분).
+토큰을 쓰므로 CI 에는 없다. 1~3분 걸린다.
