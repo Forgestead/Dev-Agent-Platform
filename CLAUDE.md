@@ -69,12 +69,6 @@
 - `boot/legacy-env.ts` 가 더 읽지 않는 키를 이름만 모아 기동 로그로 알린다: `GITLAB_*` 는 `.env` 와 OS 환경변수 양쪽, `DB_*`·`SPRING_DATASOURCE_*` 는 `.env` 에서만(`DB_URL` 같은 이름은 다른 프로젝트가 셸에 흔히 내보내 둔다). 설치 점검의 옛 설정 키 항목(`ops/doctor.ts` 의 `legacyEnvCheck`)도 같은 목록을 보여 준다.
 - **필수 설정에 기본값 없는 자리를 만들지 않는다** — 설정 없이 첫 기동이 실패한다.
 
-### 재시작·종료 (`http/system-routes.ts`)
-
-- 「재시작」= 종료 코드 10(`EXIT_RESTART` — 감시자 systemd 의 `Restart=on-failure` 가 다시 띄운다), 「종료」= 0(다시 뜨지 않는다). 감시자는 `DEV_AGENT_RUN_MODE=systemd`(`platform/run-mode.ts`)일 때만 있다고 보고, 없으면 재시작을 거부한다(`bun run dev`·실행 파일을 직접 띄운 것). 작업 중인 세션이 있으면 거부(`force=true` 로 강행).
-- **재시작은 이슈 세션이 확인 대기(DESIGN_WAIT/REVIEW_WAIT/MERGE_WAIT)나 CI_WAIT 일 때만.** 작업 중(ANALYZING/FIXING/VERIFYING/PUSHING) 재시작하면 그 세션은 FAILED 처리된다(기동 때 `services.start()` 가 닫는다). PR 단계는 PR 이 살아 있으니 실패로 닫지 않는다: CI_WAIT·MERGE_WAIT 는 그대로 잇고, PR_REVIEWING(PR 리뷰 중 — 읽기 전용이라 남은 것이 없다)은 CI 표시를 pending 으로 돌려 CI_WAIT 로(첫 확인이 병합·닫힘·남의 커밋을 본 뒤에야 다시 리뷰한다, 판정을 이미 적은 head 는 다시 리뷰하지 않는다), PR_FIXING 은 안 올린 변경 목록을 까닭에 적어 MERGE_WAIT 로(작업트리는 남긴다, `reasonRestart`), MERGING 은 MERGE_WAIT(`REASON_MERGE_UNKNOWN` 「재시작으로 병합 결과를 모름」)로 돌리고 다음 확인이 병합 여부를 본다(병합 시도 기록이 DB 에 있어 그 head 로 병합돼 있으면 시도한 쪽의 병합으로 적는다 — `merge_attempt_kind` 가 auto 면 자동 병합, 아니면 사람 버튼. 아래 이슈 에이전트의 「PR 뒤 자동화」). `busy` 는 작업 줄에서 돌고 있는 세션만 세므로(`busySessionIds`) 쉬는 CI_WAIT·MERGE_WAIT 는 재시작을 막지 않는다. 확인: `GET http://127.0.0.1:8777/api/issues`.
-- 응답이 나간 뒤(0.4초) `main` 의 정리(메신저 수신 루프 → 서버 → DB)를 거쳐 끝낸다 — 라우트는 `main` 이 넘긴 `exit` 만 부른다(`createServices` 밖에서 붙인다). 연타해도 한 번만. **정리가 실패하거나 멈춰도 요청한 코드로 끝낸다**(`boot/shutdown.ts` 의 `makeShutdown`: 단계마다 감싸고, 15초 상한, 종료 API 와 신호가 겹쳐도 한 번) — 「종료」(0)가 처리되지 않은 거부로 1 이 되면 systemd 가 다시 띄운다(Bun 은 처리되지 않은 거부가 있으면 1 로 끝난다, 실측). systemd 유닛은 `release/dev-agent.service`.
-
 ### 설치 점검 (`ops/doctor.ts`·`ops/github-check.ts`, `http/doctor-routes.ts`)
 
 - `GET /api/system/doctor`(60초 캐시 `DOCTOR_TTL_MS`, 토큰 없음). 응답은 `status·fail·warn·total·checks·envFile`, 항목 `key·name·status·detail·hint?` — 고칠 것이 없으면 `hint` 키를 넣지 않는다(화면이 그것으로 한 줄 접기를 정한다). 항목 순서: runtime·db·agent·login·git·messenger·github·review·legacyEnv·workdir·node, Windows 는 bash.
