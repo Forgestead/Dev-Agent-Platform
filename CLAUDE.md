@@ -1,13 +1,39 @@
-# Dev Agent — Claude 작업 가이드
+# Dev Agent - Claude 작업 가이드
 
-**Dev Agent** 는 로컬에서 도는 에이전트 운용 플랫폼이다: GitHub 이슈 수정 에이전트 + 메신저 봇(선택, `MessengerPort` 어댑터) + 질의·루틴 + 작업 공간 + 플랫폼 관리를 한 프로그램에 담았다. 제품 이름은 Dev Agent 하나만 쓴다(실행 파일 이름 `dev-agent`).
-이 문서는 이 저장소에서 작업하는 Claude(및 사람)가 먼저 알아야 할 것만 적는다. 상세는 `README.md`, 사용자용 설치 안내는 `server/release/INSTALL.md`.
+**Dev Agent** 는 로컬에서 도는 에이전트 운용 플랫폼이다: GitHub 이슈 수정 에이전트 + 메신저 봇(선택,
+`MessengerPort` 어댑터) + 질의/루틴 + 작업 공간 + 플랫폼 관리를 한 프로그램에 담았다.
+제품 이름은 Dev Agent 하나만 쓴다(실행 파일 이름 `dev-agent`).
+이 문서는 이 저장소에서 작업하는 Claude(및 사람)가 먼저 알아야 할 것만 적는다.
+상세는 `README.md`, 사용자용 설치 안내는 `server/release/INSTALL.md`.
 
-- **스택**: TypeScript · Bun · Hono, DB 는 SQLite(홈 폴더의 파일 하나), 에이전트 엔진은 Claude Agent SDK. 목적은 설치형 제품의 품질이다: JDK·DB 서버 없이 실행 파일 하나로 설치, 빠른 기동. 화면은 화면 앱(`web/`, React·Vite) 하나다 — 상단바·탭 전환과 여섯 화면을 한 문서에 모두 그린다(아래 화면 절). 계획과 작업 목록은 조직 프로젝트 「Dev Agent 스택 전환」(비공개)에 있다.
-- **LLM 호출**은 전부 Claude Agent SDK 로 이 PC 에 설치된 **Claude Code** 를 띄운다(구독 로그인이 기본 — 환경에 `ANTHROPIC_API_KEY` 가 있으면 그것으로도 돈다. 플랫폼 설정에는 API 키가 없다, `agent/claude/sdk-agent.ts`). 코딩은 저장소 worktree 에서 세션을 만들거나 이어 쓴다(`resume`).
-- **경로 표기**: 백엔드는 `server/`, 화면 앱은 `web/` 에 있다. 이 문서에서 `static/…` 은 `server/static/…`(고정해 둔 vendor 와 화면 앱 빌드 결과 `app/`), `test/…`·`scripts/…`·`release/…` 은 `server/` 아래, 그 밖의 `…/….ts` 는 `server/src/` 기준이다. `web/…` 은 화면 앱. 저장소 루트의 것은 `web/`·`e2e/`·`.github/`·`docs/`·`.env.example`.
+- **스택**: TypeScript, Bun, Hono, DB 는 SQLite(홈 폴더의 파일 하나),
+  에이전트 엔진은 Claude Agent SDK. 목적은 설치형 제품의 품질이다: JDK/DB 서버 없이 실행 파일 하나로 설치, 빠른 기동.
+  화면은 화면 앱(`web/`, React/Vite) 하나다 - 상단바/탭 전환과 여섯 화면을 한 문서에 모두 그린다(아래 화면 절).
+  계획과 작업 목록은 조직 프로젝트 「Dev Agent 스택 전환」(비공개)에 있다.
+- **LLM 호출**은 전부 Claude Agent SDK 로 이 PC 에 설치된 **Claude Code** 를 띄운다(구독 로그인이 기본 - 환경에
+  `ANTHROPIC_API_KEY` 가 있으면 그것으로도 돈다.
+  플랫폼 설정에는 API 키가 없다, `agent/claude/sdk-agent.ts`).
+  코딩은 저장소 worktree 에서 세션을 만들거나 이어 쓴다(`resume`).
+- **경로 표기**: 백엔드는 `server/`, 화면 앱은 `web/` 에 있다.
+  이 문서에서 `static/…` 은 `server/static/…`(고정해 둔 vendor 와 화면 앱 빌드 결과 `app/`), `test/…`, `scripts/…`,
+  `release/…` 은 `server/` 아래, 그 밖의 `…/….ts` 는 `server/src/` 기준이다.
+  `web/…` 은 화면 앱.
+  저장소 루트의 것은 `web/`, `e2e/`, `.github/`, `docs/`, `.env.example`.
 
-**포트-어댑터 구조**: 코어는 포트만 의존한다 — `messenger/port.ts`(`MessengerPort`: 자기 대화 받기·보내기·선택 버튼만 — 방 목록·다른 방 읽기·그룹 전송 없음. 알림 유형 켜고 끄기는 코어 `messenger/messenger-service.ts`), `agent/coding-agent.ts`(`CodingAgent`). 구현체는 메신저 없음(`NO_MESSENGER_PORT`, 기본)·`messenger/telegram/`(Telegram 봇 1:1 대화)·`agent/claude/`(Agent SDK) 에만 있고, **조립(`boot/services.ts`) 한 곳**이 `PLATFORM_MESSENGER` 값으로 고른다(코딩 에이전트 구현체는 하나뿐이라 `PLATFORM_CODING_AGENT` 는 읽지 않는다). **기능 코드(issue/research/workspace/maintain/command/http)에서 어댑터(`agent/claude/*`, 메신저 어댑터)를 직접 가져오지 말 것.** **메신저의 사용자·메시지 id 는 어댑터가 정하는 문자열**이다(Slack `ts`, Discord snowflake 등): 코어는 같은지만 비교한다. `receiveSelf` 는 자기 대화의 새 글을 시간순으로 돌려주고 글마다 `cursorAfter` 를 준다(코어는 커서를 해석하지 않고 `bot_setting.messenger_cursor.<provider>` 에 저장만 한다). 새 메신저/코딩 에이전트는 포트 구현 + 조립에서 고르기. 모든 포트는 `health()`(즉시 응답, 호출 없음, `platform/port-health.ts` 의 `PortHealth`·`CallStats`)를 구현해야 하고 코딩 에이전트 포트는 토큰 없는 `selfTest()` 도 — 설정 탭 「시스템」 구획의 "연동" 카드(`http/platform-routes.ts`: `GET /api/platform`, `POST /api/platform/test?port=`)가 이를 보여 준다. 구현체 전환·자격증명은 화면에 두지 않는다(.env + 재시작).
+**포트-어댑터 구조**: 코어는 포트만 의존한다 - `messenger/port.ts`(`MessengerPort`: 자기 대화 받기/보내기/선택 버튼만 - 방 목록/다른 방 읽기/그룹 전송 없음.
+알림 유형 켜고 끄기는 코어 `messenger/messenger-service.ts`), `agent/coding-agent.ts`(`CodingAgent`).
+구현체는 메신저 없음(`NO_MESSENGER_PORT`, 기본)/`messenger/telegram/`(Telegram 봇 1:1 대화)/`agent/claude/`(Agent
+SDK) 에만 있고, **조립(`boot/services.ts`) 한 곳**이 `PLATFORM_MESSENGER` 값으로 고른다(코딩 에이전트 구현체는 하나뿐이라
+`PLATFORM_CODING_AGENT` 는 읽지 않는다).
+**기능 코드(issue/research/workspace/maintain/command/http)에서 어댑터(`agent/claude/*`,
+메신저 어댑터)를 직접 가져오지 말 것.** **메신저의 사용자/메시지 id 는 어댑터가 정하는 문자열**이다(Slack `ts`, Discord snowflake 등): 코어는 같은지만 비교한다.
+`receiveSelf` 는 자기 대화의 새 글을 시간순으로 돌려주고 글마다 `cursorAfter` 를 준다(코어는 커서를 해석하지 않고
+`bot_setting.messenger_cursor.<provider>` 에 저장만 한다).
+새 메신저/코딩 에이전트는 포트 구현 + 조립에서 고르기.
+모든 포트는 `health()`(즉시 응답, 호출 없음, `platform/port-health.ts` 의 `PortHealth`,
+`CallStats`)를 구현해야 하고 코딩 에이전트 포트는 토큰 없는 `selfTest()` 도 - 설정 탭 「시스템」 구획의 "연동"
+카드(`http/platform-routes.ts`: `GET /api/platform`, `POST /api/platform/test?port=`)가 이를 보여 준다.
+구현체 전환/자격증명은 화면에 두지 않는다(.env + 재시작).
 
 ## 한눈에
 
