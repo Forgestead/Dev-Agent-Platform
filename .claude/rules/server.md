@@ -12,9 +12,13 @@ paths:
 `server/` 에서 `bun install` 뒤 `bun run dev` 로 띄운다.
 
 - 포트는 `ADMIN_PORT` 이고 기본값은 8777 이다.
-- 127.0.0.1 에만 붙는다(`http/listen.ts`).
+- 127.0.0.1 에만 붙는다.
+  - 코드: `http/listen.ts`
 - 홈은 실행한 현재 디렉터리다. `bun run dev` 면 `server/` 다.
-- 홈에 `.env`, `dev-agent.db`, `logs/` 가 생긴다. 모두 git 제외다.
+- 홈에 생기는 것은 아래 셋이다. 모두 git 제외다.
+  - `.env`
+  - `dev-agent.db`
+  - `logs/`
 
 ### 화면 파일
 
@@ -27,9 +31,12 @@ paths:
 2. 이어서 `bun run build` 를 돌린다.
 3. 결과는 `server/static/app` 에 생긴다. git 제외다.
 
+빌드 결과와 화면 주소의 관계는 이렇다.
+
 - 빌드 결과가 없으면 화면 주소가 빌드 안내 503 을 낸다.
 - 빌드한 실행 파일에는 화면 파일이 들어 있다.
-  화면 폴더가 없으면 실행 파일에 넣은 화면을 내준다(`.claude/rules/release.md`).
+  화면 폴더가 없으면 실행 파일에 넣은 화면을 내준다.
+  - 자세한 것: `.claude/rules/release.md`
 
 ### Bun 버전
 
@@ -40,26 +47,31 @@ paths:
 
 실행 방식은 둘이다.
 
-| 어디서  | 띄우는 법                                   |
-|---------|---------------------------------------------|
-| 서버    | systemd 유닛(`release/dev-agent.service`)   |
-| 개발 PC | `bun run dev` 또는 실행 파일을 직접 띄운 것 |
+| 어디서  | 띄우는 법                         |
+|---------|-----------------------------------|
+| 서버    | systemd 유닛                      |
+| 개발 PC | `bun run dev` 또는 실행 파일 직접 |
 
+- systemd 유닛 파일은 `release/dev-agent.service` 다.
 - systemd 유닛은 `DEV_AGENT_RUN_MODE=systemd` 로 띄운다.
 - 개발 PC 는 감시자가 없어 화면의 「재시작」은 거부된다.
 - 고친 코드는 다시 띄워야 반영된다.
-  화면 파일은 예외다(`.claude/rules/web.md`).
+  화면 파일은 예외다. 자세한 것은 `.claude/rules/web.md` 에 있다.
 
 ### 설정
 
-- 설정은 `.env` 와 코드의 기본값(`config/`)으로 이뤄진다.
+설정은 `.env` 와 코드의 기본값으로 이뤄진다.
+코드의 기본값은 `config/` 에 있다.
+
 - `.env` 에는 비밀값이 들어가며 git 제외다.
 - 예시는 저장소 루트의 `.env.example` 이다.
 - **토큰/비밀번호는 절대 커밋하지 않는다.**
 
 ### 로그
 
-로그는 한 줄(`log.ts`)을 표준 출력과 홈의 `logs/dev-agent.log` 에 함께 남긴다.
+코드: `log.ts`
+
+로그는 한 줄을 표준 출력과 홈의 `logs/dev-agent.log` 에 함께 남긴다.
 수준 설정은 없다.
 
 - 파일에는 `log.*` 로 낸 줄이 간다.
@@ -67,10 +79,10 @@ paths:
   그래서 `log` 만 가져다 쓰는 시험은 파일을 만들지 않는다.
 - **줄마다 열고-붙이고-닫는다.**
   파일 손잡이를 쥐고 있으면 Windows 에서 두 가지가 막힌다.
-  - 돌려 쓰기(이름 바꾸기)
+  - 돌려 쓰기, 곧 이름 바꾸기
   - `--check` 의 임시 홈 지우기
 
-돌려 쓰기는 이렇게 한다.
+#### 돌려 쓰기
 
 - 다음 줄로 10MB 를 넘게 되면 `.1`~`.5` 로 밀고 가장 오래된 것을 지운다.
 - 기동 때도 크기를 본다.
@@ -78,7 +90,7 @@ paths:
   그래서 도중에 실패해도 지금 파일은 그대로다.
   다시 해도 옛 파일을 더 지우지 않는다.
 
-실패하면 이렇게 한다.
+#### 실패했을 때
 
 | 실패                      | 처리                                           |
 |---------------------------|------------------------------------------------|
@@ -91,11 +103,13 @@ paths:
   - 60초마다 다시 해 본다.
   - 성공한 뒤에 다시 실패하면 다시 경고한다.
 
-처리되지 않은 오류는 이렇게 남긴다.
+#### 처리되지 않은 오류
 
-- 대상은 `uncaughtException`, `unhandledRejection` 이다.
-- `main.ts` 의 `fatal` 이 스택을 `log.error` 로 남긴 뒤 1 로 끝낸다.
-- 처리기가 없을 때의 Bun 도 1 로 끝낸다(실측). 종료 코드는 그대로다.
+대상은 `uncaughtException`, `unhandledRejection` 이다.
+`main.ts` 의 `fatal` 이 스택을 `log.error` 로 남긴 뒤 1 로 끝낸다.
+
+- 처리기가 없을 때의 Bun 도 1 로 끝낸다. 실측이다.
+  그래서 종료 코드는 그대로다.
 - 그 밖에 Bun 이 직접 표준 오류에 내는 것은 파일에 가지 않는다.
 
 ## 확인
@@ -114,27 +128,28 @@ paths:
 1. 임시 홈에서 첫 기동을 한다. 설정 틀과 DB 를 만든다.
 2. 빈 포트로 띄운다.
 3. 상태 API 를 스스로 불러 본다.
-4. 첫 화면(`/` -> `/home`, 화면 앱의 첫 문서)을 스스로 불러 본다.
+4. 첫 화면을 스스로 불러 본다. `/` -> `/home`, 곧 화면 앱의 첫 문서다.
 5. 로그 파일에 한 줄을 써 본다.
 
 실행한 폴더에는 아무것도 남기지 않는다.
 
 ### 실제 Claude Code 로 도는 확인
 
-실제 Claude Code(haiku)로 돈다.
+실제 Claude Code 의 haiku 로 돈다.
 토큰을 쓰므로 CI 에는 없다.
 로그인된 Claude Code 가 필요하다.
 
-| 고친 것                                         | 돌릴 명령                           |
-|-------------------------------------------------|-------------------------------------|
-| 에이전트 엔진, SDK 버전                         | `bun run engine:smoke [시험 이름…]` |
-| PR 리뷰(감지기/격리/권한), **Claude Code 올림** | `bun run engine:smoke review`       |
-| 이슈 에이전트 흐름                              | `bun run issue:smoke`               |
-| 질의 흐름                                       | `bun run research:smoke`            |
-| 작업 공간 흐름                                  | `bun run workspace:smoke`           |
-| 플랫폼 관리, 스킬 주입                          | `bun run maintain:smoke`            |
+| 고친 것                       | 돌릴 명령                           |
+|-------------------------------|-------------------------------------|
+| 에이전트 엔진, SDK 버전       | `bun run engine:smoke [시험 이름…]` |
+| PR 리뷰, **Claude Code 올림** | `bun run engine:smoke review`       |
+| 이슈 에이전트 흐름            | `bun run issue:smoke`               |
+| 질의 흐름                     | `bun run research:smoke`            |
+| 작업 공간 흐름                | `bun run workspace:smoke`           |
+| 플랫폼 관리, 스킬 주입        | `bun run maintain:smoke`            |
 
 - `engine:smoke` 는 임시 저장소에서 haiku 를 돌린다.
+- PR 리뷰는 감지기/격리/권한을 말한다.
 - `engine:smoke review` 는 1분 안팎, $0.02 안팎이 든다.
 - 이슈 에이전트 흐름은 상태 기계/git/화면 API/기동 조립을 말한다.
 - 각 흐름은 `.claude/rules/` 의 issue-agent, research, workspace, maintain 문서에 있다.
@@ -144,8 +159,8 @@ paths:
 ### 파일과 열기
 
 DB 는 홈 폴더의 `dev-agent.db` 파일 하나다.
+WAL 모드라 실행 중에는 옆에 `-wal`, `-shm` 이 생긴다.
 
-- WAL 모드라 실행 중에는 옆에 `-wal`, `-shm` 이 생긴다.
 - 기동 때 `db/database.ts` 의 `openDatabase` 가 연다. 없으면 만든다.
 - 열면서 마이그레이션을 적용한다.
 - 상태 API 의 `db` 는 `embedded` 다. 화면은 「내장」으로 보여 준다.
@@ -169,7 +184,8 @@ DB 는 홈 폴더의 `dev-agent.db` 파일 하나다.
   - 테스트 이름: 「schema.ts 를 고치고 만들지 않은 마이그레이션이 없다」
   - drizzle-kit 으로 마지막 스냅샷과 비교한다.
 - **이미 병합된 마이그레이션 파일은 고치거나 지우지 않는다.**
-  - 적용 여부를 이름으로만 보기 때문이다(`schema_migration` 테이블).
+  - 적용 여부를 이름으로만 보기 때문이다.
+  - 이름은 `schema_migration` 테이블에 남는다.
   - 고칠 것이 있으면 새 마이그레이션을 더한다.
 
 ### 마이그레이션 적용
@@ -192,7 +208,9 @@ drizzle 의 `migrate()` 는 쓰지 않는다.
 
 ### 기동 순서
 
-**기동 순서는 포트 -> DB 다**(`main.ts`).
+코드: `main.ts`
+
+**기동 순서는 포트 -> DB 다.**
 **이 순서를 바꾸지 말 것.**
 
 - 같은 홈에서 이미 도는 인스턴스가 있으면 포트에서 멈춘다.
@@ -201,24 +219,28 @@ drizzle 의 `migrate()` 는 쓰지 않는다.
 
 ### 형식
 
-| 값      | 형식                                                       |
-|---------|------------------------------------------------------------|
-| 시각    | 밀리초 정수. 코드에서 `Date`, API 응답에서 ISO 문자열 `…Z` |
-| 참/거짓 | 0/1                                                        |
-| 글 길이 | DB 에 제한을 두지 않는다                                   |
-| id      | AUTOINCREMENT. 지운 번호를 다시 쓰지 않는다                |
+| 값      | 형식                                        |
+|---------|---------------------------------------------|
+| 시각    | 밀리초 정수                                 |
+| 참/거짓 | 0/1                                         |
+| 글 길이 | DB 에 제한을 두지 않는다                    |
+| id      | AUTOINCREMENT. 지운 번호를 다시 쓰지 않는다 |
 
-테이블/컬럼 이름은 옛 판(2.x)과 같다.
-데이터 이전 도구가 그대로 옮기기 때문이다.
+- 시각은 코드에서 `Date` 로, API 응답에서 ISO 문자열 `…Z` 로 다룬다.
+- 테이블/컬럼 이름은 옛 판 2.x 와 같다.
+  데이터 이전 도구가 그대로 옮기기 때문이다.
 
 ### macOS 의 SQLite
 
 **macOS 에서는 `bun:sqlite` 가 OS 의 SQLite 를 쓴다.**
+실측 근거는 컴파일 옵션에 있는 `BUG_COMPATIBLE_20160819`, `ENABLE_SQLLOG` 다.
 
-- 실측 근거: 컴파일 옵션에 `BUG_COMPATIBLE_20160819`, `ENABLE_SQLLOG` 가 있다.
-- 그래서 SQLite 버전이 사용자의 macOS 버전을 따른다. macOS 13 은 3.39 다.
+그래서 SQLite 버전이 사용자의 macOS 버전을 따른다.
+macOS 13 은 3.39 다.
+
 - 스키마/질의에 새 SQL 기능을 쓰기 전에 도입 버전을 확인한다.
-- 시각 기본값에 `unixepoch('subsec')`(3.42) 대신 `julianday` 식을 쓴 이유다.
+- 시각 기본값에 `unixepoch('subsec')` 대신 `julianday` 식을 쓴 이유다.
+  `unixepoch('subsec')` 는 3.42 에 들어왔다.
 - macOS 에서는 정상 종료 뒤에도 `-wal`, `-shm` 파일이 남는다.
   Apple 판의 동작이며 문제가 아니다.
 
@@ -229,14 +251,14 @@ drizzle 의 `migrate()` 는 쓰지 않는다.
 
 - 앱을 끄고 `dev-agent.db` 를 복사한다.
 - 실행 중이면 `sqlite3 dev-agent.db ".backup 사본.db"` 를 쓴다.
-- 코드에서는 `db/migrate.ts` 의 `snapshot`(`VACUUM INTO`)을 쓴다.
+- 코드에서는 `db/migrate.ts` 의 `snapshot` 을 쓴다. `VACUUM INTO` 로 뜬다.
 
 ### 연결 쓰기
 
 - 기능 코드는 `AppDatabase.db` 를 쓴다. Drizzle 로 형식이 붙은 질의다.
-- `sqlite`(원본 연결)는 아래에만 쓴다.
+- 원본 연결 `sqlite` 는 아래에만 쓴다.
   - 마이그레이션, 사본, 닫기
-  - 데이터 이전(`importer/`, `.claude/rules/importer.md`)
+  - 데이터 이전: `importer/`, 자세한 것은 `.claude/rules/importer.md`
 - 테스트는 `openMemoryDatabase()` 를 쓴다.
 
 ### 문장 정리
@@ -255,12 +277,15 @@ Drizzle 은 질의마다 `prepare` 를 부르고 정리하지 않는다.
 - Drizzle 에 원본 연결을 직접 넘기지 말 것.
 - Drizzle 의 `.prepare()` 는 쓰지 말 것. 문장을 들고 있다가 나중에 실행하는 방식이다.
 
+#### Bun 의 문장 기억
+
 **Bun 의 `sqlite.query()` 는 문장을 20개까지만 기억한다.**
 **그 뒤로는 기억하지도 정리하지도 않는 문장을 돌려준다.**
+근거는 `Database.MAX_QUERY_CACHE_SIZE` 와 실측이다.
 
-- 근거: `Database.MAX_QUERY_CACHE_SIZE`, 실측.
-- 예전에는 Drizzle 을 이것으로 돌렸다.
-  질의 모양이 20개를 넘는 앱에서 닫기가 "database is locked" 로 실패했다.
+예전에는 Drizzle 을 이것으로 돌렸다.
+질의 모양이 20개를 넘는 앱에서 닫기가 "database is locked" 로 실패했다.
+
 - 그래서 원본 연결의 `query()` 는 마이그레이션처럼 문장 몇 개만 쓰는 곳에만 쓴다.
 - 많이 돌릴 것은 `prepare` 한 뒤 바로 `finalize` 한다.
 - `AppDatabase.close()` 는 남은 문장이 있으면 경고를 찍는다.
@@ -280,7 +305,7 @@ Drizzle 은 질의마다 `prepare` 를 부르고 정리하지 않는다.
 ### `.env` 틀
 
 `.env` 가 없으면 `boot/env-template.ts` 가 틀(`boot/env.template`)을 만든다.
-권한은 600 이다.
+만든 파일의 권한은 600 이다.
 
 - 틀에 값이 채워진 키는 `ISSUE_ENABLED=false` 하나뿐이어야 한다.
 - 새 키는 주석이나 빈 값으로 넣는다.
@@ -295,8 +320,10 @@ Drizzle 은 질의마다 `prepare` 를 부르고 정리하지 않는다.
 | `GITLAB_*`                    | `.env` 와 OS 환경변수 양쪽 |
 | `DB_*`, `SPRING_DATASOURCE_*` | `.env` 에서만              |
 
-- `DB_*` 등을 `.env` 에서만 보는 이유: `DB_URL` 같은 이름은 다른 프로젝트가 셸에 흔히 내보내 둔다.
-- 설치 점검의 옛 설정 키 항목도 같은 목록을 보여 준다(`ops/doctor.ts` 의 `legacyEnvCheck`).
+- `DB_*` 등을 `.env` 에서만 보는 이유가 있다.
+  `DB_URL` 같은 이름은 다른 프로젝트가 셸에 흔히 내보내 둔다.
+- 설치 점검의 옛 설정 키 항목도 같은 목록을 보여 준다.
+  - 코드: `ops/doctor.ts` 의 `legacyEnvCheck`
 
 ## 코드 작업 규칙
 
@@ -311,8 +338,8 @@ Drizzle 은 질의마다 `prepare` 를 부르고 정리하지 않는다.
 **단위 테스트**는 `server/test` 에 두고 `bun test` 로 돌린다.
 
 - 상태 기계/서비스는 `test/support/` 의 하네스로 돌린다.
-  - 진짜: 저장소, 이벤트, 알림함(메모리 DB)
-  - 가짜: 외부(GitHub, git, 에이전트, 검사)만
+  - 진짜: 저장소, 이벤트, 알림함. 메모리 DB 를 쓴다.
+  - 가짜: 외부만. GitHub, git, 에이전트, 검사가 외부다.
   - 기능별 하네스는 `.claude/rules/` 의 각 기능 문서 「시험」 항목에 있다.
 - 전부 통과시킨 뒤 빌드한다.
 
@@ -332,48 +359,63 @@ Drizzle 은 질의마다 `prepare` 를 부르고 정리하지 않는다.
 
 - 상태 전이는 반드시 `IssueAgentService` 의 `#transition` 을 거친다.
   이 함수가 이벤트를 기록하고 확인 대기 세대를 올린다.
-- DB 스키마 변경은 `db/schema.ts` 를 고치고 `bun run db:generate` 를 돌린다(이 문서의 DB 절).
+- DB 스키마 변경은 `db/schema.ts` 를 고치고 `bun run db:generate` 를 돌린다.
+  자세한 것은 이 문서의 DB 절에 있다.
 
 ### 접근 보호
 
 **접근 보호는 `http/access-control.ts` 의 `checkAccess` 한 곳**이 맡는다.
 `http/app.ts` 의 `createHandler` 가 이것을 **라우터 앞**에 둔다.
 
-- 경로 표기(`/api;x/…`, `/%61pi/…`)와 무관하게 모든 요청이 지나가게 하려는 것이다.
+- 경로 표기와 무관하게 모든 요청이 지나가게 하려는 것이다.
+  - 경로 표기 예: `/api;x/…`, `/%61pi/…`
 - 그러니 Hono 미들웨어로 옮기지 말 것.
 
-검사는 둘이다.
+검사는 Host 확인과 Origin 확인, 둘이다.
 
-1. Host 확인(모든 요청)
-   - 호스트가 아래 중 하나가 아니면 403 이다.
-     - 이 PC(localhost/127.0.0.1/[::1])
-     - `ACCESS_ALLOWED_HOSTS` 의 호스트
-     - `ACCESS_ALLOWED_ORIGINS` 의 호스트
-   - DNS rebinding 으로 GET 응답을 읽어 가는 것을 막는다. 예: 작업 공간의 파일 내용.
-2. Origin 확인
-   - GET/HEAD/OPTIONS 가 아닌 요청은 경로와 무관하게 확인한다.
-   - Origin 이 루프백이거나 `ACCESS_ALLOWED_ORIGINS` 여야 한다.
-   - 그래서 **새 POST 라우트에 Origin 확인을 따로 넣지 않는다**.
-   - Origin 이 없는 요청은 통과한다. 예: curl, 세션의 로컬 API 호출.
-   - 그것도 막아야 하는 라우트만 `fromPage(req)` 를 확인한다.
-     작업 공간의 실행 전 확인 허용/거부, 요청별 되돌리기가 그렇다.
+#### 1. Host 확인
+
+모든 요청이 대상이다.
+호스트가 아래 중 하나가 아니면 403 이다.
+
+- 이 PC: localhost/127.0.0.1/[::1]
+- `ACCESS_ALLOWED_HOSTS` 의 호스트
+- `ACCESS_ALLOWED_ORIGINS` 의 호스트
+
+DNS rebinding 으로 GET 응답을 읽어 가는 것을 막는다. 예: 작업 공간의 파일 내용.
+
+#### 2. Origin 확인
+
+GET/HEAD/OPTIONS 가 아닌 요청은 경로와 무관하게 확인한다.
+Origin 이 루프백이거나 `ACCESS_ALLOWED_ORIGINS` 여야 한다.
+
+- 그래서 **새 POST 라우트에 Origin 확인을 따로 넣지 않는다**.
+- Origin 이 없는 요청은 통과한다. 예: curl, 세션의 로컬 API 호출.
+- 그것도 막아야 하는 라우트만 `fromPage(req)` 를 확인한다.
+  작업 공간의 실행 전 확인 허용/거부, 요청별 되돌리기가 그렇다.
 
 ### 자식 프로세스 환경
 
 자식 프로세스를 띄우는 코드는 환경을 `platform/child-env.ts` 의 `cleanEnv()` 로 만든다.
 `cleanEnv()` 는 앱 비밀 변수를 뺀다.
+앱이 일부러 넣는 값은 정리 뒤에 얹는다. MCP 값 등이 그렇다.
 
-- 앱이 일부러 넣는 값(MCP 값 등)은 정리 뒤에 얹는다.
-- `test/child-env.test.ts` 가 `src/`, `scripts/` 의 파일을 확인한다.
-  - 대상: Bun 의 spawn, 셸(`$`), `child_process`, Claude Agent SDK 를 쓰는 파일
-  - 확인 내용: 파일에 `cleanEnv` 가 있는지
+`test/child-env.test.ts` 가 `src/`, `scripts/` 의 파일을 확인한다.
+
+- 대상 파일은 아래 넷 중 하나를 쓰는 파일이다.
+  - Bun 의 spawn
+  - 셸 `$`
+  - `child_process`
+  - Claude Agent SDK
+- 확인 내용은 파일에 `cleanEnv` 가 있는지다.
 - 테스트는 파일에 그 이름이 있는지만 본다.
   호출마다 환경을 넘겼는지는 리뷰에서 본다.
 - Agent SDK 는 `env` 를 주지 않으면 `process.env` 를 통째로 넘긴다.
 
 ### OS 차이
 
-OS 차이는 `platform/os.ts`(`viaShell`, `shellLine`)로 다룬다.
+OS 차이는 `platform/os.ts` 로 다룬다.
+쓸 함수는 `viaShell`, `shellLine` 이다.
 `cmd /c` 를 직접 쓰지 말 것.
 
 ### 같은 경로 판정
@@ -381,23 +423,27 @@ OS 차이는 `platform/os.ts`(`viaShell`, `shellLine`)로 다룬다.
 **두 경로가 같은 곳인지는 글자로 비교하지 말고 `platform/real-path.ts` 의 `sameFile` 로 본다.**
 실제 경로는 `realPath`, `realPathOr` 로 구한다.
 
-- 이유: Bun 의 `realpathSync` 는 Windows 의 짧은 이름(`C:\Users\RUNNER~1\…`)을 펴지 않는다.
-  git 은 긴 이름으로 적는다.
-- 그래서 worktree 의 `.git` 확인이 멀쩡한 worktree 를 전부 거부했다.
-  CI 실측이며, Windows 의 임시 폴더가 짧은 이름이다.
+Bun 의 `realpathSync` 는 Windows 의 짧은 이름을 펴지 않는다.
+짧은 이름은 `C:\Users\RUNNER~1\…` 같은 모양이다.
+git 은 긴 이름으로 적는다.
+그래서 worktree 의 `.git` 확인이 멀쩡한 worktree 를 전부 거부했다.
+CI 실측이며, Windows 의 임시 폴더가 짧은 이름이다.
+
 - `sameFile` 은 `realpathSync.native` 로 구한 경로가 달라도 파일 번호가 같으면 같다고 본다.
   둘 중 어느 쪽이 Windows 에서 통하게 했는지는 나눠 재지 않았다.
 - 시험에서 기대 경로를 만들 때도 `realPath` 를 쓴다.
-  그러지 않으면 `realPath` 로 경로를 구하는 코드와 Windows 에서만 어긋난다(CI 실측).
+  그러지 않으면 `realPath` 로 경로를 구하는 코드와 Windows 에서만 어긋난다. CI 실측이다.
 
 ### 서버 띄우기
 
-**서버는 `http/listen.ts` 의 `listen` 으로만 띄운다(`Bun.serve` 를 직접 부르지 말 것).**
+**서버는 `http/listen.ts` 의 `listen` 으로만 띄운다.**
+**`Bun.serve` 를 직접 부르지 말 것.**
 
-- Bun 의 기본 유휴 제한(10초)이 조용한 연결을 끊는다.
-  실측: 12초는 넘기고 16초에 끊긴다.
-- 그러면 실시간 이벤트 연결(ping 20초)이 끊겨 화면이 「재연결 중」을 오간다.
-- 오래 걸리는 요청(이슈 스캔/GitHub 조회)은 응답 없이 끊긴다.
+Bun 의 기본 유휴 제한 10초가 조용한 연결을 끊는다.
+실측: 12초는 넘기고 16초에 끊긴다.
+
+- 실시간 이벤트 연결이 끊겨 화면이 「재연결 중」을 오간다. 이 연결의 ping 은 20초다.
+- 오래 걸리는 요청은 응답 없이 끊긴다. 예: 이슈 스캔, GitHub 조회.
 - `listen` 이 `idleTimeout: 0` 으로 이 제한을 끈다.
 - 이것을 잡는 테스트는 `test/listen.test.ts` 이고 17초 걸린다.
   `SLOW_TESTS=1` 일 때만 돌며, CI 는 켠다.
@@ -407,14 +453,18 @@ OS 차이는 `platform/os.ts`(`viaShell`, `shellLine`)로 다룬다.
 **기다림을 푸는 타이머를 `unref()` 하지 말 것.**
 **`AbortSignal.timeout()` 도 쓰지 말 것.** 그 타이머도 프로세스를 붙잡지 않는다.
 
-- Windows 의 Bun 은 `unref` 한 타이머만 남은 기다림을 풀지 않았다. CI 실측:
-  - 작업 공간 확인 대기의 시간 초과 시험이 30분 넘게 멈췄다.
-  - 구독 API 의 응답 시간 초과 시험이 15분 상한까지 멈췄다.
-- CI 의 단위 테스트 단계에는 15분 상한이 있다.
+Windows 의 Bun 은 `unref` 한 타이머만 남은 기다림을 풀지 않았다.
+CI 실측은 아래와 같다.
+
+- 작업 공간 확인 대기의 시간 초과 시험이 30분 넘게 멈췄다.
+- 구독 API 의 응답 시간 초과 시험이 15분 상한까지 멈췄다.
+
+CI 의 단위 테스트 단계에는 15분 상한이 있다.
+
 - HTTP 상한은 `platform/deadline.ts` 의 `deadline`, `withDeadline` 을 쓴다.
   보통 타이머로 끊고, 끝나면 지운다.
 - `unref` 는 아무도 기다리지 않는 타이머에만 쓴다.
-  예: 주기 작업(`platform/schedule.ts` 의 `repeat`)
+  예: 주기 작업, 곧 `platform/schedule.ts` 의 `repeat`
 
 ### 주기 작업
 
@@ -425,22 +475,29 @@ OS 차이는 `platform/os.ts`(`viaShell`, `shellLine`)로 다룬다.
 
 ### 화면 API 라우트
 
-- 요청 값은 `http/params.ts` 의 `Params` 로 읽는다.
-  - 주소의 질의와 폼 본문을 읽는다.
-  - 빠진 필수 값과 잘못된 숫자는 400 이다.
-  - 경로의 id 는 `pathId` 로 읽는다.
+요청 값은 `http/params.ts` 의 `Params` 로 읽는다.
+
+- 주소의 질의와 폼 본문을 읽는다.
+- 빠진 필수 값과 잘못된 숫자는 400 이다.
+- 경로의 id 는 `pathId` 로 읽는다.
+
+라우트를 만들 때는 아래를 따른다.
+
 - 받을 수 없는 입력은 `platform/input-error.ts` 의 `InputError` 를 던진다.
   라우트가 이것을 `{ok:false, result}` 로 돌려준다.
 - 새 라우트 묶음은 `(app: Hono) => void` 로 만든다.
   `createServices` 의 `routes` 에 더한다.
-- 실시간 이벤트(`/api/agent/stream`)는 `http/sse.ts` 의 `sseResponse` 를 쓴다.
-  - 20초마다 ping 을 보낸다.
-  - 밀린 것이 5,000건을 넘으면 끊는다. 브라우저가 다시 붙는다.
+
+실시간 이벤트 `/api/agent/stream` 은 `http/sse.ts` 의 `sseResponse` 를 쓴다.
+
+- 20초마다 ping 을 보낸다.
+- 밀린 것이 5,000건을 넘으면 끊는다. 브라우저가 다시 붙는다.
 
 ### 조립과 기동
 
 **조립은 `boot/services.ts` 한 곳**이다.
-어댑터(`agent/claude/*`, 메신저)를 고르는 곳은 여기뿐이다.
+어댑터를 고르는 곳은 여기뿐이다.
+어댑터는 `agent/claude/*` 와 메신저다.
 
 `main.ts` 는 아래 순서로 돈다.
 
@@ -450,25 +507,28 @@ OS 차이는 `platform/os.ts`(`viaShell`, `shellLine`)로 다룬다.
 4. `services.start()`: 작업 중이던 세션을 실패로 닫고 주기 작업을 시작한다.
 5. 요청 받기
 
-작업 디렉터리(`ISSUE_WORK_DIR`, 기본 `work`)는 **홈 기준** 상대 경로다.
+작업 디렉터리 `ISSUE_WORK_DIR` 의 기본값은 `work` 다.
+이 경로는 **홈 기준** 상대 경로다.
 실행한 폴더 기준이 아니다.
 
 ### 정적 파일
 
 - `http/static.ts` 의 `serveStatic` 은 링크를 푼 실제 경로로 폴더 안인지 다시 확인한다.
 - `resolveInside` 는 경로 글자만 본다.
-  그래서 다른 곳(작업 공간 파일 조회 등)에서 쓸 때도 실제 경로 확인을 함께 넣는다.
+  그래서 다른 곳에서 쓸 때도 실제 경로 확인을 함께 넣는다. 예: 작업 공간 파일 조회.
 
 ### 상태 API
 
-`/api/system/status` 의 `busy`, `setup`, `db` 는 `boot/services.ts` 가 채운다(`StatusSources`).
+코드: `boot/services.ts` 의 `StatusSources`
+
+`/api/system/status` 의 `busy`, `setup`, `db` 는 `boot/services.ts` 가 채운다.
 
 `busy` 는 아래를 더한 수다.
 
 - 작업 중인 이슈 세션 수
-- 실행 중인 질의(1)
-- 작업 공간의 요청(줄 선 것 포함)
-- 플랫폼 관리 요청(1)
+- 실행 중인 질의: 1
+- 작업 공간의 요청: 줄 선 것 포함
+- 플랫폼 관리 요청: 1
 
 `setup` 은 아래 문구를 담는다.
 
@@ -484,11 +544,15 @@ Bun 은 값 안의 `$이름` 을 환경변수로 풀어 버린다.
 실측: `B=pa$HOME` 이 `pa/Users/…` 가 된다.
 그러면 토큰/비밀번호가 조용히 바뀐다.
 
-- `.env` 는 `config/env.ts` 의 `readEnvFile` 이 읽는다.
-  따옴표로 감싼 값 안의 ` #` 은 주석으로 자르지 않는다.
+`.env` 는 `config/env.ts` 의 `readEnvFile` 이 읽는다.
+따옴표로 감싼 값 안의 ` #` 은 주석으로 자르지 않는다.
+
+자동 읽기를 끄는 곳은 아래와 같다.
+
 - 실행 스크립트는 `--no-env-file` 을 붙인다.
 - 빌드는 `--no-compile-autoload-dotenv` 를 붙인다.
 - `bun run src/main.ts` 를 플래그 없이 직접 돌리지 말 것.
 - `.ts` 를 실행하는 `package.json` 스크립트는 모두 `--no-env-file` 을 붙인다. 테스트가 확인한다.
 - 자식으로 Bun 을 띄울 때도 같다.
-  `bunx` 대신 `process.execPath --no-env-file <파일>` 을 쓴다(`scripts/db-generate.ts`).
+  `bunx` 대신 `process.execPath --no-env-file <파일>` 을 쓴다.
+  - 예: `scripts/db-generate.ts`
