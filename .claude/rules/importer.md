@@ -8,10 +8,11 @@ paths:
 # 데이터 이전
 
 데이터 이전은 옛 설치의 DB 를 새 판 DB 로 옮긴다.
-코드는 `importer/` 에 있고, 명령은 `dev-agent --import <원본> [--replace]` 다.
+코드는 `importer/` 에 있다.
+명령은 `dev-agent --import <원본> [--replace]` 다.
 
 - 옛 설치는 1.x~2.x 판이고 PostgreSQL 을 쓴다.
-- 옮길 곳은 실행한 폴더(홈)의 `dev-agent.db` 다.
+- 옮길 곳은 실행한 폴더의 `dev-agent.db` 다. 이 폴더를 홈이라 부른다.
 - 옮기고 나면 끝낸다. 서버는 띄우지 않는다.
 
 | 종료 코드 | 뜻                      |
@@ -27,8 +28,10 @@ paths:
 - 주소: `postgres://사용자@호스트:포트/DB`
   - 비밀번호는 주소 대신 `PGPASSWORD` 로 줄 수 있다.
 - 옛 홈 폴더: 그 폴더 `.env` 를 본다.
-  - `DB_URL`(jdbc)이 있으면 그 DB 다. `DB_USERNAME`, `DB_PASSWORD` 도 쓴다.
-  - 없으면 내장 DB(`pgdata-embedded/`)다. 포트는 `DB_EMBEDDED_PORT`, 기본 54329 다.
+  - `DB_URL` 이 있으면 그 DB 다. `DB_URL` 은 jdbc 주소다.
+  - 이때 `DB_USERNAME`, `DB_PASSWORD` 도 쓴다.
+  - `DB_URL` 이 없으면 내장 DB 다. 폴더는 `pgdata-embedded/` 다.
+  - 내장 DB 포트는 `DB_EMBEDDED_PORT` 이고, 기본 54329 다.
 
 **`DB_*` 는 옛 홈의 `.env` 에서만** 읽는다.
 서버 배포는 DB_URL 을 기동 때 만들므로 주소로 준다.
@@ -49,7 +52,8 @@ paths:
 
 - 띄우기가 실패해도 내린다.
   pg_ctl 이 90초 기다리다 포기해도 서버는 긴 복구로 계속 뜨는 중일 수 있다.
-- 중단 신호(Ctrl+C/SIGTERM)를 받으면 띄우기가 끝나기를 기다린 뒤 내린다.
+- 중단 신호를 받으면 띄우기가 끝나기를 기다린 뒤 내린다.
+  - 중단 신호는 Ctrl+C/SIGTERM 이다.
   - 그 뒤 130/143 으로 끝낸다.
   - pg_ctl 이 서버를 터미널에서 떼어 내서 신호가 서버에 닿지 않는다.
   - 기다리는 동안 본 흐름은 끝내지 않는다. 먼저 끝내면 서버가 남는다.
@@ -82,9 +86,9 @@ Bun.SQL 로 `REPEATABLE READ READ ONLY` 트랜잭션 하나에서 읽는다.
 
 읽는 방식:
 
-- 이어 읽기는 키 순서 묶음(500행)으로 한다.
+- 이어 읽기는 키 순서 묶음으로 한다. 한 묶음은 500행이다.
 - 키 값은 글로 넘겨 원본 형식으로 `cast` 한다. BIGINT 는 글로 온다.
-- 순번(`pg_sequence_last_value`)은 저장점 안에서 읽는다.
+- 순번은 저장점 안에서 읽는다. 순번은 `pg_sequence_last_value` 로 읽는다.
   실패해도 트랜잭션이 깨지지 않게 하려는 것이다.
 
 ## 쓰기
@@ -93,14 +97,16 @@ Bun.SQL 로 `REPEATABLE READ READ ONLY` 트랜잭션 하나에서 읽는다.
 
 ### 옮길 테이블과 컬럼
 
-- 옮길 테이블/컬럼은 **`db/schema.ts` 에서 읽는다**(Drizzle `getTableConfig`).
+- 옮길 테이블/컬럼은 **`db/schema.ts` 에서 읽는다**.
+  - 읽는 방법은 Drizzle `getTableConfig` 다.
   - 그래서 컬럼을 더해도 이전기에서 할 일이 없다.
   - 원본에 없는 컬럼은 기본값이 된다.
 - 새 테이블은 `plan.ts` 의 `ORDER` 에 넣는다. 빠지면 시험이 실패한다.
-- 옮길 테이블 목록은 처음 쓸 때 만든다(`targetTablesOf`).
+- 옮길 테이블 목록은 처음 쓸 때 만든다. 코드는 `targetTablesOf` 다.
   - 모듈을 불러올 때 만들면 문제가 생긴다.
   - 옮길 수 없는 형식의 컬럼이 생겼을 때 앱 기동이 실패한다.
-- 초 단위 시각(`integer({mode:'timestamp'})`)은 `timestamp_s` 다.
+- 초 단위 시각은 `timestamp_s` 다.
+  스키마에서 `integer({mode:'timestamp'})` 로 쓴 컬럼이다.
 
 ### 멈추는 경우
 
@@ -108,7 +114,7 @@ Bun.SQL 로 `REPEATABLE READ READ ONLY` 트랜잭션 하나에서 읽는다.
   - 그냥 두면 0건을 「옮겼다」 한다.
   - `--replace` 면 지금 데이터를 지운다.
 - 꼭 있어야 할 컬럼이 원본에 없으면 쓰기 전에 멈춘다.
-- 이 홈의 DB 에 데이터가 있으면 멈춘다. `--replace` 면 바꾼다(아래 `--replace` 절).
+- 이 홈의 DB 에 데이터가 있으면 멈춘다. `--replace` 면 바꾼다. 아래 `--replace` 절을 본다.
 
 ### 트랜잭션과 id
 
@@ -116,7 +122,7 @@ Bun.SQL 로 `REPEATABLE READ READ ONLY` 트랜잭션 하나에서 읽는다.
   - 중간에 실패하면 시작 전 그대로다.
   - SQLite 가 스스로 되돌린 오류면 ROLLBACK 하지 않는다.
 - id 는 그대로 옮긴다.
-- 원본 순번이 더 앞서 있으면 그 번호까지 쓴 것으로 적는다(`sqlite_sequence`).
+- 원본 순번이 더 앞서 있으면 그 번호까지 쓴 것으로 `sqlite_sequence` 에 적는다.
 
 ### 옛 이름과 값 바꾸기
 
@@ -140,17 +146,22 @@ Bun.SQL 로 `REPEATABLE READ READ ONLY` 트랜잭션 하나에서 읽는다.
 
 ### 마무리
 
-- 끝에 `bot_setting.imported_from`(원본/시각)을 남긴다.
-- 옮긴 뒤(SQLite COMMIT 뒤)에 난 오류는 실패로 알리지 않는다.
+- 끝에 `bot_setting.imported_from` 을 남긴다. 담는 것은 원본과 시각이다.
+- 옮긴 뒤에 난 오류는 실패로 알리지 않는다. 옮긴 뒤란 SQLite COMMIT 뒤다.
   - 원본 연결 닫기, 임시 서버 내리기에서 난 오류다.
   - 결과와 경고를 내고 0 으로 끝낸다.
 
 ### SQLite 문장
 
-여기서는 **`sqlite.query()` 를 쓰지 않고 `prepare` + `finalize`**(`withStatement`)/`sqlite.run` 을 쓴다.
+**여기서는 `sqlite.query()` 를 쓰지 않는다.** 대신 아래를 쓴다.
 
-- 테이블마다 SQL 이 달라 Bun 의 문장 캐시(20개)를 넘긴다.
-- 넘친 문장이 정리되지 않아 `close()` 가 "database is locked" 로 실패했다(실측).
+- **`prepare` + `finalize`**: `withStatement` 로 쓴다.
+- `sqlite.run`
+
+이유는 아래와 같다.
+
+- 테이블마다 SQL 이 달라 Bun 의 문장 캐시를 넘긴다. 캐시는 20개다.
+- 넘친 문장이 정리되지 않아 `close()` 가 "database is locked" 로 실패했다. 실측한 일이다.
 
 ## 설치 점검과의 연결
 
@@ -162,7 +173,7 @@ Bun.SQL 로 `REPEATABLE READ READ ONLY` 트랜잭션 하나에서 읽는다.
   그래서 옛 설정 키 항목이 잡지 못한다.
 - `--replace` 인 이유: 설치 점검이 돈다는 것은 새 판이 이미 떠서 기본 데이터를 만들었다는 뜻이다.
 
-옛 DB 키 안내(`boot/legacy-env.ts`)에는 두 가지를 적었다.
+옛 DB 키 안내에는 두 가지를 적었다. 안내는 `boot/legacy-env.ts` 에 있다.
 
 - 옮기는 명령
 - 「옮겼으면 이 줄을 지우라」
@@ -178,12 +189,28 @@ Bun.SQL 로 `REPEATABLE READ READ ONLY` 트랜잭션 하나에서 읽는다.
 
 ## 확인
 
-- 단위 시험: `importer*.test.ts`. 가짜 원본을 쓴다.
-- `importer-pg.test.ts`: 실제 PostgreSQL 로 돈다.
-  - `SLOW_TESTS=1` 이고 실행 파일이 있을 때 돈다.
-  - 실행 파일은 `PG_BIN`, `PGBIN`, `pg_config`/Homebrew/`/usr/lib/postgresql/*/bin` 에서 찾는다.
-  - 옛 홈을 흉내 내어 옛 판 스키마(`test/fixtures/java-2.8-schema.sql`)를 그대로 싣는다.
-  - 그 뒤 명령줄 `--import` 를 부른다.
-  - CI 의 Ubuntu/Windows 에서 돈다. macOS 실행기에는 PostgreSQL 이 없어 건너뛴다.
-- 손 확인(macOS): 실제 옛 판 2.8.0(내장 PostgreSQL 16.4)으로 만든 데이터를 옮겼다.
-  화면 API 가 옛 판과 같은 응답을 내는 것까지 확인했다.
+단위 시험은 `importer*.test.ts` 다. 가짜 원본을 쓴다.
+
+### 실제 PostgreSQL 시험
+
+`importer-pg.test.ts` 는 실제 PostgreSQL 로 돈다.
+
+- `SLOW_TESTS=1` 이고 실행 파일이 있을 때 돈다.
+- 옛 홈을 흉내 내어 옛 판 스키마를 그대로 싣는다.
+  스키마 파일은 `test/fixtures/java-2.8-schema.sql` 이다.
+- 그 뒤 명령줄 `--import` 를 부른다.
+- CI 의 Ubuntu/Windows 에서 돈다. macOS 실행기에는 PostgreSQL 이 없어 건너뛴다.
+
+실행 파일은 아래에서 찾는다.
+
+- `PG_BIN`
+- `PGBIN`
+- `pg_config`
+- Homebrew
+- `/usr/lib/postgresql/*/bin`
+
+### 손 확인
+
+macOS 에서 손으로 확인했다.
+실제 옛 판 2.8.0 으로 만든 데이터를 옮겼다. 그 옛 판의 내장 PostgreSQL 은 16.4 다.
+화면 API 가 옛 판과 같은 응답을 내는 것까지 확인했다.
