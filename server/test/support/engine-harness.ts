@@ -170,6 +170,11 @@ export const toolResult = (id: string, content: unknown, isError = false): Messa
   type: 'user',
   message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: isError }] },
 });
+/**
+ * 시험에 쓰는 한도 리셋 시각(초, 2100-01-01T00:00:00Z). 가까운 날짜로 박으면 그 날이 지난 뒤 엔진이 지난 시각을 버리고
+ * 「30분 뒤」로 바꿔(`UsageLog.noteLimit`) 시험이 깨진다 — 1_797_000_000(2026-12-11)이 그렇게 깨졌다.
+ */
+export const RESETS_AT = 4_102_444_800;
 export const rate = (status: string, resetsAt?: number): Message => ({ type: 'rate_limit_event', rate_limit_info: { status, resetsAt, rateLimitType: 'five_hour' } });
 export const result = (extra: Message = {}): Message => ({
   type: 'result',

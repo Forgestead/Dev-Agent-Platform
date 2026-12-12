@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { AgentError, AgentTimeoutError, type ReviewRequest, UsageLimitError } from '../src/agent/coding-agent.ts';
 import { REVIEW_TOOLS } from '../src/agent/claude/tools.ts';
-import { CONFIG, closeEngines, engine, type EngineExtra, init, type Message, rate, request, result, type Script, text, toolResult, toolUse, wait } from './support/engine-harness.ts';
+import { CONFIG, closeEngines, engine, type EngineExtra, init, type Message, rate, request, RESETS_AT, result, type Script, text, toolResult, toolUse, wait } from './support/engine-harness.ts';
 
 /**
  * PR 리뷰(`review()`·`reviewSupport()`)의 엔진 흐름. 가짜 SDK 로 돌리고, `/code-review` 의 스트림은 실제로 뜬 고정 자료
@@ -331,7 +331,7 @@ describe('주 차례: 내장 리뷰어로 대신', () => {
     const limited: Script = async function* (call) {
       const child = call.spawn();
       yield* f.messages.filter((m) => (m as { type?: string }).type !== 'result');
-      yield rate('rejected', 1_800_000_000);
+      yield rate('rejected', RESETS_AT);
       yield result({ result: '' });
       child.exit(0);
     };
@@ -518,7 +518,7 @@ describe('사용량 한도', () => {
     const child = call.spawn();
     // 실제 리뷰 세션의 init(Skill 도구와 code-review 명령이 있다)
     yield fixture('low-finding').messages[0]!;
-    yield rate('rejected', 1_797_000_000);
+    yield rate('rejected', RESETS_AT);
     yield text("You've hit your limit · resets 3pm", 'rate_limit');
     yield result({ is_error: true, result: "You've hit your limit · resets 3pm", num_turns: 1 });
     child.exit(1);
@@ -528,7 +528,7 @@ describe('사용량 한도', () => {
     const e = reviewing(limited);
     const error = await e.agent.review({ cwd: CWD, sessionId: REVIEW_ID, base: BASE, level: 'low', rules: '규칙' }).catch((x: unknown) => x);
     expect(error).toBeInstanceOf(UsageLimitError);
-    expect((error as UsageLimitError).until.getTime()).toBe(1_797_000_000_000);
+    expect((error as UsageLimitError).until.getTime()).toBe(RESETS_AT * 1000);
     expect(e.sessions()).toHaveLength(1);
     expect(e.usage.isLimited()).toBe(true);
     expect(e.rows()).toEqual([expect.objectContaining({ stage: 'REVIEW', limitHit: true })]);
@@ -540,7 +540,7 @@ describe('사용량 한도', () => {
     const withRate: Script = async function* (call) {
       const child = call.spawn();
       yield* f.messages.slice(0, -1);
-      yield rate('rejected', 1_797_000_000);
+      yield rate('rejected', RESETS_AT);
       yield f.messages.at(-1)!;
       child.exit(0);
     };
