@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { AgentError, AgentTimeoutError, UsageLimitError } from '../src/agent/coding-agent.ts';
 import { expectedClaudeCodeVersion, isModelUnavailable, type McpSelection, SDK_VERSION } from '../src/agent/claude/sdk-agent.ts';
 import type { AgentConfig } from '../src/config/config.ts';
-import { ABORTED, CONFIG, closeEngines, engine, init, type Message, ok, rate, request, result, type Script, SESSION, text, toolResult, toolUse, wait } from './support/engine-harness.ts';
+import { ABORTED, CONFIG, closeEngines, engine, init, type Message, ok, rate, request, RESETS_AT, result, type Script, SESSION, text, toolResult, toolUse, wait } from './support/engine-harness.ts';
 
 /**
  * 엔진의 실행 흐름. 가짜 SDK(`support/engine-harness.ts`)로 돌린다.
@@ -427,9 +427,9 @@ describe('결과와 사용량 기록', () => {
   });
 
   test('실행마다 오는 구독 한도 정보를 넘긴다', async () => {
-    const e = engine(ok(rate('allowed', 1_800_000_000)));
+    const e = engine(ok(rate('allowed', RESETS_AT)));
     await e.agent.run(request());
-    expect(e.usage.plan()?.info).toMatchObject({ status: 'allowed', resetsAt: 1_800_000_000 });
+    expect(e.usage.plan()?.info).toMatchObject({ status: 'allowed', resetsAt: RESETS_AT });
     expect(e.usage.isLimited()).toBe(false);
   });
 
@@ -766,7 +766,7 @@ describe('사용량 한도', () => {
   });
 
   test('한도 신호가 있어도 정상으로 끝났으면 결과를 돌려준다(기록에만 남긴다)', async () => {
-    const e = engine(ok(rate('rejected', 1_800_000_000)));
+    const e = engine(ok(rate('rejected', RESETS_AT)));
     const r = await e.agent.run(request());
     expect(r.error).toBe(false);
     expect(e.rows()[0]).toMatchObject({ limitHit: true });
@@ -788,7 +788,7 @@ describe('사용량 한도', () => {
   test('추가 사용량으로 계속 쓰는 중의 거부 이벤트는 한도가 아니다', async () => {
     const e = engine(async function* (call) {
       const child = call.spawn();
-      yield { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_800_000_000, isUsingOverage: true, overageStatus: 'allowed' } };
+      yield { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: RESETS_AT, isUsingOverage: true, overageStatus: 'allowed' } };
       yield text('계속 작업합니다.');
       yield result({ subtype: 'error_max_turns', is_error: true, result: undefined, errors: ['max turns'] });
       child.exit(1);
@@ -802,8 +802,8 @@ describe('사용량 한도', () => {
   test('거부 뒤에 허용 이벤트가 오면 한도가 풀린 것이다', async () => {
     const e = engine(async function* (call) {
       const child = call.spawn();
-      yield rate('rejected', 1_800_000_000);
-      yield rate('allowed', 1_800_000_000);
+      yield rate('rejected', RESETS_AT);
+      yield rate('allowed', RESETS_AT);
       yield result({ subtype: 'error_max_turns', is_error: true, result: undefined, errors: ['max turns'] });
       child.exit(1);
     });
